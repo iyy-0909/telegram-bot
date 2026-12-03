@@ -10,6 +10,11 @@ _registered = False
 _OWNED_REFERENCE_RULES = {
     "ChannelRule": (("account_id", "Account"), ("clone_task_id", "CloneTask")),
     "AccountAutoReplyState": (("account_id", "Account"),),
+    # Inbox rows are always created after an explicit account ownership check
+    # in crud_account_inbox; keeping the reference map empty also avoids an
+    # extra schema inspection in the private-message write path.
+    "AccountPrivatePeer": (),
+    "AccountPrivateMessage": (),
     "NotificationAccountSetting": (("account_id", "Account"),),
     "ContentTemplate": (("parent_id", "ContentTemplate"),),
     "CloneTask": (

@@ -131,6 +131,7 @@ from db.crud_users import (
 )
 from db.models import Account, AiPromptTemplate, BotAccount, ContentTemplate, UserAccount
 from accounts.manager import account_manager
+from account_inbox import account_inbox_service
 from init_db import ensure_defaults_for_owner
 from bot.channel_utils import normalize_channel_identifier, normalize_channel_list_json
 from bot.support_bot import (
@@ -152,6 +153,10 @@ from db.crud import (
     delete_account,
     sync_clone_task_to_channel_rules,
     delete_channel_rules_by_clone_task_id,
+)
+from db.crud_account_inbox import (
+    list_private_messages,
+    list_private_peers,
 )
 
 from db.crud_listener import (
@@ -1093,6 +1098,10 @@ class AccountLoginVerify(BaseModel):
     login_id: str
     code: str
     password: str = ""
+
+
+class AccountPrivateMessageCreate(BaseModel):
+    text: str = Field(..., min_length=1, max_length=4000)
 
 
 class CloneTaskCreate(BaseModel):
@@ -4267,6 +4276,58 @@ async def api_account_login_verify(data: AccountLoginVerify):
         )
 
     return result
+
+
+@app.get("/api/accounts/{account_id}/private-chats")
+def api_account_private_chats(account_id: int):
+    peers = list_private_peers(account_id, current_tenant_user_id())
+    if peers is None:
+        raise HTTPException(status_code=404, detail="Telegram 账号不存在或无权访问")
+    return {"items": peers}
+
+
+@app.get("/api/accounts/{account_id}/private-chats/{peer_id}/messages")
+def api_account_private_messages(account_id: int, peer_id: int, limit: int = 200):
+    result = list_private_messages(
+        account_id,
+        peer_id,
+        current_tenant_user_id(),
+        limit=limit,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="私信联系人不存在或无权访问")
+    return result
+
+
+@app.post("/api/accounts/{account_id}/private-chats/{peer_id}/messages")
+async def api_send_account_private_message(
+    account_id: int,
+    peer_id: int,
+    data: AccountPrivateMessageCreate,
+):
+    try:
+        message = await account_inbox_service.send_message(
+            account_id,
+            peer_id,
+            data.text,
+            current_tenant_user_id(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "message": message}
+
+
+@app.post("/api/accounts/{account_id}/private-chats/{peer_id}/ai-reply")
+async def api_generate_account_private_ai_reply(account_id: int, peer_id: int):
+    try:
+        result = await account_inbox_service.generate_ai_reply(
+            account_id,
+            peer_id,
+            current_tenant_user_id(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **result}
 
 
 @app.put("/api/accounts/{account_id}")

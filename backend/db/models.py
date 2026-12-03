@@ -77,6 +77,49 @@ class AccountAutoReplyState(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class AccountPrivatePeer(Base):
+    """A private Telegram dialog belonging to one managed user account."""
+
+    __tablename__ = "account_private_peers"
+    __table_args__ = (
+        UniqueConstraint("account_id", "telegram_user_id", name="uq_account_private_peer"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    owner_user_id = Column(Integer, nullable=False, index=True)
+    account_id = Column(Integer, nullable=False, index=True)
+    telegram_user_id = Column(String, nullable=False, index=True)
+    username = Column(String, default="")
+    first_name = Column(String, default="")
+    last_name = Column(String, default="")
+    display_name = Column(String, default="")
+    unread_count = Column(Integer, default=0)
+    last_message_text = Column(Text, default="")
+    last_message_at = Column(DateTime, nullable=True, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AccountPrivateMessage(Base):
+    """Text and basic metadata for a private Telegram dialog message."""
+
+    __tablename__ = "account_private_messages"
+    __table_args__ = (
+        UniqueConstraint("account_id", "telegram_message_id", name="uq_account_private_message"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    owner_user_id = Column(Integer, nullable=False, index=True)
+    account_id = Column(Integer, nullable=False, index=True)
+    peer_id = Column(Integer, nullable=False, index=True)
+    telegram_user_id = Column(String, nullable=False, index=True)
+    telegram_message_id = Column(Integer, nullable=False, index=True)
+    direction = Column(String, nullable=False, default="incoming")
+    text = Column(Text, default="")
+    sender_name = Column(String, default="")
+    sent_at = Column(DateTime, nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
 class NotificationAccountSetting(Base):
     __tablename__ = "notification_account_settings"
 

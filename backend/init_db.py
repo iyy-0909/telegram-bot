@@ -12,6 +12,8 @@ from db.database import SessionLocal
 from db.database import engine
 from db.models import Account
 from db.models import AccountAutoReplyState
+from db.models import AccountPrivatePeer
+from db.models import AccountPrivateMessage
 from db.models import BotAccount
 from db.models import ChannelRule
 from db.models import CloneChannel
@@ -45,6 +47,8 @@ from db.models import UserSession
 _REGISTERED_MODELS = (
     Account,
     AccountAutoReplyState,
+    AccountPrivatePeer,
+    AccountPrivateMessage,
     BotAccount,
     ChannelRule,
     CloneChannel,
