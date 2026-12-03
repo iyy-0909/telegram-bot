@@ -1,5 +1,9 @@
 <template>
-  <section class="account-inbox page" aria-label="Telegram 账号私信">
+  <section
+    class="account-inbox page"
+    :class="{ 'account-inbox--conversation': activePeer }"
+    aria-label="Telegram 账号私信"
+  >
     <template v-if="!activePeer">
       <div class="inbox-toolbar">
         <div>
@@ -112,7 +116,7 @@
           :class="message.direction === 'outgoing' ? 'message-bubble--outgoing' : 'message-bubble--incoming'"
         >
           <div class="message-bubble__text">{{ message.text || '媒体消息' }}</div>
-          <time>{{ formatDate(message.sent_at) }}</time>
+          <time>{{ formatMessageTime(message.sent_at) }}</time>
         </article>
       </div>
 
@@ -120,26 +124,37 @@
         <el-input
           v-model="composer"
           type="textarea"
-          :rows="3"
+          :rows="2"
           resize="none"
           maxlength="4000"
-          show-word-limit
           placeholder="输入回复内容…"
           aria-label="回复内容"
-          :disabled="loading.send"
+          :disabled="loading.send || loading.ai"
           @keydown.ctrl.enter.prevent="sendMessage"
+          @keydown.meta.enter.prevent="sendMessage"
         />
         <div class="composer__actions">
           <request-button plain :loading="loading.ai" :disabled="loading.send" @click="generateAiReply">
             <el-icon><MagicStick /></el-icon>
             AI 拟回复
           </request-button>
-          <request-button type="primary" native :loading="loading.send" :disabled="!composer.trim() || loading.ai">
+          <request-button
+            type="primary"
+            native
+            :loading="loading.send"
+            :disabled="!composer.trim() || loading.ai"
+            aria-label="发送回复"
+            title="发送回复"
+            @click="sendMessage"
+          >
             <el-icon><Promotion /></el-icon>
             发送
           </request-button>
         </div>
-        <div class="composer__hint">Ctrl + Enter 发送。AI 只生成草稿，确认内容后再发送。</div>
+        <div class="composer__meta">
+          <div class="composer__hint">Ctrl / ⌘ + Enter 发送 · AI 仅生成草稿</div>
+          <span class="composer__count">{{ composer.length }}/4000</span>
+        </div>
       </form>
     </template>
   </section>
@@ -158,11 +173,11 @@ import {
   sendAccountPrivateMessage,
 } from "../api"
 import { getErrorMessage } from "../api/client"
-import { formatDate } from "../utils/format"
 
 const props = defineProps({
   accounts: { type: Array, default: () => [] },
 })
+const emit = defineEmits(["conversation-change"])
 
 const enabledAccounts = computed(() => props.accounts.filter((account) => account.enabled))
 const selectedAccountId = ref(null)
@@ -195,6 +210,17 @@ function formatShortDate(value) {
   return `${date.getMonth() + 1}/${date.getDate()}`
 }
 
+function formatMessageTime(value) {
+  if (!value) return ""
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ""
+  const now = new Date()
+  const sameDay = date.toDateString() === now.toDateString()
+  return date.toLocaleString([], sameDay
+    ? { hour: "2-digit", minute: "2-digit" }
+    : { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+}
+
 async function loadChats() {
   error.value = ""
   if (!selectedAccountId.value) {
@@ -213,6 +239,7 @@ async function loadChats() {
 }
 
 async function handleAccountChange() {
+  emit("conversation-change", null)
   activePeer.value = null
   messages.value = []
   await loadChats()
@@ -220,12 +247,14 @@ async function handleAccountChange() {
 
 async function openPeer(peer) {
   activePeer.value = peer
+  emit("conversation-change", peer)
   messages.value = []
   error.value = ""
   await loadMessages()
 }
 
 function closePeer() {
+  emit("conversation-change", null)
   activePeer.value = null
   messages.value = []
   composer.value = ""
@@ -239,7 +268,10 @@ async function loadMessages() {
   try {
     const response = await getAccountPrivateMessages(selectedAccountId.value, activePeer.value.id)
     messages.value = Array.isArray(response.data?.messages) ? response.data.messages : []
-    if (response.data?.peer) activePeer.value = response.data.peer
+    if (response.data?.peer) {
+      activePeer.value = response.data.peer
+      emit("conversation-change", response.data.peer)
+    }
     await nextTick()
     if (messageListRef.value) messageListRef.value.scrollTop = messageListRef.value.scrollHeight
   } catch (requestError) {
@@ -282,11 +314,12 @@ async function generateAiReply() {
   }
 }
 
-defineExpose({ loadChats })
+defineExpose({ loadChats, loadMessages, closePeer })
 
 watch(enabledAccounts, (items) => {
   if (!items.some((item) => Number(item.id) === Number(selectedAccountId.value))) {
     selectedAccountId.value = items[0]?.id || null
+    emit("conversation-change", null)
     activePeer.value = null
     messages.value = []
     loadChats()
@@ -298,6 +331,13 @@ watch(enabledAccounts, (items) => {
 <style scoped>
 .account-inbox {
   padding-bottom: 14px;
+}
+
+.account-inbox--conversation {
+  display: flex;
+  min-height: calc(100vh - 56px - env(safe-area-inset-top));
+  flex-direction: column;
+  padding: 0;
 }
 
 .inbox-toolbar,
@@ -438,6 +478,7 @@ watch(enabledAccounts, (items) => {
 }
 
 .conversation-toolbar {
+  display: none;
   position: sticky;
   top: calc(-14px - env(safe-area-inset-top));
   z-index: 3;
@@ -474,6 +515,14 @@ watch(enabledAccounts, (items) => {
   max-height: calc(100vh - 260px);
   overflow-y: auto;
   padding: 4px 2px 14px;
+}
+
+.account-inbox--conversation .message-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  padding: 14px 14px 18px;
+  overscroll-behavior: contain;
 }
 
 .message-bubble {
@@ -513,9 +562,10 @@ watch(enabledAccounts, (items) => {
 
 .composer {
   position: sticky;
-  bottom: calc(72px + env(safe-area-inset-bottom));
+  flex: 0 0 auto;
+  bottom: 0;
   z-index: 2;
-  margin: 0 -14px;
+  margin: 0;
   padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
   background: rgba(245, 247, 251, 0.96);
   border-top: 1px solid var(--border);
@@ -533,7 +583,19 @@ watch(enabledAccounts, (items) => {
 }
 
 .composer__hint {
+  color: var(--soft);
+  font-size: 11px;
+}
+
+.composer__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-top: 6px;
+}
+
+.composer__count {
   color: var(--soft);
   font-size: 11px;
 }

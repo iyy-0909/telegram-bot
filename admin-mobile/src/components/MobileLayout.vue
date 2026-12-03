@@ -1,7 +1,7 @@
 <template>
   <div class="mobile-shell" :class="{ 'mobile-shell--detail': detailTitle }">
     <header class="top-bar">
-      <request-button v-if="detailTitle" circle plain aria-label="返回频道列表" title="返回频道列表" @click="emit('back')">
+      <request-button v-if="detailTitle" circle plain aria-label="返回列表" title="返回列表" @click="emit('back')">
         <el-icon><ArrowLeft /></el-icon>
       </request-button>
       <div class="top-title">

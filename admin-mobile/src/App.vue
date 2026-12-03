@@ -30,9 +30,9 @@
     :nav-keys="mobileNavKeys"
     :user="currentUser"
     :refresh-disabled="!canRefreshActive"
-    :detail-title="activeTab === 'channels' && selectedChannelId ? (selectedChannel?.title || selectedChannel?.username || `频道 #${selectedChannelId}`) : ''"
-    :detail-subtitle="activeTab === 'channels' && selectedChannelId ? (selectedChannel?.username || selectedChannel?.chat_id || '频道详情') : ''"
-    :request-actions="{ 'change': changeTab, 'refresh': loadActive, 'logout': logoutCurrentUser, 'back': closeChannel }"
+    :detail-title="activeTab === 'channels' && selectedChannelId ? (selectedChannel?.title || selectedChannel?.username || `频道 #${selectedChannelId}`) : activeTab === 'inbox' && inboxPeer ? (inboxPeer.display_name || inboxPeer.username || inboxPeer.telegram_user_id) : ''"
+    :detail-subtitle="activeTab === 'channels' && selectedChannelId ? (selectedChannel?.username || selectedChannel?.chat_id || '频道详情') : activeTab === 'inbox' && inboxPeer ? (inboxPeer.username ? `@${inboxPeer.username}` : inboxPeer.telegram_user_id) : ''"
+    :request-actions="{ 'change': changeTab, 'refresh': loadActive, 'logout': logoutCurrentUser, 'back': handleLayoutBack }"
 
 
   >
@@ -212,6 +212,7 @@
       v-else-if="activeTab === 'inbox'"
       ref="accountInboxRef"
       :accounts="accounts"
+      @conversation-change="inboxPeer = $event"
     />
 
     <MobileAccessOverview
@@ -522,6 +523,7 @@ const supportBots = ref([])
 const templates = ref([])
 const accounts = ref([])
 const accountInboxRef = ref(null)
+const inboxPeer = ref(null)
 const botProfileVisible = ref(false)
 const botProfileTarget = ref(null)
 
@@ -664,6 +666,7 @@ function changeTab(tab) {
     return
   }
   if (tab !== "channels" && selectedChannelId.value) clearChannelSelection()
+  if (tab !== "inbox" && inboxPeer.value) accountInboxRef.value?.closePeer?.()
   activeTab.value = tab
   if (tab === "more") morePage.value = "menu"
   window.localStorage.setItem("mobile_active_tab", tab)
@@ -681,6 +684,10 @@ function ensureAccessibleRoute() {
   if (!mobileNavKeys.value.includes(activeTab.value)) {
     activeTab.value = "more"
     window.localStorage.setItem("mobile_active_tab", "more")
+  }
+  if (activeTab.value !== "inbox" && inboxPeer.value) {
+    accountInboxRef.value?.closePeer?.()
+    inboxPeer.value = null
   }
   if (activeTab.value === "more" && !canOpenMorePage(morePage.value)) {
     morePage.value = "access"
@@ -741,6 +748,7 @@ async function retryAuthBootstrap() {
 
 async function logoutCurrentUser() {
   const generation = getSessionGeneration()
+  inboxPeer.value = null
   try {
     if (getToken()) await logoutUser()
   } catch (error) {
@@ -847,7 +855,11 @@ async function loadActive() {
   if (activeTab.value === "listeners" && hasFeature(currentUser.value, "listener_tasks")) return loadListeners()
   if (activeTab.value === "clones" && hasFeature(currentUser.value, "clone_tasks")) return loadClones()
   if (activeTab.value === "channels" && hasFeature(currentUser.value, "channels")) return refreshChannelData()
-  if (activeTab.value === "inbox" && hasFeature(currentUser.value, "accounts")) return accountInboxRef.value?.loadChats?.()
+  if (activeTab.value === "inbox" && hasFeature(currentUser.value, "accounts")) {
+    return inboxPeer.value
+      ? accountInboxRef.value?.loadMessages?.()
+      : accountInboxRef.value?.loadChats?.()
+  }
   if (activeTab.value !== "more") return
   if (morePage.value === "access") return refreshAccessAndData()
   if (morePage.value === "bots" && hasFeature(currentUser.value, "bots")) return loadBots()
@@ -1186,6 +1198,14 @@ function closeChannel() {
   }
   clearChannelSelection()
   nextTick(() => window.scrollTo(0, channelListScrollY))
+}
+
+function handleLayoutBack() {
+  if (activeTab.value === "inbox" && inboxPeer.value) {
+    accountInboxRef.value?.closePeer?.()
+    return
+  }
+  closeChannel()
 }
 
 function handleChannelPopState() {
