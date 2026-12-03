@@ -58,6 +58,7 @@ import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { computed } from "vue"
 import {
   ArrowLeft,
+  ChatDotRound,
   Collection,
   Grid,
   House,
@@ -75,7 +76,7 @@ const props = defineProps({
   },
   navKeys: {
     type: Array,
-    default: () => ["home", "listeners", "clones", "channels", "more"],
+    default: () => ["home", "listeners", "clones", "channels", "inbox", "more"],
   },
   user: {
     type: Object,
@@ -97,6 +98,7 @@ const allNavItems = [
   { key: "listeners", label: "监听", title: "监听任务", subtitle: "实时监听、补齐和漏发处理", icon: Switch },
   { key: "clones", label: "克隆", title: "克隆任务", subtitle: "克隆进度和任务控制", icon: Collection },
   { key: "channels", label: "频道", title: "我的频道", subtitle: "频道检测、投放和收录状态", icon: Grid },
+  { key: "inbox", label: "账号", title: "账号私信", subtitle: "切换 Telegram 账号并回复私信", icon: ChatDotRound },
   { key: "more", label: "更多", title: "更多功能", subtitle: "Bot、客服、模板和账号", icon: MoreFilled },
 ]
 

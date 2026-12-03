@@ -357,3 +357,19 @@ export function startAccountLogin(data) {
 export function verifyAccountLogin(data) {
   return http.post("/api/accounts/login/verify", data)
 }
+
+export function getAccountPrivateChats(accountId) {
+  return http.get(`/api/accounts/${accountId}/private-chats`)
+}
+
+export function getAccountPrivateMessages(accountId, peerId) {
+  return http.get(`/api/accounts/${accountId}/private-chats/${peerId}/messages`)
+}
+
+export function sendAccountPrivateMessage(accountId, peerId, text) {
+  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/messages`, { text })
+}
+
+export function generateAccountPrivateAiReply(accountId, peerId) {
+  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/ai-reply`)
+}

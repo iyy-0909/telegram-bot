@@ -208,6 +208,12 @@
       <MobileSearchBotCollections v-if="channelView === 'collections'" />
     </div>
 
+    <MobileAccountInbox
+      v-else-if="activeTab === 'inbox'"
+      ref="accountInboxRef"
+      :accounts="accounts"
+    />
+
     <MobileAccessOverview
       v-else-if="morePage === 'access'"
       :user="currentUser"
@@ -357,6 +363,7 @@ import MobileSettingsPage from "./components/MobileSettingsPage.vue"
 import MobileControlAlerts from "./components/MobileControlAlerts.vue"
 import MobileBotProfileEditor from "./components/MobileBotProfileEditor.vue"
 import MobileAccessOverview from "./components/MobileAccessOverview.vue"
+import MobileAccountInbox from "./components/MobileAccountInbox.vue"
 import AuthPanel from "./components/AuthPanel.vue"
 import {
   getErrorMessage,
@@ -453,6 +460,7 @@ const mobileNavKeys = computed(() => {
   if (hasFeature(currentUser.value, "listener_tasks")) items.push("listeners")
   if (hasFeature(currentUser.value, "clone_tasks")) items.push("clones")
   if (hasFeature(currentUser.value, "channels")) items.push("channels")
+  if (hasFeature(currentUser.value, "accounts")) items.push("inbox")
   items.push("more")
   return items
 })
@@ -513,6 +521,7 @@ const channels = ref([])
 const supportBots = ref([])
 const templates = ref([])
 const accounts = ref([])
+const accountInboxRef = ref(null)
 const botProfileVisible = ref(false)
 const botProfileTarget = ref(null)
 
@@ -838,6 +847,7 @@ async function loadActive() {
   if (activeTab.value === "listeners" && hasFeature(currentUser.value, "listener_tasks")) return loadListeners()
   if (activeTab.value === "clones" && hasFeature(currentUser.value, "clone_tasks")) return loadClones()
   if (activeTab.value === "channels" && hasFeature(currentUser.value, "channels")) return refreshChannelData()
+  if (activeTab.value === "inbox" && hasFeature(currentUser.value, "accounts")) return accountInboxRef.value?.loadChats?.()
   if (activeTab.value !== "more") return
   if (morePage.value === "access") return refreshAccessAndData()
   if (morePage.value === "bots" && hasFeature(currentUser.value, "bots")) return loadBots()
