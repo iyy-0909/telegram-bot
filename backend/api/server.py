@@ -6,13 +6,13 @@ import secrets
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Literal
+from typing import Annotated, List, Optional, Literal
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from telethon import errors, functions, types
@@ -132,6 +132,8 @@ from db.crud_users import (
 from db.models import Account, AiPromptTemplate, BotAccount, ContentTemplate, UserAccount
 from accounts.manager import account_manager
 from account_inbox import account_inbox_service
+from account_inbox.preferences import get_preferences, save_preferences, phrase_file, store_phrase_file
+from account_inbox.media import MAX_PRIVATE_MEDIA_BYTES, PrivateMediaError, resolve_media_path
 from init_db import ensure_defaults_for_owner
 from bot.channel_utils import normalize_channel_identifier, normalize_channel_list_json
 from bot.support_bot import (
@@ -155,8 +157,10 @@ from db.crud import (
     delete_channel_rules_by_clone_task_id,
 )
 from db.crud_account_inbox import (
+    get_owned_account,
+    get_private_message,
     list_private_messages,
-    list_private_peers,
+    get_private_chat_list,
 )
 
 from db.crud_listener import (
@@ -1100,8 +1104,21 @@ class AccountLoginVerify(BaseModel):
     password: str = ""
 
 
+class PhraseMedia(BaseModel):
+    ref: str = Field(pattern=r"^[0-9a-f]{64}$")
+    name: str = Field(min_length=1, max_length=180, pattern=r"^[^/\\:\x00-\x1f]+$")
+    mime: str = Field(max_length=160, pattern=r"^[\w.+-]+/[\w.+-]+$")
+
+
 class AccountPrivateMessageCreate(BaseModel):
-    text: str = Field(..., min_length=1, max_length=4000)
+    text: str = Field(..., max_length=4000)
+    format: Literal["text", "html"] = "text"
+    media: Optional[PhraseMedia] = None
+
+
+class InboxPreferencesUpdate(BaseModel):
+    phrases: List[Annotated[str, Field(max_length=4000)] | AccountPrivateMessageCreate] = Field(..., max_length=50)
+    prompt: str = Field(..., max_length=8000)
 
 
 class CloneTaskCreate(BaseModel):
@@ -4280,15 +4297,86 @@ async def api_account_login_verify(data: AccountLoginVerify):
 
 @app.get("/api/accounts/{account_id}/private-chats")
 def api_account_private_chats(account_id: int):
-    peers = list_private_peers(account_id, current_tenant_user_id())
-    if peers is None:
+    result = get_private_chat_list(account_id, current_tenant_user_id())
+    if result is None:
         raise HTTPException(status_code=404, detail="Telegram 账号不存在或无权访问")
-    return {"items": peers}
+    return result
+
+
+def owned_inbox_account(account_id: int):
+    account = get_owned_account(account_id, current_tenant_user_id())
+    if not account:
+        raise HTTPException(status_code=404, detail="Telegram 账号不存在或无权访问")
+    return account
+
+
+class InboxPushRequest(BaseModel):
+    endpoint: str = Field(default="", max_length=4096)
+    keys: dict[str, str] | None = None
+
+
+def inbox_push_preference(account_id, request, data, change):
+    from account_inbox.web_push import preference
+    account = owned_inbox_account(account_id)
+    session_id = getattr(request.state, "user_session_id", None)
+    if not session_id or not current_tenant_user_id():
+        raise HTTPException(status_code=403, detail="请使用个人账号登录后设置通知")
+    try:
+        return preference(account, session_id, data.endpoint, data.keys, change=change)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="浏览器推送订阅无效，请重新授权") from exc
+
+
+@app.post("/api/accounts/{account_id}/push/status")
+def inbox_push_status(account_id: int, request: Request, data: InboxPushRequest):
+    return inbox_push_preference(account_id, request, data, False)
+
+
+@app.put("/api/accounts/{account_id}/push")
+def inbox_push_save(account_id: int, request: Request, data: InboxPushRequest):
+    return inbox_push_preference(account_id, request, data, True)
+
+
+class InboxPushSeen(BaseModel):
+    endpoint: str = Field(max_length=4096)
+    peer_id: int = Field(gt=0)
+    message_id: int = Field(gt=0)
+
+
+@app.post("/api/accounts/{account_id}/push/seen")
+def inbox_push_seen(account_id: int, request: Request, data: InboxPushSeen):
+    from account_inbox.web_push import mark_visible
+    account = owned_inbox_account(account_id)
+    if session_id := getattr(request.state, "user_session_id", None):
+        mark_visible(account, session_id, data.endpoint, data.peer_id, data.message_id)
+    return {"ok": True}
+
+
+@app.get("/api/accounts/{account_id}/reply-settings")
+def api_get_inbox_preferences(account_id: int):
+    return get_preferences(owned_inbox_account(account_id))
+
+
+@app.put("/api/accounts/{account_id}/reply-settings")
+def api_save_inbox_preferences(account_id: int, data: InboxPreferencesUpdate):
+    try:
+        return save_preferences(owned_inbox_account(account_id), data.model_dump()["phrases"], data.prompt)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/accounts/{account_id}/reply-settings/media")
+async def api_upload_phrase_media(account_id: int, file: UploadFile = File(...)):
+    account = owned_inbox_account(account_id)
+    try:
+        return store_phrase_file(account, await file.read(MAX_PRIVATE_MEDIA_BYTES + 1), file.filename, file.content_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/accounts/{account_id}/private-chats/{peer_id}/messages")
-def api_account_private_messages(account_id: int, peer_id: int, limit: int = 200):
-    result = list_private_messages(
+async def api_account_private_messages(account_id: int, peer_id: int, limit: int = 200):
+    result = await account_inbox_service.load_messages_for_view(
         account_id,
         peer_id,
         current_tenant_user_id(),
@@ -4306,15 +4394,73 @@ async def api_send_account_private_message(
     data: AccountPrivateMessageCreate,
 ):
     try:
-        message = await account_inbox_service.send_message(
-            account_id,
-            peer_id,
-            data.text,
-            current_tenant_user_id(),
-        )
+        if data.media:
+            path = phrase_file(owned_inbox_account(account_id), data.media.ref)
+            message = await account_inbox_service.send_media(
+                account_id, peer_id, path.read_bytes(), data.media.name, data.media.mime,
+                data.text, current_tenant_user_id(), rich=data.format == "html",
+            )
+        elif data.text.strip():
+            message = await account_inbox_service.send_message(
+                account_id, peer_id, data.text, current_tenant_user_id(), rich=data.format == "html",
+            )
+        else:
+            raise ValueError("请输入消息或添加附件")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "message": message}
+
+
+@app.post("/api/accounts/{account_id}/private-chats/{peer_id}/media")
+async def api_send_account_private_media(
+    account_id: int,
+    peer_id: int,
+    file: UploadFile = File(...),
+    caption: str = Form(""),
+    rich: bool = Form(False),
+):
+    content = await file.read(MAX_PRIVATE_MEDIA_BYTES + 1)
+    if not content:
+        raise HTTPException(status_code=400, detail="媒体文件不能为空")
+    if len(content) > MAX_PRIVATE_MEDIA_BYTES:
+        raise HTTPException(status_code=400, detail="媒体文件不能超过 50MB")
+    if len(caption or "") > 4000:
+        raise HTTPException(status_code=400, detail="消息内容不能超过 4000 个字符")
+    try:
+        message = await account_inbox_service.send_media(
+            account_id,
+            peer_id,
+            content,
+            file.filename or "media",
+            file.content_type or "",
+            caption,
+            current_tenant_user_id(),
+            rich=rich,
+        )
+    except (ValueError, PrivateMediaError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "message": message}
+
+
+@app.get("/api/accounts/{account_id}/private-chats/{peer_id}/messages/{message_id}/media")
+def api_account_private_message_media(account_id: int, peer_id: int, message_id: int):
+    message = get_private_message(
+        account_id,
+        peer_id,
+        message_id,
+        current_tenant_user_id(),
+    )
+    if not message or not message.get("media_path"):
+        raise HTTPException(status_code=404, detail="媒体文件不存在")
+    try:
+        path = resolve_media_path(message["media_path"])
+    except PrivateMediaError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        path,
+        media_type=message.get("media_mime_type") or "application/octet-stream",
+        filename=message.get("media_name") or path.name,
+    )
 
 
 @app.post("/api/accounts/{account_id}/private-chats/{peer_id}/ai-reply")

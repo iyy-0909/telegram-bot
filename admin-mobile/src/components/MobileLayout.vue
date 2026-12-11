@@ -1,13 +1,13 @@
 <template>
-  <div class="mobile-shell" :class="{ 'mobile-shell--detail': detailTitle }">
+  <div class="mobile-shell" :class="{ 'mobile-shell--detail': detailTitle, 'mobile-shell--chat': active === 'inbox' && detailTitle }">
     <header class="top-bar">
       <request-button v-if="detailTitle" circle plain aria-label="返回列表" title="返回列表" @click="emit('back')">
         <el-icon><ArrowLeft /></el-icon>
       </request-button>
       <div class="top-title">
         <strong>{{ detailTitle || currentTitle }}</strong>
-        <span v-if="detailTitle">{{ detailSubtitle || '频道详情' }}</span>
-        <span v-else>{{ currentSubtitle }}<template v-if="user?.username"> · {{ user.username }}</template></span>
+        <span v-if="detailTitle && detailSubtitle">{{ detailSubtitle }}</span>
+        <span v-else-if="!detailTitle">{{ currentSubtitle }}<template v-if="user?.username"> · {{ user.username }}</template></span>
       </div>
       <div class="top-actions">
         <request-button
@@ -113,6 +113,21 @@ const currentSubtitle = computed(() => activeItem.value.subtitle)
 </script>
 
 <style scoped>
+.mobile-shell--chat {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+
+.mobile-shell--chat main {
+  min-height: 0;
+  overflow: hidden;
+}
+
 .top-actions {
   display: flex;
   flex: 0 0 auto;

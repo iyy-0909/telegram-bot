@@ -77,6 +77,22 @@ class AccountAutoReplyState(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class InboxPushSubscription(Base):
+    __tablename__ = "inbox_push_subscriptions"
+    __table_args__ = (UniqueConstraint("account_id", "endpoint_hash"),)
+
+    id = Column(Integer, primary_key=True)
+    owner_user_id = Column(Integer, nullable=False, index=True)
+    account_id = Column(Integer, nullable=False, index=True)
+    session_id = Column(Integer, nullable=False)
+    endpoint_hash = Column(String(64), nullable=False)
+    endpoint = Column(Text, nullable=False)
+    p256dh = Column(String, nullable=False)
+    auth = Column(String, nullable=False)
+    seen_message_id = Column(Integer, nullable=False, default=0)
+    seen_peer_id = Column(Integer, nullable=False, default=0)
+
+
 class AccountPrivatePeer(Base):
     """A private Telegram dialog belonging to one managed user account."""
 
@@ -100,7 +116,7 @@ class AccountPrivatePeer(Base):
 
 
 class AccountPrivateMessage(Base):
-    """Text and basic metadata for a private Telegram dialog message."""
+    """A private Telegram message with optional media metadata."""
 
     __tablename__ = "account_private_messages"
     __table_args__ = (
@@ -116,6 +132,14 @@ class AccountPrivateMessage(Base):
     direction = Column(String, nullable=False, default="incoming")
     text = Column(Text, default="")
     sender_name = Column(String, default="")
+    media_type = Column(String, default="")
+    media_name = Column(String, default="")
+    media_mime_type = Column(String, default="")
+    media_size = Column(Integer, nullable=True)
+    media_width = Column(Integer, nullable=True)
+    media_height = Column(Integer, nullable=True)
+    media_duration = Column(Integer, nullable=True)
+    media_path = Column(Text, default="")
     sent_at = Column(DateTime, nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
 

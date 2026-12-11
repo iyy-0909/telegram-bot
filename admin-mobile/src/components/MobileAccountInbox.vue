@@ -4,42 +4,37 @@
     :class="{ 'account-inbox--conversation': activePeer }"
     aria-label="Telegram 账号私信"
   >
+    <el-tabs
+      v-if="!activePeer && enabledAccounts.length"
+      class="account-tabs"
+      aria-label="Telegram 账号"
+      :model-value="selectedAccountId"
+      @update:model-value="handleAccountChange"
+    >
+      <el-tab-pane
+        v-for="account in enabledAccounts"
+        :key="account.id"
+        :name="account.id"
+        :label="accountLabel(account)"
+        :disabled="loading.ai || loading.send"
+      >
+        <template #label>
+          <span class="account-tab-label">
+            {{ accountLabel(account) }}
+            <el-badge v-if="unreadByAccount[account.id] > 0" :value="unreadByAccount[account.id]"
+              :max="99" :aria-label="`${unreadByAccount[account.id]} 条未读私信`" />
+          </span>
+        </template>
+      </el-tab-pane>
+    </el-tabs>
+
     <template v-if="!activePeer">
-      <div class="inbox-toolbar">
-        <div>
-          <div class="section-title">账号私信</div>
-          <div class="section-subtitle">只显示当前账号收到的私聊，不包含群组和频道</div>
-        </div>
-        <request-button circle plain aria-label="刷新私信" title="刷新私信" :loading="loading.chats" @click="loadChats">
-          <el-icon><Refresh /></el-icon>
-        </request-button>
+      <div v-if="selectedAccount" class="reply-settings-entry">
+        <InboxPushToggle :key="'push-' + selectedAccount.id" :account-id="selectedAccount.id"
+          @endpoint="pushEndpoint = $event" />
+        <InboxReplyTools :key="selectedAccount.id" :account-id="selectedAccount.id" :account-label="accountLabel(selectedAccount)"
+          :shanghai-example="hasShanghaiExample" />
       </div>
-
-      <div class="account-switcher data-card">
-        <div class="account-switcher__label">当前 Telegram 账号</div>
-        <el-select
-          v-model="selectedAccountId"
-          class="account-switcher__select"
-          placeholder="选择账号"
-          :disabled="loading.accounts || !enabledAccounts.length"
-          @change="handleAccountChange"
-        >
-          <el-option
-            v-for="account in enabledAccounts"
-            :key="account.id"
-            :label="accountLabel(account)"
-            :value="account.id"
-          />
-        </el-select>
-        <div v-if="selectedAccount" class="account-switcher__hint">
-          {{ selectedAccount.username ? `@${selectedAccount.username}` : selectedAccount.phone_masked || '已登录账号' }}
-          <StatusPill
-            :status="selectedAccount.enabled ? 'enabled' : 'disabled'"
-            :label="selectedAccount.enabled ? '已启用' : '已停用'"
-          />
-        </div>
-      </div>
-
       <el-alert
         v-if="error"
         type="error"
@@ -89,18 +84,6 @@
     </template>
 
     <template v-else>
-      <div class="conversation-toolbar">
-        <request-button circle plain aria-label="返回私信列表" title="返回私信列表" @click="closePeer">
-          <el-icon><ArrowLeft /></el-icon>
-        </request-button>
-        <div class="conversation-toolbar__title">
-          <strong>{{ activePeer.display_name || activePeer.username || activePeer.telegram_user_id }}</strong>
-          <span>{{ activePeer.username ? `@${activePeer.username}` : activePeer.telegram_user_id }}</span>
-        </div>
-        <request-button circle plain aria-label="刷新对话" title="刷新对话" :loading="loading.messages" @click="loadMessages">
-          <el-icon><Refresh /></el-icon>
-        </request-button>
-      </div>
 
       <el-alert v-if="error" type="error" show-icon :closable="false" :title="error" class="inbox-alert" />
       <div v-if="loading.messages" class="inbox-state" role="status">
@@ -108,41 +91,103 @@
         <span>正在读取对话…</span>
       </div>
       <EmptyState v-else-if="!messages.length" title="暂无消息记录" text="发送第一条回复后，对话会显示在这里。" />
-      <div v-else ref="messageListRef" class="message-list" aria-label="私信消息记录">
+      <div v-else ref="messageListRef" class="message-list" role="region" tabindex="0" aria-label="私信消息记录">
         <article
           v-for="message in messages"
           :key="message.id"
           class="message-bubble"
           :class="message.direction === 'outgoing' ? 'message-bubble--outgoing' : 'message-bubble--incoming'"
         >
-          <div class="message-bubble__text">{{ message.text || '媒体消息' }}</div>
-          <time>{{ formatMessageTime(message.sent_at) }}</time>
+          <div v-if="message.media_type" class="message-media">
+            <img
+              v-if="message.media_type === 'photo' && mediaUrl(message)"
+              :src="mediaUrl(message)"
+              :alt="message.media_name || '图片消息'"
+              class="message-media__image"
+            />
+            <video
+              v-else-if="message.media_type === 'video' && mediaUrl(message)"
+              :src="mediaUrl(message)"
+              class="message-media__video"
+              controls
+              preload="metadata"
+            />
+            <audio
+              v-else-if="['audio', 'voice'].includes(message.media_type) && mediaUrl(message)"
+              :src="mediaUrl(message)"
+              class="message-media__audio"
+              controls
+              preload="metadata"
+            />
+            <a
+              v-else-if="mediaUrl(message)"
+              :href="mediaUrl(message)"
+              class="message-media__file"
+              target="_blank"
+              rel="noopener"
+              download
+            >
+              {{ message.media_name || '下载媒体文件' }}
+            </a>
+            <span v-else class="message-media__pending">正在加载媒体…</span>
+          </div>
+          <div v-if="message.text && message.text !== '[媒体消息]'" class="message-bubble__text">{{ message.text }}</div>
+          <div v-else-if="!message.media_type" class="message-bubble__text">媒体消息</div>
+          <time>
+            {{ formatMessageTime(message.sent_at) }}
+            <span v-if="message.direction === 'outgoing'" class="message-bubble__state">
+              · {{ message.is_read ? '客户已读' : '已发送' }}
+            </span>
+          </time>
         </article>
       </div>
 
       <form class="composer" @submit.prevent="sendMessage">
+        <div v-if="pendingFile" class="composer__file-preview">
+          <span class="composer__file-name">{{ pendingFile.name }}</span>
+          <request-button circle plain aria-label="移除附件" title="移除附件" @click="clearPendingFile">
+            <el-icon><Close /></el-icon>
+          </request-button>
+        </div>
         <el-input
           v-model="composer"
           type="textarea"
           :rows="2"
           resize="none"
           maxlength="4000"
-          placeholder="输入回复内容…"
+          :placeholder="richDraft ? '编辑富文本（HTML）…' : '输入回复内容…'"
           aria-label="回复内容"
           :disabled="loading.send || loading.ai"
           @keydown.ctrl.enter.prevent="sendMessage"
           @keydown.meta.enter.prevent="sendMessage"
         />
+        <details v-if="richDraft" class="draft-preview"><summary>富文本预览</summary><PhrasePreview :text="composer" /></details>
         <div class="composer__actions">
-          <request-button plain :loading="loading.ai" :disabled="loading.send" @click="generateAiReply">
-            <el-icon><MagicStick /></el-icon>
-            AI 拟回复
-          </request-button>
+          <div class="composer__tools">
+            <request-button
+              circle
+              plain
+              aria-label="添加媒体"
+              title="添加媒体"
+              :disabled="loading.send || loading.ai"
+              @click="openFilePicker"
+            >
+              <el-icon><Paperclip /></el-icon>
+            </request-button>
+            <request-button plain :loading="loading.ai" :disabled="loading.send || pendingFile" @click="generateAiReply">
+              <el-icon><MagicStick /></el-icon>
+              AI 拟回复
+            </request-button>
+            <InboxReplyTools v-if="selectedAccount" :key="selectedAccount.id" conversation
+              :account-id="selectedAccount.id" :account-label="accountLabel(selectedAccount)"
+              :shanghai-example="hasShanghaiExample" :disabled="loading.ai || loading.send" :draft="composer"
+              :rich-draft="richDraft" :has-file="!!pendingFile" @insert="insertPhrase" />
+          </div>
           <request-button
             type="primary"
             native
             :loading="loading.send"
-            :disabled="!composer.trim() || loading.ai"
+            :disabled="(!composer.trim() && !pendingFile) || loading.ai"
             aria-label="发送回复"
             title="发送回复"
             @click="sendMessage"
@@ -151,6 +196,13 @@
             发送
           </request-button>
         </div>
+        <input
+          ref="fileInputRef"
+          class="composer__file-input"
+          type="file"
+          accept="*/*"
+          @change="handleFileChange"
+        />
         <div class="composer__meta">
           <div class="composer__hint">Ctrl / ⌘ + Enter 发送 · AI 仅生成草稿</div>
           <span class="composer__count">{{ composer.length }}/4000</span>
@@ -161,15 +213,20 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
-import { ArrowLeft, ArrowRight, Loading, MagicStick, Promotion, Refresh } from "@element-plus/icons-vue"
+import { ArrowRight, Close, Loading, MagicStick, Paperclip, Promotion } from "@element-plus/icons-vue"
 import EmptyState from "./EmptyState.vue"
-import StatusPill from "./StatusPill.vue"
+import InboxReplyTools from "./InboxReplyTools.vue"
+import InboxPushToggle from "./InboxPushToggle.vue"
+import { localSubscription, markPushSeen, pushUnavailable } from "../utils/inboxPush"
+import PhrasePreview from "./PhrasePreview"
 import {
   generateAccountPrivateAiReply,
   getAccountPrivateChats,
   getAccountPrivateMessages,
+  getAccountPrivateMessageMedia,
+  sendAccountPrivateMedia,
   sendAccountPrivateMessage,
 } from "../api"
 import { getErrorMessage } from "../api/client"
@@ -181,14 +238,31 @@ const emit = defineEmits(["conversation-change"])
 
 const enabledAccounts = computed(() => props.accounts.filter((account) => account.enabled))
 const selectedAccountId = ref(null)
-const selectedAccount = computed(() => enabledAccounts.value.find((item) => Number(item.id) === Number(selectedAccountId.value)) || null)
+const pushEndpoint = ref("")
+let lastSeen = ""
+const selectedAccount = computed(() => enabledAccounts.value.find(item => item.id === selectedAccountId.value))
+const hasShanghaiExample = computed(() => selectedAccount.value?.username?.replace(/^@/, "").toLowerCase() === "shanghai_xiaozhang")
 const peers = ref([])
+const unreadByAccount = ref({})
+let chatRequest = 0
+let lastAppliedChatRequest = 0
 const activePeer = ref(null)
 const messages = ref([])
 const composer = ref("")
+const richDraft = ref(false)
+function insertPhrase({ text, rich, media }) {
+  composer.value = text
+  richDraft.value = rich
+  if (media) pendingFile.value = media
+}
+const pendingFile = ref(null)
+const fileInputRef = ref(null)
 const error = ref("")
 const messageListRef = ref(null)
+const mediaUrls = reactive({})
+const mediaLoading = reactive({})
 const loading = ref({ accounts: false, chats: false, messages: false, send: false, ai: false })
+let realtimeTimer = null
 
 function accountLabel(account) {
   const name = account.name || `账号 #${account.id}`
@@ -221,28 +295,84 @@ function formatMessageTime(value) {
     : { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
 }
 
-async function loadChats() {
+function mediaUrl(message) {
+  return mediaUrls[message.id] || ""
+}
+
+async function loadMessageMedia(message) {
+  if (!message?.media_type || mediaUrls[message.id] || mediaLoading[message.id]) return
+  if (!selectedAccountId.value || !activePeer.value) return
+  mediaLoading[message.id] = true
+  try {
+    const response = await getAccountPrivateMessageMedia(
+      selectedAccountId.value,
+      activePeer.value.id,
+      message.id,
+    )
+    mediaUrls[message.id] = URL.createObjectURL(response.data)
+  } catch {
+    mediaUrls[message.id] = ""
+  } finally {
+    mediaLoading[message.id] = false
+  }
+}
+
+function loadAllMessageMedia(items = messages.value) {
+  items.filter((message) => message.media_type).forEach(loadMessageMedia)
+}
+
+function openFilePicker() {
+  fileInputRef.value?.click()
+}
+
+function clearPendingFile() {
+  pendingFile.value = null
+}
+
+function handleFileChange(event) {
+  const file = event.target.files?.[0] || null
+  event.target.value = ""
+  if (!file) return
+  if (file.size > 50 * 1024 * 1024) {
+    error.value = "媒体文件不能超过 50MB"
+    return
+  }
   error.value = ""
+  pendingFile.value = file
+}
+
+async function loadChats({ silent = false } = {}) {
+  if (!silent) error.value = ""
   if (!selectedAccountId.value) {
     peers.value = []
     return
   }
-  loading.value.chats = true
+  if (loading.value.chats) return
+  if (!silent) loading.value.chats = true
+  const accountId = selectedAccountId.value
+  const request = ++chatRequest
   try {
-    const response = await getAccountPrivateChats(selectedAccountId.value)
+    const response = await getAccountPrivateChats(accountId)
+    if (selectedAccountId.value !== accountId || request < lastAppliedChatRequest) return
+    lastAppliedChatRequest = request
     peers.value = Array.isArray(response.data?.items) ? response.data.items : []
+    unreadByAccount.value = response.data?.unread_by_account ?? {
+      ...unreadByAccount.value,
+      [accountId]: peers.value.reduce((sum, peer) => sum + Number(peer.unread_count || 0), 0),
+    }
   } catch (requestError) {
-    error.value = getErrorMessage(requestError, "私信列表加载失败，请重试")
+    if (!silent && selectedAccountId.value === accountId) error.value = getErrorMessage(requestError, "私信列表加载失败，请重试")
   } finally {
-    loading.value.chats = false
+    if (!silent && selectedAccountId.value === accountId) loading.value.chats = false
   }
 }
 
-async function handleAccountChange() {
-  emit("conversation-change", null)
-  activePeer.value = null
-  messages.value = []
-  await loadChats()
+async function handleAccountChange(accountId) {
+  if (accountId === selectedAccountId.value) return
+  selectedAccountId.value = accountId
+  loading.value.chats = false
+  peers.value = []
+  return closePeer()
 }
 
 async function openPeer(peer) {
@@ -253,43 +383,93 @@ async function openPeer(peer) {
   await loadMessages()
 }
 
+async function openNotification(accountId, peerId) {
+  if (!enabledAccounts.value.some(item => item.id === accountId)) {
+    ElMessage.warning("此账号不可用或无权访问")
+    return
+  }
+  if (accountId !== selectedAccountId.value) await handleAccountChange(accountId)
+  const peer = peers.value.find(item => item.id === peerId) || { id: peerId, display_name: "正在打开会话…" }
+  await openPeer(peer)
+}
+
+async function acknowledgeVisible(accountId, peerId, latest) {
+  if (!latest || document.visibilityState !== "visible" || !document.hasFocus()
+      || pushUnavailable() || Notification.permission !== "granted") return
+  const key = [accountId, peerId, latest.id].join("/")
+  if (key === lastSeen) return
+  const endpoint = pushEndpoint.value || (await localSubscription())?.endpoint
+  if (!endpoint || activePeer.value?.id !== peerId || selectedAccountId.value !== accountId) return
+  await markPushSeen(accountId, endpoint, peerId, latest.id)
+  lastSeen = key
+}
+
 function closePeer() {
   emit("conversation-change", null)
   activePeer.value = null
   messages.value = []
   composer.value = ""
-  loadChats()
+  richDraft.value = false
+  clearPendingFile()
+  loading.value.messages = false
+  return loadChats()
 }
 
-async function loadMessages() {
+async function loadMessages({ silent = false } = {}) {
   if (!selectedAccountId.value || !activePeer.value) return
-  loading.value.messages = true
-  error.value = ""
+  if (loading.value.messages) return
+  if (!silent) {
+    loading.value.messages = true
+    error.value = ""
+  }
+  const accountId = selectedAccountId.value
+  const peerId = activePeer.value.id
+  const stillOpen = () => selectedAccountId.value === accountId && activePeer.value?.id === peerId
+  const previousLastMessageId = messages.value.at(-1)?.id
   try {
-    const response = await getAccountPrivateMessages(selectedAccountId.value, activePeer.value.id)
+    const response = await getAccountPrivateMessages(accountId, peerId)
+    if (!stillOpen()) return
+    const list = messageListRef.value
+    const nearBottom = !list || list.scrollHeight - list.clientHeight - list.scrollTop < 48
     messages.value = Array.isArray(response.data?.messages) ? response.data.messages : []
     if (response.data?.peer) {
       activePeer.value = response.data.peer
       emit("conversation-change", response.data.peer)
     }
+    loadAllMessageMedia(messages.value)
+    if (!silent) loading.value.messages = false
     await nextTick()
-    if (messageListRef.value) messageListRef.value.scrollTop = messageListRef.value.scrollHeight
+    const nextLastMessageId = messages.value.at(-1)?.id
+    if (stillOpen()) {
+      const incoming = messages.value.findLast(item => item.direction === "incoming")
+      void acknowledgeVisible(accountId, peerId, incoming).catch(() => {})
+    }
+    if (stillOpen() && messageListRef.value && (!silent || (nearBottom && previousLastMessageId !== nextLastMessageId))) {
+      messageListRef.value.scrollTop = messageListRef.value.scrollHeight
+    }
   } catch (requestError) {
-    error.value = getErrorMessage(requestError, "对话加载失败，请重试")
+    if (!silent && stillOpen()) error.value = getErrorMessage(requestError, "对话加载失败，请重试")
   } finally {
-    loading.value.messages = false
+    if (!silent && stillOpen()) loading.value.messages = false
   }
 }
 
 async function sendMessage() {
+  if (loading.value.send || loading.value.ai) return
   const text = composer.value.trim()
-  if (!text || !selectedAccountId.value || !activePeer.value) return
+  if ((!text && !pendingFile.value) || !selectedAccountId.value || !activePeer.value) return
   loading.value.send = true
   error.value = ""
   try {
-    const response = await sendAccountPrivateMessage(selectedAccountId.value, activePeer.value.id, text)
+    const file = pendingFile.value
+    const response = file && !file.ref
+      ? await sendAccountPrivateMedia(selectedAccountId.value, activePeer.value.id, file, text, richDraft.value)
+      : await sendAccountPrivateMessage(selectedAccountId.value, activePeer.value.id, text, richDraft.value ? "html" : "text", file)
     if (response.data?.message) messages.value.push(response.data.message)
     composer.value = ""
+    richDraft.value = false
+    pendingFile.value = null
+    loadAllMessageMedia(messages.value)
     await nextTick()
     if (messageListRef.value) messageListRef.value.scrollTop = messageListRef.value.scrollHeight
   } catch (requestError) {
@@ -301,20 +481,45 @@ async function sendMessage() {
 
 async function generateAiReply() {
   if (!selectedAccountId.value || !activePeer.value) return
+  const accountId = selectedAccountId.value
+  const peerId = activePeer.value.id
+  const stillOpen = () => selectedAccountId.value === accountId && activePeer.value?.id === peerId
   loading.value.ai = true
   error.value = ""
   try {
-    const response = await generateAccountPrivateAiReply(selectedAccountId.value, activePeer.value.id)
+    const response = await generateAccountPrivateAiReply(accountId, peerId)
+    if (!stillOpen()) return
     composer.value = response.data?.draft || ""
+    richDraft.value = false
     if (composer.value) ElMessage.success("AI 回复草稿已生成，请确认后发送")
   } catch (requestError) {
-    error.value = getErrorMessage(requestError, "AI 回复生成失败，请检查 AI 设置")
+    if (stillOpen()) error.value = getErrorMessage(requestError, "AI 回复生成失败，请检查 AI 设置")
   } finally {
     loading.value.ai = false
   }
 }
 
-defineExpose({ loadChats, loadMessages, closePeer })
+function startRealtimeSync() {
+  if (realtimeTimer) clearInterval(realtimeTimer)
+  realtimeTimer = window.setInterval(() => {
+    if (activePeer.value) loadMessages({ silent: true })
+    else loadChats({ silent: true })
+  }, 2500)
+}
+
+function stopRealtimeSync() {
+  if (!realtimeTimer) return
+  clearInterval(realtimeTimer)
+  realtimeTimer = null
+}
+
+defineExpose({ loadChats, loadMessages, closePeer, openNotification })
+
+onMounted(startRealtimeSync)
+onBeforeUnmount(() => {
+  stopRealtimeSync()
+  Object.values(mediaUrls).forEach((url) => url && URL.revokeObjectURL(url))
+})
 
 watch(enabledAccounts, (items) => {
   if (!items.some((item) => Number(item.id) === Number(selectedAccountId.value))) {
@@ -329,53 +534,39 @@ watch(enabledAccounts, (items) => {
 </script>
 
 <style scoped>
+.draft-preview { max-height: 15dvh; overflow: auto; margin-top: 4px; }
+.reply-settings-entry { margin-bottom: 10px; text-align: right; }
 .account-inbox {
   padding-bottom: 14px;
 }
 
 .account-inbox--conversation {
   display: flex;
-  min-height: calc(100vh - 56px - env(safe-area-inset-top));
+  height: 100%;
+  min-height: 0;
   flex-direction: column;
   padding: 0;
 }
 
-.inbox-toolbar,
-.conversation-toolbar,
 .peer-line,
 .composer__actions {
   display: flex;
   align-items: center;
 }
 
-.inbox-toolbar {
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+.account-tabs {
+  flex: none;
+  min-width: 0;
 }
 
-.account-switcher {
-  display: grid;
-  gap: 8px;
-  margin-bottom: 12px;
+.account-tabs :deep(.el-tabs__header) {
+  margin: 0 0 10px;
 }
 
-.account-switcher__label {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.account-switcher__select {
-  width: 100%;
-}
-
-.account-switcher__hint {
-  display: flex;
+.account-tab-label {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--muted);
-  font-size: 12px;
+  gap: 5px;
 }
 
 .inbox-alert {
@@ -477,40 +668,10 @@ watch(enabledAccounts, (items) => {
   color: var(--soft);
 }
 
-.conversation-toolbar {
-  display: none;
-  position: sticky;
-  top: calc(-14px - env(safe-area-inset-top));
-  z-index: 3;
-  gap: 8px;
-  margin: -14px -14px 12px;
-  padding: 10px 14px;
-  background: rgba(255, 255, 255, 0.96);
-  border-bottom: 1px solid var(--border);
-  backdrop-filter: blur(12px);
-}
-
-.conversation-toolbar__title {
-  min-width: 0;
-  flex: 1;
-}
-
-.conversation-toolbar__title strong,
-.conversation-toolbar__title span {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.conversation-toolbar__title span {
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 12px;
-}
 
 .message-list {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
   max-height: calc(100vh - 260px);
   overflow-y: auto;
@@ -523,10 +684,13 @@ watch(enabledAccounts, (items) => {
   max-height: none;
   padding: 14px 14px 18px;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .message-bubble {
+  flex: none;
   max-width: 84%;
+  align-self: flex-start;
   padding: 9px 11px;
   border-radius: 12px;
   background: #ffffff;
@@ -534,12 +698,11 @@ watch(enabledAccounts, (items) => {
 }
 
 .message-bubble--incoming {
-  justify-self: start;
   border-top-left-radius: 4px;
 }
 
 .message-bubble--outgoing {
-  justify-self: end;
+  align-self: flex-end;
   color: #0f2b16;
   background: #dcfce7;
   border-color: #bbf7d0;
@@ -560,12 +723,52 @@ watch(enabledAccounts, (items) => {
   text-align: right;
 }
 
+.message-bubble__state {
+  color: var(--primary);
+}
+
+.message-media {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.message-media__image,
+.message-media__video {
+  display: block;
+  width: min(100%, 280px);
+  max-height: 280px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+.message-media__audio {
+  width: min(100%, 280px);
+}
+
+.message-media__file {
+  display: inline-flex;
+  max-width: 280px;
+  padding: 8px 10px;
+  overflow: hidden;
+  color: var(--primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.message-media__pending {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .composer {
-  position: sticky;
+  margin-top: auto;
   flex: 0 0 auto;
   bottom: 0;
   z-index: 2;
-  margin: 0;
   padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
   background: rgba(245, 247, 251, 0.96);
   border-top: 1px solid var(--border);
@@ -576,6 +779,38 @@ watch(enabledAccounts, (items) => {
   justify-content: space-between;
   gap: 8px;
   margin-top: 8px;
+}
+
+.composer__tools {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.composer__file-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.composer__file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer__file-input {
+  display: none;
 }
 
 .composer__actions .el-button {

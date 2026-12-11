@@ -20,6 +20,11 @@
   box-sizing: border-box;
 }
 
+/* Include nested chat scrollers and dialogs mounted outside #app. */
+:where(html, body, body *) {
+  touch-action: manipulation;
+}
+
 html,
 body,
 #app {

@@ -5,7 +5,7 @@ from auth.tenant import current_tenant_user_id
 from bot.channel_utils import is_same_channel_identifier
 from db.database import SessionLocal
 from utils.redaction import redact_sensitive_text
-from db.models import ChannelRule, Account
+from db.models import ChannelRule, Account, SystemSetting
 
 
 def get_db():
@@ -525,6 +525,8 @@ def delete_account(account_id: int):
         if not account:
             return False
 
+        db.query(SystemSetting).filter_by(owner_user_id=account.owner_user_id,
+                                          key=f"inbox_reply:{account.id}").delete()
         db.delete(account)
         db.flush()
         ensure_default_account_in_session(db, account.owner_user_id)

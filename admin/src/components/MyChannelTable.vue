@@ -73,89 +73,58 @@
         <el-card class="table-card">
           <el-alert v-if="loadError" :title="loadError" type="error" show-icon :closable="false" class="channel-feedback" />
           <p class="activity-help">更新状态按频道最后发布新内容的时间判断，超过 5 天未更新显示异常；未知时可点击“检测”。</p>
-          <el-table
-            :data="filteredChannels"
-            v-loading="loading"
-            border
-            stripe
-            height="492"
-            :empty-text="filters.keyword.trim() ? '没有匹配的频道，请调整或清空搜索。' : '暂无频道，请点击“新增频道”添加你的目标频道。'"
-          >
-            <el-table-column prop="title" label="频道名称" min-width="160" show-overflow-tooltip />
-            <el-table-column label="管理账号 / 身份" min-width="220">
-              <template #default="{ row }"><ChannelAccountRoles :members="row.managed_accounts" :status="row.managed_accounts_status" /></template>
-            </el-table-column>
-            <el-table-column label="更新状态" width="110">
-              <template #default="{ row }">
-                <el-tooltip :content="activityDescription(row)" placement="top">
-                  <span tabindex="0"><StatusTag :status="row.update_status || 'unknown'" /></span>
-                </el-tooltip>
-              </template>
-            </el-table-column>
-            <el-table-column label="username" min-width="150" show-overflow-tooltip>
-              <template #default="{ row }">
-                <CopyText v-if="row.username" :value="row.username" :text="row.username" tone="primary" />
-                <span v-else>-</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="创建人用户名" min-width="155" show-overflow-tooltip>
-              <template #default="{ row }">
-                <CopyText
-                  v-if="row.can_view_creator && row.creator_username"
-                  :value="row.creator_username"
-                  :text="row.creator_username"
-                  tone="primary"
-                />
-                <span v-else>-</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="group_name" label="分组" min-width="120" show-overflow-tooltip />
-            <el-table-column label="绑定 Bot" min-width="130" show-overflow-tooltip>
-              <template #default="{ row }">
-                <CopyText v-if="botUsername(row)" :value="botUsername(row)" :text="botUsername(row)" tone="primary" />
-                <span v-else>-</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="status" label="状态" width="100">
-              <template #default="{ row }">
-                <StatusTag :status="row.status" :labels="{ pending: '待检测' }" />
-              </template>
-            </el-table-column>
-            <el-table-column prop="delivery_status" label="投放状态" min-width="120" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.delivery_status || "-" }}</template>
-            </el-table-column>
-            <el-table-column prop="collection_status" label="收录状态" min-width="120" show-overflow-tooltip>
-              <template #default="{ row }">
-                <el-tag :type="collectionStatusType(row.collection_status)" size="small">
-                  {{ row.collection_status || "未收录" }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="remark" label="备注" min-width="140" show-overflow-tooltip />
-            <el-table-column label="操作" width="382" :fixed="isNarrow ? false : 'right'">
-              <template #default="{ row }">
-                <div class="row-actions">
-                  <request-button size="small" type="primary" :disabled="row.status === 'disabled'" @click="openChannelSubmit(row)">提交</request-button>
-                  <request-button size="small" type="info" plain @click="openChannelSubmissionStatus(row)">查看</request-button>
-                  <request-button size="small" @click="openEdit(row)">
-                    <el-icon><Edit /></el-icon>
-                    编辑
-                  </request-button>
-                  <request-button size="small" :loading="checkingId === row.id" @click="check(row)">
-                    <el-icon><Connection /></el-icon>
-                    检测
-                  </request-button>
-                  <request-button size="small" @click="toggle(row)">
-                    {{ row.status === "disabled" ? "启用" : "停用" }}
-                  </request-button>
-                  <request-button size="small" type="danger" plain @click="remove(row)">
-                    <el-icon><Delete /></el-icon>
-                    删除
-                  </request-button>
+          <div v-loading="loading" class="channel-card-list" aria-label="我的频道列表">
+            <el-empty v-if="!loading && !filteredChannels.length" :description="filters.keyword.trim() ? '没有匹配的频道，请调整或清空搜索。' : '暂无频道，请点击“新增频道”添加你的目标频道。'" />
+            <article v-for="row in filteredChannels" :key="row.id" class="channel-card">
+              <header class="channel-card__header">
+                <div class="channel-card__identity">
+                  <h3>{{ row.title || '未命名频道' }}</h3>
+                  <CopyText v-if="row.username" :value="row.username" :text="row.username" tone="primary" />
+                  <span v-else class="muted">未设置 username</span>
                 </div>
-              </template>
-            </el-table-column>
-          </el-table>
+                <div class="channel-card__statuses">
+                  <StatusTag :status="row.status" :labels="{ pending: '待检测' }" />
+                  <el-tooltip :content="activityDescription(row)" placement="top">
+                    <span tabindex="0"><StatusTag :status="row.update_status || 'unknown'" /></span>
+                  </el-tooltip>
+                  <el-tag :type="collectionStatusType(row.collection_status)" size="small">{{ row.collection_status || '未收录' }}</el-tag>
+                </div>
+              </header>
+              <div class="channel-card__details">
+                <div class="channel-card__field channel-card__accounts">
+                  <span class="channel-card__label">管理账号 / 身份</span>
+                  <ChannelAccountRoles :members="row.managed_accounts" :status="row.managed_accounts_status" />
+                </div>
+                <div class="channel-card__field">
+                  <span class="channel-card__label">创建人</span>
+                  <CopyText v-if="row.can_view_creator && row.creator_username" :value="row.creator_username" :text="row.creator_username" tone="primary" />
+                  <span v-else class="muted">-</span>
+                </div>
+                <div class="channel-card__field">
+                  <span class="channel-card__label">分组</span><span>{{ row.group_name || '-' }}</span>
+                </div>
+                <div class="channel-card__field">
+                  <span class="channel-card__label">绑定 Bot</span>
+                  <CopyText v-if="botUsername(row)" :value="botUsername(row)" :text="botUsername(row)" tone="primary" />
+                  <span v-else class="muted">-</span>
+                </div>
+                <div class="channel-card__field">
+                  <span class="channel-card__label">投放状态</span><span>{{ row.delivery_status || '-' }}</span>
+                </div>
+                <div v-if="row.remark" class="channel-card__field channel-card__remark">
+                  <span class="channel-card__label">备注</span><span>{{ row.remark }}</span>
+                </div>
+              </div>
+              <footer class="channel-card__actions">
+                <request-button size="small" type="primary" :disabled="row.status === 'disabled'" @click="openChannelSubmit(row)">提交</request-button>
+                <request-button size="small" type="info" plain @click="openChannelSubmissionStatus(row)">查看</request-button>
+                <request-button size="small" @click="openEdit(row)"><el-icon><Edit /></el-icon>编辑</request-button>
+                <request-button size="small" :loading="checkingId === row.id" @click="check(row)"><el-icon><Connection /></el-icon>检测</request-button>
+                <request-button size="small" @click="toggle(row)">{{ row.status === 'disabled' ? '启用' : '停用' }}</request-button>
+                <request-button size="small" type="danger" plain @click="remove(row)"><el-icon><Delete /></el-icon>删除</request-button>
+              </footer>
+            </article>
+          </div>
         </el-card>
       </el-tab-pane>
 
@@ -1186,6 +1155,20 @@ function readError(error, fallback) {
   border: 1px solid #e5e7eb;
 }
 
+.channel-card-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); gap: 12px; min-height: 120px; }
+.channel-card { min-width: 0; padding: 16px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); }
+.channel-card__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--el-border-color-lighter); }
+.channel-card__identity { display: grid; gap: 6px; min-width: 0; }
+.channel-card__identity h3 { margin: 0; color: var(--el-text-color-primary); font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
+.channel-card__statuses { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.channel-card__details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; padding: 14px 0; }
+.channel-card__field { display: grid; align-content: start; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.channel-card__label { color: var(--el-text-color-secondary); font-size: 12px; }
+.channel-card__accounts { grid-column: 1 / -1; }
+.channel-card__remark { grid-column: 1 / -1; }
+.muted { color: var(--el-text-color-placeholder); }
+.channel-card__actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
+
 .row-actions {
   display: flex;
   align-items: center;
@@ -1306,6 +1289,13 @@ function readError(error, fallback) {
 }
 
 @media (max-width: 520px) {
+  .channel-card { padding: 12px; }
+  .channel-card__header { flex-direction: column; }
+  .channel-card__statuses { justify-content: flex-start; }
+  .channel-card__details { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .channel-card__accounts, .channel-card__remark { grid-column: auto; }
+  .channel-card__actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .channel-card__actions :deep(.el-button) { margin: 0; }
   .detail-tags {
     gap: 4px;
   }

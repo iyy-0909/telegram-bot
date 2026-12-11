@@ -9,4 +9,5 @@ python-multipart
 requests
 sqlalchemy
 aiohttp
+pywebpush>=2.2,<3
 opencv-python-headless

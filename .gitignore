@@ -56,6 +56,8 @@ backend/data/downloads/
 *.jpg
 *.jpeg
 *.png
+!admin-mobile/public/inbox-192.png
+!admin-mobile/public/inbox-512.png
 !admin/src/assets/guide/system-flow.png
 *.webp
 *.gif

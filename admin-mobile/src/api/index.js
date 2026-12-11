@@ -362,14 +362,47 @@ export function getAccountPrivateChats(accountId) {
   return http.get(`/api/accounts/${accountId}/private-chats`)
 }
 
+export function getInboxPreferences(accountId) {
+  return http.get(`/api/accounts/${accountId}/reply-settings`)
+}
+
+export function saveInboxPreferences(accountId, settings) {
+  return http.put(`/api/accounts/${accountId}/reply-settings`, settings)
+}
+
+export function uploadPhraseMedia(accountId, file) {
+  const data = new FormData()
+  data.append("file", file)
+  return http.post(`/api/accounts/${accountId}/reply-settings/media`, data, { timeout: 120000 })
+}
+
 export function getAccountPrivateMessages(accountId, peerId) {
   return http.get(`/api/accounts/${accountId}/private-chats/${peerId}/messages`)
 }
 
-export function sendAccountPrivateMessage(accountId, peerId, text) {
-  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/messages`, { text })
+export function sendAccountPrivateMessage(accountId, peerId, text, format = "text", media = null) {
+  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/messages`, { text, format, media },
+    media ? { timeout: 120000 } : {})
+}
+
+export function sendAccountPrivateMedia(accountId, peerId, file, caption = "", rich = false) {
+  const formData = new FormData()
+  formData.append("file", file)
+  formData.append("caption", caption)
+  formData.append("rich", String(rich))
+  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/media`, formData, {
+    headers: {
+      "Content-Type": "multipart/form-data",
+    },
+  })
+}
+
+export function getAccountPrivateMessageMedia(accountId, peerId, messageId) {
+  return http.get(`/api/accounts/${accountId}/private-chats/${peerId}/messages/${messageId}/media`, {
+    responseType: "blob",
+  })
 }
 
 export function generateAccountPrivateAiReply(accountId, peerId) {
-  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/ai-reply`)
+  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/ai-reply`, null, { timeout: 300000 })
 }

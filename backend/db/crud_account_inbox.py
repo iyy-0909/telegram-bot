@@ -1,4 +1,5 @@
 from datetime import datetime
+from sqlalchemy import func
 
 from auth.tenant import current_tenant_user_id
 from db.database import SessionLocal
@@ -56,6 +57,15 @@ def message_to_dict(message):
         "direction": message.direction,
         "text": message.text or "",
         "sender_name": message.sender_name or "",
+        "media_type": message.media_type or "",
+        "media_name": message.media_name or "",
+        "media_mime_type": message.media_mime_type or "",
+        "media_size": message.media_size,
+        "media_width": message.media_width,
+        "media_height": message.media_height,
+        "media_duration": message.media_duration,
+        "media_path": message.media_path or "",
+        "is_read": False,
         "sent_at": str(message.sent_at) if message.sent_at else "",
     }
 
@@ -72,6 +82,14 @@ def upsert_private_message(
     first_name="",
     last_name="",
     sent_at=None,
+    media_type="",
+    media_name="",
+    media_mime_type="",
+    media_size=None,
+    media_width=None,
+    media_height=None,
+    media_duration=None,
+    media_path="",
 ):
     db = SessionLocal()
     try:
@@ -84,7 +102,17 @@ def upsert_private_message(
             .first()
         )
         if message:
-            return message_to_dict(message)
+            if media_path and not message.media_path:
+                message.media_path = media_path
+                message.media_type = media_type or message.media_type or ""
+                message.media_name = media_name or message.media_name or ""
+                message.media_mime_type = media_mime_type or message.media_mime_type or ""
+                message.media_size = media_size if media_size is not None else message.media_size
+                message.media_width = media_width if media_width is not None else message.media_width
+                message.media_height = media_height if media_height is not None else message.media_height
+                message.media_duration = media_duration if media_duration is not None else message.media_duration
+                db.commit()
+            return {**message_to_dict(message), "created": False}
 
         telegram_user_id = str(telegram_user_id)
         peer = (
@@ -132,20 +160,29 @@ def upsert_private_message(
             direction=direction if direction in {"incoming", "outgoing"} else "incoming",
             text=text or "",
             sender_name=sender_name or display_name,
+            media_type=media_type or "",
+            media_name=media_name or "",
+            media_mime_type=media_mime_type or "",
+            media_size=media_size,
+            media_width=media_width,
+            media_height=media_height,
+            media_duration=media_duration,
+            media_path=media_path or "",
             sent_at=_naive_datetime(sent_at),
         )
         db.add(message)
         db.commit()
         db.refresh(message)
-        return message_to_dict(message)
+        return {**message_to_dict(message), "created": True}
     finally:
         db.close()
 
 
-def list_private_peers(account_id, owner_user_id=None):
+def get_private_chat_list(account_id, owner_user_id=None):
     db = SessionLocal()
     try:
-        if not _account_query(db, account_id, owner_user_id).first():
+        account = _account_query(db, account_id, owner_user_id).first()
+        if not account:
             return None
         peers = (
             db.query(AccountPrivatePeer)
@@ -153,7 +190,17 @@ def list_private_peers(account_id, owner_user_id=None):
             .order_by(AccountPrivatePeer.last_message_at.desc(), AccountPrivatePeer.id.desc())
             .all()
         )
-        return [peer_to_dict(peer) for peer in peers]
+        totals = (
+            db.query(AccountPrivatePeer.account_id, func.sum(AccountPrivatePeer.unread_count))
+            .join(Account, Account.id == AccountPrivatePeer.account_id)
+            .filter(Account.owner_user_id == account.owner_user_id,
+                    AccountPrivatePeer.owner_user_id == account.owner_user_id,
+                    Account.enabled.is_(True), AccountPrivatePeer.unread_count > 0)
+            .group_by(AccountPrivatePeer.account_id)
+            .all()
+        )
+        return {"items": [peer_to_dict(peer) for peer in peers],
+                "unread_by_account": {key: int(total) for key, total in totals}}
     finally:
         db.close()
 
@@ -206,6 +253,36 @@ def get_private_peer(account_id, peer_id, owner_user_id=None):
             )
             .first()
         )
+    finally:
+        db.close()
+
+
+def read_reply_history(account, peer_id):
+    """Read only fields needed for an AI draft, without changing unread state."""
+    with SessionLocal() as db:
+        message = AccountPrivateMessage
+        return db.query(message.direction, message.sent_at, message.text,
+                        message.media_type, message.media_name).filter_by(
+            owner_user_id=account.owner_user_id, account_id=account.id, peer_id=peer_id,
+        ).order_by(message.telegram_message_id, message.id).all()
+
+
+def get_private_message(account_id, peer_id, message_id, owner_user_id=None):
+    db = SessionLocal()
+    try:
+        account = _account_query(db, account_id, owner_user_id).first()
+        if not account:
+            return None
+        message = (
+            db.query(AccountPrivateMessage)
+            .filter(
+                AccountPrivateMessage.id == int(message_id),
+                AccountPrivateMessage.account_id == int(account_id),
+                AccountPrivateMessage.peer_id == int(peer_id),
+            )
+            .first()
+        )
+        return message_to_dict(message) if message else None
     finally:
         db.close()
 

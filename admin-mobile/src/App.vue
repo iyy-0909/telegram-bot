@@ -30,8 +30,8 @@
     :nav-keys="mobileNavKeys"
     :user="currentUser"
     :refresh-disabled="!canRefreshActive"
-    :detail-title="activeTab === 'channels' && selectedChannelId ? (selectedChannel?.title || selectedChannel?.username || `频道 #${selectedChannelId}`) : activeTab === 'inbox' && inboxPeer ? (inboxPeer.display_name || inboxPeer.username || inboxPeer.telegram_user_id) : ''"
-    :detail-subtitle="activeTab === 'channels' && selectedChannelId ? (selectedChannel?.username || selectedChannel?.chat_id || '频道详情') : activeTab === 'inbox' && inboxPeer ? (inboxPeer.username ? `@${inboxPeer.username}` : inboxPeer.telegram_user_id) : ''"
+    :detail-title="activeTab === 'channels' && selectedChannelId ? (selectedChannel?.title || selectedChannel?.username || `频道 #${selectedChannelId}`) : activeTab === 'inbox' ? inboxHeader.title : ''"
+    :detail-subtitle="activeTab === 'channels' && selectedChannelId ? (selectedChannel?.username || selectedChannel?.chat_id || '频道详情') : activeTab === 'inbox' ? inboxHeader.subtitle : ''"
     :request-actions="{ 'change': changeTab, 'refresh': loadActive, 'logout': logoutCurrentUser, 'back': handleLayoutBack }"
 
 
@@ -365,6 +365,7 @@ import MobileControlAlerts from "./components/MobileControlAlerts.vue"
 import MobileBotProfileEditor from "./components/MobileBotProfileEditor.vue"
 import MobileAccessOverview from "./components/MobileAccessOverview.vue"
 import MobileAccountInbox from "./components/MobileAccountInbox.vue"
+import { disconnectPushDevice } from "./utils/inboxPush"
 import AuthPanel from "./components/AuthPanel.vue"
 import {
   getErrorMessage,
@@ -474,7 +475,11 @@ const MORE_PAGE_FEATURES = {
   accounts: ["accounts"],
 }
 const initialChannelId = Number(new URL(window.location.href).searchParams.get("channel")) || null
-const activeTab = ref(initialChannelId ? "channels" : (window.localStorage.getItem("mobile_active_tab") || "home"))
+function notificationTarget() {
+  const match = /^#inbox\/(\d+)\/(\d+)$/.exec(location.hash)
+  return match ? { account: Number(match[1]), peer: Number(match[2]) } : null
+}
+const activeTab = ref(notificationTarget() ? "inbox" : initialChannelId ? "channels" : (window.localStorage.getItem("mobile_active_tab") || "home"))
 const channelView = ref("channels")
 const selectedChannelId = ref(initialChannelId)
 const channelOverview = ref(null)
@@ -524,6 +529,19 @@ const templates = ref([])
 const accounts = ref([])
 const accountInboxRef = ref(null)
 const inboxPeer = ref(null)
+const inboxHeader = computed(() => {
+  const peer = inboxPeer.value
+  if (!peer) return { title: "", subtitle: "" }
+
+  const username = (peer.username || "").trim().replace(/^@+/, "")
+  const handle = username ? `@${username}` : ""
+  const fullName = [peer.first_name, peer.last_name].filter(Boolean).join(" ").trim()
+  const name = fullName || (peer.display_name || "").trim()
+  if (name && !/^\d+$/.test(name) && name.replace(/^@/, "").toLowerCase() !== username.toLowerCase()) {
+    return { title: name, subtitle: handle }
+  }
+  return { title: handle || "私信", subtitle: "" }
+})
 const botProfileVisible = ref(false)
 const botProfileTarget = ref(null)
 
@@ -749,6 +767,7 @@ async function retryAuthBootstrap() {
 async function logoutCurrentUser() {
   const generation = getSessionGeneration()
   inboxPeer.value = null
+  void disconnectPushDevice().catch(() => {})
   try {
     if (getToken()) await logoutUser()
   } catch (error) {
@@ -967,7 +986,10 @@ function loadAccounts(options) {
   return withLoading("accounts", async (isActive) => {
     const request = hasFeature(currentUser.value, "accounts") ? getAccounts() : getAccountOptions()
     const response = await request
-    if (isActive()) accounts.value = pickList(response.data)
+    if (isActive()) {
+      accounts.value = pickList(response.data)
+      await openNotificationTarget()
+    }
   }, options)
 }
 
@@ -2046,7 +2068,21 @@ async function handleAccessRestricted(event) {
   }
 }
 
+async function openNotificationTarget() {
+  const target = notificationTarget()
+  if (!target || !currentUser.value) return
+  history.replaceState(history.state, "", location.pathname + location.search)
+  if (!mobileNavKeys.value.includes("inbox")) {
+    ElMessage.warning("当前账号没有私信权限")
+    return
+  }
+  activeTab.value = "inbox"
+  await nextTick()
+  await accountInboxRef.value?.openNotification(target.account, target.peer)
+}
+
 onMounted(async () => {
+  window.addEventListener("hashchange", openNotificationTarget)
   window.addEventListener("popstate", handleChannelPopState)
   window.addEventListener("mobile-access-restricted", handleAccessRestricted)
   window.addEventListener(SESSION_STORAGE_CHANGED_EVENT, handleSessionChanged)
@@ -2062,6 +2098,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener("hashchange", openNotificationTarget)
   window.removeEventListener("popstate", handleChannelPopState)
   window.removeEventListener("mobile-access-restricted", handleAccessRestricted)
   window.removeEventListener(SESSION_STORAGE_CHANGED_EVENT, handleSessionChanged)
