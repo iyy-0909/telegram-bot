@@ -1,6 +1,6 @@
 <template>
-  <div class="mobile-shell" :class="{ 'mobile-shell--detail': detailTitle, 'mobile-shell--chat': active === 'inbox' && detailTitle }">
-    <header class="top-bar">
+  <div class="mobile-shell" :class="{ 'mobile-shell--detail': detailTitle, 'mobile-shell--chat': active === 'inbox' && detailTitle }" :style="headerHeight ? { '--mobile-header-height': headerHeight + 'px' } : undefined">
+    <header ref="header" class="top-bar">
       <request-button v-if="detailTitle" circle plain aria-label="返回列表" title="返回列表" @click="emit('back')">
         <el-icon><ArrowLeft /></el-icon>
       </request-button>
@@ -55,7 +55,7 @@
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
-import { computed } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import {
   ArrowLeft,
   ChatDotRound,
@@ -92,6 +92,17 @@ const props = defineProps({
 
 const rawEmit = defineEmits(["change", "refresh", "logout", "back"])
 const emit = useRequestEmit(rawEmit, props)
+
+const header = ref(null)
+const headerHeight = ref(0)
+let headerObserver
+onMounted(() => {
+  const measure = () => { headerHeight.value = header.value.offsetHeight }
+  measure()
+  headerObserver = new ResizeObserver(measure)
+  headerObserver.observe(header.value)
+})
+onBeforeUnmount(() => headerObserver?.disconnect())
 
 const allNavItems = [
   { key: "home", label: "首页", title: "移动运营台", subtitle: "排队、告警和系统状态", icon: House },

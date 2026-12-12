@@ -129,9 +129,10 @@
           <el-table-column label="拉黑" width="105"><template #default="{ row }"><el-tag :type="statusType(row.block_status)">{{ statusLabel(row.block_status) }}</el-tag></template></el-table-column>
           <el-table-column label="当前有效" width="105"><template #default="{ row }"><el-tag :type="row.is_current ? 'success' : 'info'">{{ row.is_current ? "是" : "否" }}</el-tag></template></el-table-column>
           <el-table-column label="提交时间" min-width="160"><template #default="{ row }">{{ formatDateTime(row.submitted_at || row.created_at) }}</template></el-table-column>
-          <el-table-column label="操作" width="260" fixed="right" align="center">
+          <el-table-column label="操作" width="320" fixed="right" align="center">
             <template #default="{ row }">
               <div class="row-actions submission-actions">
+                <request-button size="small" :icon="Clock" @click="openSubmissionHistory(row)">历史</request-button>
                 <request-button size="small" type="primary" @click="openSubmissionEdit(row)">更新状态</request-button>
                 <request-button size="small" @click="openPermissionEdit(row)">调整权限</request-button>
                 <request-button size="small" type="warning" plain :disabled="row.submit_status === 'queued' || row.submit_status === 'submitting'" @click="openResubmit(row)">改投</request-button>
@@ -141,6 +142,66 @@
         </el-table>
       </el-tab-pane>
     </el-tabs>
+
+    <el-dialog
+      v-model="historyDialogVisible"
+      class="history-dialog"
+      title="频道提交状态历史"
+      width="min(760px, calc(100vw - 24px))"
+      append-to-body
+      destroy-on-close
+    >
+      <el-descriptions v-if="historySubmission" :column="1" border class="history-context">
+        <el-descriptions-item label="频道">{{ historySubmission.channel_title }} / {{ historySubmission.channel_username || historySubmission.channel_chat_id }}</el-descriptions-item>
+        <el-descriptions-item label="搜索机器人">{{ historySubmission.search_bot_name }} / {{ historySubmission.search_bot_username }}</el-descriptions-item>
+      </el-descriptions>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="这里只记录功能上线后的状态变化；更早的历史状态无法从当前记录还原。"
+      />
+      <TableSearch
+        v-if="!historyError"
+        class="history-search"
+        v-model="historyKeyword"
+        label="搜索频道提交状态历史"
+        placeholder="搜索时间、操作或状态变化"
+        :count="filteredSubmissionHistory.length"
+        :total="submissionHistory.length"
+      />
+      <el-alert v-if="historyError" type="error" show-icon :closable="false" :title="historyError" class="history-error">
+        <request-button link type="primary" :loading="historyLoading" @click="loadSubmissionHistory">重试</request-button>
+      </el-alert>
+      <el-table
+        v-else
+        class="history-table"
+        :data="filteredSubmissionHistory"
+        v-loading="historyLoading"
+        border
+        stripe
+        height="360"
+        :empty-text="historyEmptyText"
+      >
+        <el-table-column prop="created_at" label="时间" width="170">
+          <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="140">
+          <template #default="{ row }">{{ row.message || historyEventLabel(row.event_type) }}</template>
+        </el-table-column>
+        <el-table-column label="状态变化" min-width="300" show-overflow-tooltip>
+          <template #default="{ row }">{{ historyChangeLabel(row.changes) }}</template>
+        </el-table-column>
+      </el-table>
+      <div v-if="!historyError" v-loading="historyLoading" class="history-list">
+        <p v-if="!historyLoading && !filteredSubmissionHistory.length">{{ historyEmptyText }}</p>
+        <article v-for="row in filteredSubmissionHistory" :key="row.id">
+          <time>{{ formatDateTime(row.created_at) }}</time>
+          <strong>{{ row.message || historyEventLabel(row.event_type) }}</strong>
+          <span>{{ historyChangeLabel(row.changes) }}</span>
+        </article>
+      </div>
+    </el-dialog>
 
     <el-dialog
       v-model="botDialogVisible"
@@ -377,7 +438,7 @@ import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { computed, onMounted, reactive, ref } from "vue"
 import { searchRows } from "../utils/search"
 import { ElMessage, ElMessageBox } from "element-plus"
-import { Plus, Refresh, Search } from "@element-plus/icons-vue"
+import { Clock, Plus, Refresh, Search } from "@element-plus/icons-vue"
 import {
   checkSearchBot,
   createSearchBot,
@@ -385,6 +446,7 @@ import {
   deleteSearchBot,
   getMyChannels,
   getSearchBots,
+  getSearchBotSubmissionHistory,
   getSearchBotSubmissions,
   updateSearchBot,
   updateSearchBotSubmission,
@@ -411,6 +473,16 @@ const botDialogVisible = ref(false)
 const submitDialogVisible = ref(false)
 const statusDialogVisible = ref(false)
 const permissionDialogVisible = ref(false)
+const historyDialogVisible = ref(false)
+const historyLoading = ref(false)
+const historyError = ref("")
+const submissionHistory = ref([])
+const historyKeyword = ref("")
+const historyEmptyText = computed(() => historyKeyword.value.trim() ? "没有匹配的记录，请调整或清空搜索。" : "尚无提交状态变更记录。")
+const filteredSubmissionHistory = computed(() => searchRows(submissionHistory.value, historyKeyword.value, ["message"], row => [
+  formatDateTime(row.created_at), historyEventLabel(row.event_type), historyChangeLabel(row.changes),
+]))
+const historySubmission = ref(null)
 const editingBot = ref(null)
 const editingSubmission = ref(null)
 const permissionEditingSubmission = ref(null)
@@ -574,6 +646,26 @@ async function loadChannels() {
   }
 }
 async function loadSubmissions() { submissionLoading.value = true; try { submissions.value = (await getSearchBotSubmissions({ ...submissionFilters, keyword: "" })).data.items || [] } catch (error) { ElMessage.error(readError(error, "加载提交记录失败")) } finally { submissionLoading.value = false } }
+async function openSubmissionHistory(row) {
+  historySubmission.value = row
+  historyKeyword.value = ""
+  submissionHistory.value = []
+  historyError.value = ""
+  historyDialogVisible.value = true
+  await loadSubmissionHistory()
+}
+async function loadSubmissionHistory() {
+  if (!historySubmission.value?.id) return
+  historyLoading.value = true
+  historyError.value = ""
+  try {
+    submissionHistory.value = (await getSearchBotSubmissionHistory(historySubmission.value.id)).data?.events || []
+  } catch (error) {
+    historyError.value = readError(error, "加载提交状态历史失败")
+  } finally {
+    historyLoading.value = false
+  }
+}
 function openBotCreate() { editingBot.value = null; Object.assign(botForm, emptyBotForm()); botDialogVisible.value = true }
 function openBotEdit(row) { editingBot.value = row; Object.assign(botForm, { ...emptyBotForm(), ...row }); botDialogVisible.value = true }
 async function saveBot() { if (!(await botFormRef.value?.validate().catch(() => false))) return; savingBot.value = true; try { if (editingBot.value?.id) await updateSearchBot(editingBot.value.id, botForm); else await createSearchBot(botForm); ElMessage.success(editingBot.value?.id ? "搜索机器人已保存" : "搜索机器人已添加"); botDialogVisible.value = false; await loadBots() } catch (error) { ElMessage.error(readError(error, "保存搜索机器人失败")) } finally { savingBot.value = false } }
@@ -655,6 +747,16 @@ function statusLabel(status) { return ({ queued: "排队中", submitting: "添�
 function statusType(status) { if (["success", "approved", "collected", "normal"].includes(status)) return "success"; if (["failed", "rejected", "blocked"].includes(status)) return "danger"; if (["queued", "submitting", "pending", "reviewing"].includes(status)) return "warning"; return "info" }
 function permissionStatusLabel(status) { return ({ pending: "待应用", applying: "应用中", applied: "已验证", mismatch: "权限不一致", failed: "应用失败", unverified: "人工登记" })[status] || "未验证" }
 function permissionStatusType(status) { if (status === "applied") return "success"; if (["failed", "mismatch"].includes(status)) return "danger"; if (["pending", "applying"].includes(status)) return "warning"; return "info" }
+function historyEventLabel(type) { return ({ created: "创建提交记录", execution_updated: "执行状态更新", status_changed: "后台更新状态" })[type] || "状态更新" }
+function historyChangeLabel(changes) {
+  const labels = { submit_status: "执行", review_status: "审核", collection_status: "收录", block_status: "拉黑", is_current: "当前有效", permission_status: "权限验证" }
+  return Object.entries(changes || {}).map(([key, value]) => {
+    const labelValue = (state) => key === "permission_status" ? permissionStatusLabel(state) : statusLabel(state)
+    const before = key === "is_current" ? (value.from ? "是" : "否") : (value.from == null ? "-" : labelValue(value.from))
+    const after = key === "is_current" ? (value.to ? "是" : "否") : labelValue(value.to)
+    return `${labels[key] || key}：${before} → ${after}`
+  }).join("；") || "记录已创建"
+}
 
 defineExpose({ openSubmitForChannel, openSubmissionEdit, openPermissionEdit })
 </script>
@@ -740,6 +842,16 @@ defineExpose({ openSubmitForChannel, openSubmissionEdit, openPermissionEdit })
   line-height: 1.5;
 }
 .permission-panel .el-alert { margin-top: 12px; }
+.history-search, .history-error { margin-top: 12px; }
+.history-context { margin-bottom: 12px; overflow-wrap: anywhere; }
+.history-list { display: none; }
+@media (max-width: 680px) {
+  :global(.history-dialog) { max-height: calc(100dvh - 24px); overflow-y: auto; margin: 12px auto; }
+  .history-table { display: none; }
+  .history-list { display: block; min-height: 80px; overflow-wrap: anywhere; }
+  .history-list article { display: grid; gap: 5px; padding: 12px 0; border-top: 1px solid var(--el-border-color-light); }
+  .history-list time { color: var(--el-text-color-regular); font-size: 13px; }
+}
 :global(.search-bot-dialog),
 :global(.submit-channel-dialog),
 :global(.permission-channel-dialog) {

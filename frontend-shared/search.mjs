@@ -10,7 +10,7 @@ const fields = {
   submissions: ['id', 'my_channel_id', 'channel_title', 'channel_username', 'channel_chat_id', 'search_bot_id', 'search_bot_name', 'search_bot_username', 'group_name', 'account_name', 'account_id', 'manual_account_id', 'submit_status', 'review_status', 'collection_status', 'block_status', 'remark', 'last_error'],
   collections: ['id', 'name', 'username', 'status', 'collectedLinks', 'remark'],
   channels: ['id', 'title', 'username', 'chat_id', 'group_name', 'bot_name', 'creator_username', 'status', 'delivery_status', 'collection_status', 'remark'],
-  notifications: ['account_id', 'account_name', 'account_username', 'ntfy_url', 'account_enabled', 'enabled', 'last_test_status', 'last_test_message'],
+  notifications: ['account_id', 'account_name', 'account_username', 'provider', 'ntfy_url', 'account_enabled', 'enabled', 'last_test_status', 'last_test_message'],
   bindings: ['id', 'target_channel', 'bot_id', 'remark', 'enabled'],
   rules: ['id', 'source', 'target', 'last_message_id', 'enabled'],
   bulk: ['record_id', 'source_type', 'channel_title', 'target_channel', 'target_message_id', 'message_type', 'original_text', 'replaced_text', 'action_label', 'status', 'reason', 'error_message'],

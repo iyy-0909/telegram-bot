@@ -2,6 +2,7 @@ from datetime import datetime
 
 from db.database import SessionLocal
 from db.models import Account, NotificationAccountSetting
+from notification.bark_client import validate_destination
 from notification.ntfy_client import normalize_ntfy_topic
 
 
@@ -15,21 +16,33 @@ def _display_topic(value):
         return raw_value
 
 
-def notification_setting_to_dict(account, setting):
-    return {
+def notification_setting_to_dict(account, setting, *, include_secret=False):
+    provider = (setting.provider or "ntfy") if setting else "ntfy"
+    key = (setting.bark_key or "") if setting else ""
+    encryption = (setting.bark_encryption_key or "") if setting else ""
+    topic = _display_topic(setting.ntfy_url) if setting else ""
+    result = {
         "account_id": account.id,
         "account_name": account.name,
         "account_username": account.username or "",
         "account_enabled": bool(account.enabled),
         "has_setting": setting is not None,
-        "configured": setting is not None and bool((setting.ntfy_url or "").strip()),
+        "configured": bool(key if provider == "bark" else topic),
+        "provider": provider,
+        "has_bark_key": bool(key),
+        "bark_key_hint": ("****" + key[-4:] if len(key) > 8 else "****") if key else "",
+        "bark_sound": (setting.bark_sound or "") if setting else "",
+        "bark_encrypted": bool(encryption),
         "enabled": bool(setting.enabled) if setting else False,
-        "ntfy_url": _display_topic(setting.ntfy_url) if setting else "",
+        "ntfy_url": topic,
         "last_test_status": (setting.last_test_status or "") if setting else "",
         "last_test_message": (setting.last_test_message or "") if setting else "",
         "last_test_at": setting.last_test_at.isoformat() if setting and setting.last_test_at else None,
         "updated_at": setting.updated_at.isoformat() if setting and setting.updated_at else None,
     }
+    if include_secret:
+        result.update(bark_key=key, bark_encryption_key=encryption)
+    return result
 
 
 def list_notification_settings():
@@ -49,7 +62,7 @@ def list_notification_settings():
         db.close()
 
 
-def get_notification_setting(account_id: int):
+def get_notification_setting(account_id: int, *, include_secret=False):
     db = SessionLocal()
     try:
         account = db.query(Account).filter(Account.id == account_id).first()
@@ -60,12 +73,15 @@ def get_notification_setting(account_id: int):
             .filter(NotificationAccountSetting.account_id == account_id)
             .first()
         )
-        return notification_setting_to_dict(account, setting)
+        return notification_setting_to_dict(account, setting, include_secret=include_secret)
     finally:
         db.close()
 
 
-def upsert_notification_setting(account_id: int, ntfy_url: str, enabled: bool):
+def upsert_notification_setting(
+    account_id: int, ntfy_url: str, enabled: bool, *, provider="ntfy",
+    bark_key=None, bark_sound=None, bark_encryption_key=None,
+):
     db = SessionLocal()
     try:
         account = db.query(Account).filter(Account.id == account_id).first()
@@ -81,7 +97,23 @@ def upsert_notification_setting(account_id: int, ntfy_url: str, enabled: bool):
             setting = NotificationAccountSetting(account_id=account_id)
             db.add(setting)
 
-        setting.ntfy_url = (ntfy_url or "").strip()
+        if provider == "bark":
+            key = (bark_key or "").strip() or setting.bark_key or ""
+            sound = (setting.bark_sound or "") if bark_sound is None else bark_sound.strip()
+            encryption = (setting.bark_encryption_key or "") if bark_encryption_key is None else bark_encryption_key
+            validate_destination(key, sound, encryption)
+            changed = (key, sound, encryption) != (setting.bark_key, setting.bark_sound, setting.bark_encryption_key)
+            setting.bark_key, setting.bark_sound, setting.bark_encryption_key = key, sound, encryption
+        elif provider == "ntfy":
+            changed = setting.ntfy_url != ntfy_url
+            setting.ntfy_url = (ntfy_url or "").strip()
+        else:
+            raise ValueError("不支持的推送渠道")
+        if changed or setting.provider != provider:
+            setting.last_test_status = ""
+            setting.last_test_message = ""
+            setting.last_test_at = None
+        setting.provider = provider
         setting.enabled = bool(enabled)
         setting.updated_at = datetime.utcnow()
         db.commit()

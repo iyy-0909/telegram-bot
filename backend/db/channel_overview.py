@@ -2,11 +2,13 @@
 
 from collections import defaultdict
 
-from sqlalchemy import func, inspect
+from sqlalchemy import and_, func, inspect
 
 from bot.channel_utils import channel_identifier_key, normalize_channel_list
 from db.database import SessionLocal
 from db.models import (
+    Account,
+    AccountManagedChannel,
     BotAccount,
     CloneTask,
     ListenerSentMessage,
@@ -124,40 +126,68 @@ def delete_channel_links(db, channel):
         ).delete(synchronize_session=False)
 
 
-def _latest_submissions(db, channel):
-    rows = db.query(SearchBotChannelSubmission, SearchBot).join(
-        SearchBot,
-        SearchBot.id == SearchBotChannelSubmission.search_bot_id,
-    ).filter(
-        SearchBotChannelSubmission.owner_user_id == channel.owner_user_id,
-        SearchBotChannelSubmission.my_channel_id == channel.id,
-        SearchBot.owner_user_id == channel.owner_user_id,
-    ).order_by(SearchBotChannelSubmission.id.desc()).all()
-    latest = {}
-    for row, bot in rows:
-        if bot.id not in latest:
-            latest[bot.id] = {
-                "search_bot_id": bot.id,
-                "name": bot.name or bot.username or f"机器人 #{bot.id}",
-                "username": bot.username or "",
-                "bot_status": bot.status or "unknown",
-                "submit_status": row.submit_status or "unknown",
-                "review_status": row.review_status or "unknown",
-                "collection_status": row.collection_status or "unknown",
-                "block_status": row.block_status or "unknown",
-                "is_current": bool(row.is_current),
-                "last_error": redact_sensitive_text(row.last_error),
-                "last_checked_at": str(row.last_checked_at or ""),
-                "submitted_at": str(row.submitted_at or ""),
-            }
-    return list(latest.values())
+def latest_submissions_by_channel(db, channel_ids):
+    if not channel_ids:
+        return {}
+    sub = SearchBotChannelSubmission
+    # Select the newest attempt before checking its result: a later block supersedes a success.
+    latest_ids = db.query(func.max(sub.id)).filter(
+        sub.my_channel_id.in_(channel_ids),
+    ).group_by(sub.owner_user_id, sub.my_channel_id, sub.search_bot_id).scalar_subquery()
+    rows = db.query(sub, SearchBot, Account.id, Account.username).join(
+        MyChannel, and_(MyChannel.id == sub.my_channel_id, MyChannel.owner_user_id == sub.owner_user_id),
+    ).outerjoin(
+        SearchBot, and_(SearchBot.id == sub.search_bot_id, SearchBot.owner_user_id == sub.owner_user_id),
+    ).outerjoin(
+        Account, and_(Account.id == sub.account_id, Account.owner_user_id == sub.owner_user_id),
+    ).filter(sub.id.in_(latest_ids)).order_by(sub.id.desc()).all()
+
+    account_ids = {account_id for _, _, account_id, _ in rows if account_id}
+    identities = {}
+    if account_ids:
+        managed = AccountManagedChannel
+        # A system account number is not a Telegram ID. Only use a consistent synced identity.
+        identities = {
+            (owner, account): telegram_id
+            for owner, account, telegram_id in db.query(
+                managed.owner_user_id, managed.account_id, func.max(managed.telegram_user_id),
+            ).filter(
+                managed.active.is_(True), managed.account_id.in_(account_ids), managed.telegram_user_id != "",
+            ).group_by(managed.owner_user_id, managed.account_id).having(
+                func.count(func.distinct(managed.telegram_user_id)) == 1,
+            )
+        }
+    result = defaultdict(list)
+    for row, bot, _, username in rows:
+        result[row.my_channel_id].append({
+            "search_bot_id": row.search_bot_id,
+            "name": (bot and (bot.name or bot.username)) or f"机器人 #{row.search_bot_id}",
+            "username": (bot and bot.username) or "",
+            "bot_status": (bot and bot.status) or "unknown",
+            "account_id": row.account_id,
+            "account_username": username or "",
+            "telegram_user_id": (
+                identities.get((row.owner_user_id, row.account_id), "")
+                if row.account_id else row.manual_account_id or ""
+            ),
+            "submit_status": row.submit_status or "unknown",
+            "review_status": row.review_status or "unknown",
+            "collection_status": row.collection_status or "unknown",
+            "block_status": row.block_status or "unknown",
+            "is_current": bool(row.is_current),
+            "last_error": redact_sensitive_text(row.last_error),
+            "last_checked_at": str(row.last_checked_at or ""),
+            "submitted_at": str(row.submitted_at or ""),
+        })
+    return result
+
+
+def is_collected(item):
+    return item["collection_status"] == "collected" and item["block_status"] != "blocked"
 
 
 def collection_label(collections):
-    if any(
-        item["collection_status"] == "collected" and item["block_status"] != "blocked"
-        for item in collections
-    ):
+    if any(is_collected(item) for item in collections):
         return "已收录"
     if any(item["review_status"] == "reviewing" for item in collections):
         return "审核中"
@@ -278,7 +308,7 @@ def get_channel_overview(channel_id, *, include_listener=True, include_clone=Tru
             "sources": sorted(bot_sources[bot.id]),
         } for bot in bots]
         task_rows.sort(key=lambda row: (row["status"] not in {"error", "failed"}, row["name"].lower()))
-        collections = _latest_submissions(db, channel)
+        collections = latest_submissions_by_channel(db, [channel.id]).get(channel.id, [])
         return {
             "channel_id": channel.id,
             "tasks": task_rows,

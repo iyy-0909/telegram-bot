@@ -4,29 +4,30 @@
     :class="{ 'account-inbox--conversation': activePeer }"
     aria-label="Telegram 账号私信"
   >
-    <el-tabs
-      v-if="!activePeer && enabledAccounts.length"
-      class="account-tabs"
-      aria-label="Telegram 账号"
-      :model-value="selectedAccountId"
-      @update:model-value="handleAccountChange"
-    >
-      <el-tab-pane
-        v-for="account in enabledAccounts"
-        :key="account.id"
-        :name="account.id"
-        :label="accountLabel(account)"
+    <div v-if="!activePeer && enabledAccounts.length" class="account-switcher">
+      <el-select
+        aria-label="切换 Telegram 账号"
+        placeholder="选择 Telegram 账号"
+        :model-value="selectedAccountId"
         :disabled="loading.ai || loading.send"
+        @update:model-value="handleAccountChange"
       >
-        <template #label>
-          <span class="account-tab-label">
-            {{ accountLabel(account) }}
-            <el-badge v-if="unreadByAccount[account.id] > 0" :value="unreadByAccount[account.id]"
-              :max="99" :aria-label="`${unreadByAccount[account.id]} 条未读私信`" />
+        <template #label="{ label, value }">
+          <span class="account-option">
+            <span class="account-option__name">{{ label }}</span>
+            <el-badge v-if="unreadByAccount[value] > 0" :value="unreadByAccount[value]" :max="99"
+              :aria-label="`${unreadByAccount[value]} 条未读私信`" />
           </span>
         </template>
-      </el-tab-pane>
-    </el-tabs>
+        <el-option v-for="account in enabledAccounts" :key="account.id" :value="account.id" :label="accountLabel(account)">
+          <span class="account-option">
+            <span class="account-option__name">{{ accountLabel(account) }}</span>
+            <el-badge v-if="unreadByAccount[account.id] > 0" :value="unreadByAccount[account.id]" :max="99"
+              :aria-label="`${unreadByAccount[account.id]} 条未读私信`" />
+          </span>
+        </el-option>
+      </el-select>
+    </div>
 
     <template v-if="!activePeer">
       <div v-if="selectedAccount" class="reply-settings-entry">
@@ -98,39 +99,12 @@
           class="message-bubble"
           :class="message.direction === 'outgoing' ? 'message-bubble--outgoing' : 'message-bubble--incoming'"
         >
-          <div v-if="message.media_type" class="message-media">
-            <img
-              v-if="message.media_type === 'photo' && mediaUrl(message)"
-              :src="mediaUrl(message)"
-              :alt="message.media_name || '图片消息'"
-              class="message-media__image"
-            />
-            <video
-              v-else-if="message.media_type === 'video' && mediaUrl(message)"
-              :src="mediaUrl(message)"
-              class="message-media__video"
-              controls
-              preload="metadata"
-            />
-            <audio
-              v-else-if="['audio', 'voice'].includes(message.media_type) && mediaUrl(message)"
-              :src="mediaUrl(message)"
-              class="message-media__audio"
-              controls
-              preload="metadata"
-            />
-            <a
-              v-else-if="mediaUrl(message)"
-              :href="mediaUrl(message)"
-              class="message-media__file"
-              target="_blank"
-              rel="noopener"
-              download
-            >
-              {{ message.media_name || '下载媒体文件' }}
-            </a>
-            <span v-else class="message-media__pending">正在加载媒体…</span>
-          </div>
+          <InboxMessageMedia
+            v-if="message.media_type"
+            :message="message"
+            :account-id="selectedAccountId"
+            :peer-id="activePeer.id"
+          />
           <div v-if="message.text && message.text !== '[媒体消息]'" class="message-bubble__text">{{ message.text }}</div>
           <div v-else-if="!message.media_type" class="message-bubble__text">媒体消息</div>
           <time>
@@ -213,11 +187,12 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { ArrowRight, Close, Loading, MagicStick, Paperclip, Promotion } from "@element-plus/icons-vue"
 import EmptyState from "./EmptyState.vue"
 import InboxReplyTools from "./InboxReplyTools.vue"
+import InboxMessageMedia from "./InboxMessageMedia.vue"
 import InboxPushToggle from "./InboxPushToggle.vue"
 import { localSubscription, markPushSeen, pushUnavailable } from "../utils/inboxPush"
 import PhrasePreview from "./PhrasePreview"
@@ -225,7 +200,6 @@ import {
   generateAccountPrivateAiReply,
   getAccountPrivateChats,
   getAccountPrivateMessages,
-  getAccountPrivateMessageMedia,
   sendAccountPrivateMedia,
   sendAccountPrivateMessage,
 } from "../api"
@@ -259,8 +233,6 @@ const pendingFile = ref(null)
 const fileInputRef = ref(null)
 const error = ref("")
 const messageListRef = ref(null)
-const mediaUrls = reactive({})
-const mediaLoading = reactive({})
 const loading = ref({ accounts: false, chats: false, messages: false, send: false, ai: false })
 let realtimeTimer = null
 
@@ -293,32 +265,6 @@ function formatMessageTime(value) {
   return date.toLocaleString([], sameDay
     ? { hour: "2-digit", minute: "2-digit" }
     : { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
-}
-
-function mediaUrl(message) {
-  return mediaUrls[message.id] || ""
-}
-
-async function loadMessageMedia(message) {
-  if (!message?.media_type || mediaUrls[message.id] || mediaLoading[message.id]) return
-  if (!selectedAccountId.value || !activePeer.value) return
-  mediaLoading[message.id] = true
-  try {
-    const response = await getAccountPrivateMessageMedia(
-      selectedAccountId.value,
-      activePeer.value.id,
-      message.id,
-    )
-    mediaUrls[message.id] = URL.createObjectURL(response.data)
-  } catch {
-    mediaUrls[message.id] = ""
-  } finally {
-    mediaLoading[message.id] = false
-  }
-}
-
-function loadAllMessageMedia(items = messages.value) {
-  items.filter((message) => message.media_type).forEach(loadMessageMedia)
 }
 
 function openFilePicker() {
@@ -436,7 +382,6 @@ async function loadMessages({ silent = false } = {}) {
       activePeer.value = response.data.peer
       emit("conversation-change", response.data.peer)
     }
-    loadAllMessageMedia(messages.value)
     if (!silent) loading.value.messages = false
     await nextTick()
     const nextLastMessageId = messages.value.at(-1)?.id
@@ -469,7 +414,6 @@ async function sendMessage() {
     composer.value = ""
     richDraft.value = false
     pendingFile.value = null
-    loadAllMessageMedia(messages.value)
     await nextTick()
     if (messageListRef.value) messageListRef.value.scrollTop = messageListRef.value.scrollHeight
   } catch (requestError) {
@@ -518,7 +462,6 @@ defineExpose({ loadChats, loadMessages, closePeer, openNotification })
 onMounted(startRealtimeSync)
 onBeforeUnmount(() => {
   stopRealtimeSync()
-  Object.values(mediaUrls).forEach((url) => url && URL.revokeObjectURL(url))
 })
 
 watch(enabledAccounts, (items) => {
@@ -554,19 +497,28 @@ watch(enabledAccounts, (items) => {
   align-items: center;
 }
 
-.account-tabs {
-  flex: none;
-  min-width: 0;
+.account-switcher {
+  position: sticky;
+  top: var(--mobile-header-height);
+  z-index: 13;
+  padding: 4px 0 8px;
+  background: var(--bg);
 }
 
-.account-tabs :deep(.el-tabs__header) {
-  margin: 0 0 10px;
+.account-switcher :deep(.el-select__wrapper) {
+  min-height: 44px;
 }
 
-.account-tab-label {
-  display: inline-flex;
+.account-option {
+  display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 8px;
+}
+
+.account-option__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .inbox-alert {
@@ -725,43 +677,6 @@ watch(enabledAccounts, (items) => {
 
 .message-bubble__state {
   color: var(--primary);
-}
-
-.message-media {
-  display: grid;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-
-.message-media__image,
-.message-media__video {
-  display: block;
-  width: min(100%, 280px);
-  max-height: 280px;
-  object-fit: cover;
-  border-radius: 8px;
-}
-
-.message-media__audio {
-  width: min(100%, 280px);
-}
-
-.message-media__file {
-  display: inline-flex;
-  max-width: 280px;
-  padding: 8px 10px;
-  overflow: hidden;
-  color: var(--primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-
-.message-media__pending {
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .composer {

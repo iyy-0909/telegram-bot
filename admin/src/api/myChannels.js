@@ -61,6 +61,10 @@ export function getSearchBotSubmissions(params = {}) {
   return axios.get(`${API}/api/search-bot-submissions`, { params })
 }
 
+export function getSearchBotSubmissionHistory(id) {
+  return axios.get(`${API}/api/search-bot-submissions/${id}/history`)
+}
+
 export function createSearchBotSubmission(data) {
   return axios.post(`${API}/api/search-bot-submissions`, data)
 }

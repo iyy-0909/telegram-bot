@@ -205,7 +205,7 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
                 )
             ),
         )
-        service.resolve_ntfy_client = AsyncMock(return_value=(ntfy, ""))
+        service.resolve_push_client = AsyncMock(return_value=(ntfy, ""))
         return service
 
     @staticmethod
@@ -446,8 +446,8 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
             setting_loader=lambda _account_id: setting,
         )
 
-        with patch("notification.service.NtfyClient.from_topic", return_value=account_client):
-            resolved, reason = await service.resolve_ntfy_client(3)
+        with patch("notification.client.NtfyClient.from_topic", return_value=account_client):
+            resolved, reason = await service.resolve_push_client(3)
 
         self.assertIs(resolved, account_client)
         self.assertEqual(reason, "")
@@ -466,7 +466,7 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
             setting_loader=lambda _account_id: setting,
         )
 
-        resolved, reason = await service.resolve_ntfy_client(3)
+        resolved, reason = await service.resolve_push_client(3)
 
         self.assertIsNone(resolved)
         self.assertEqual(reason, "account_notification_disabled")

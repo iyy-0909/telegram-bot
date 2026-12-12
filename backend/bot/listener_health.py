@@ -16,6 +16,7 @@ from db.crud_listener import (
     get_listener_task,
     parse_target_channels,
 )
+from db.crud_control_alerts import resolve_task_control_alerts
 from db.database import SessionLocal
 from db.models import ListenerSendEvent
 
@@ -61,6 +62,26 @@ def should_alert(key):
         return False
     _alert_last_sent[key] = now
     return True
+
+
+def resolve_health_alerts(task_id, reason, alert_key_prefixes=None):
+    prefixes = tuple(alert_key_prefixes or (
+        f"listener-health:missing:{task_id}:",
+        f"listener-health:stale-sent:{task_id}:",
+        f"listener-health:account:{task_id}",
+        f"listener-health:read-source:{task_id}",
+        f"listener-health:empty-source:{task_id}",
+    ))
+    resolved = resolve_task_control_alerts(
+        task_id,
+        "listener_health",
+        reason,
+        alert_key_prefixes=prefixes,
+    )
+    for key in list(_alert_last_sent):
+        if any(key == prefix or key.startswith(prefix if prefix.endswith(":") else f"{prefix}:") for prefix in prefixes):
+            _alert_last_sent.pop(key, None)
+    return resolved
 
 
 def event_summary(event):
@@ -193,6 +214,16 @@ async def inspect_stale_task(task):
         )
         return
 
+    resolve_health_alerts(
+        task.id,
+        "账号和源频道已恢复可检查",
+        alert_key_prefixes=(
+            f"listener-health:account:{task.id}",
+            f"listener-health:read-source:{task.id}",
+            f"listener-health:empty-source:{task.id}",
+        ),
+    )
+
     item = items[-1]
     source_message_id = item["source_message_id"]
     grouped_id = item.get("grouped_id")
@@ -224,6 +255,11 @@ async def inspect_stale_task(task):
                 missing_targets.append((target, reason))
 
         if missing_targets:
+            resolve_health_alerts(
+                task.id,
+                "当前漏发检查结果已更新",
+                alert_key_prefixes=(f"listener-health:stale-sent:{task.id}:",),
+            )
             lines = [
                 "监听任务最后监听超过 2 天，且源频道最新内容没有发送到部分目标。",
                 f"任务：{task.name or '-'}",
@@ -248,6 +284,11 @@ async def inspect_stale_task(task):
             )
             return
 
+        resolve_health_alerts(
+            task.id,
+            "源频道最新内容已发送到所有目标",
+            alert_key_prefixes=(f"listener-health:missing:{task.id}:",),
+        )
         target_lines = [
             f"{target} -> {event.target_message_url or '-'}"
             for target, event in sent_targets
@@ -312,8 +353,19 @@ async def listener_health_worker():
         try:
             tasks = get_enabled_listener_tasks()
             for task in tasks:
-                if is_running_listener_task(task) and is_stale(task):
+                if not is_running_listener_task(task):
+                    resolve_health_alerts(
+                        task.id,
+                        "监听任务已停止",
+                    )
+                    continue
+                if is_stale(task):
                     await inspect_stale_task(task)
+                else:
+                    resolve_health_alerts(
+                        task.id,
+                        "监听任务已恢复到正常更新状态",
+                    )
         except Exception as e:
             logger.warning(f"监听任务健康检查失败，已忽略 | {e}")
 

@@ -3,7 +3,7 @@
     :model-value="visible"
     @update:model-value="emit('update:visible', $event)"
     :title="isEdit ? '编辑内容规则模板' : '添加内容规则模板'"
-    width="780px"
+    width="min(780px, calc(100vw - 24px))"
   >
     <el-form label-width="110px">
       <el-form-item label="规则类型">
@@ -118,6 +118,8 @@
               >
                 <request-button
                   size="small"
+                  :aria-keyshortcuts="action.key === 'code' ? 'Control+Shift+M' : undefined"
+                  @mousedown.prevent
                   @click="applyFormat(index, action)"
                 >
                   {{ action.shortLabel }}
@@ -153,6 +155,7 @@
             type="textarea"
             :rows="localForm.type === 'filter' ? 5 : 4"
             :placeholder="contentPlaceholder"
+            @keydown.ctrl.shift.m.exact="toggleMonospace($event, index)"
           />
         </div>
       </div>
@@ -171,6 +174,7 @@
 
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
+import { monospace, formatSelection } from '../../../frontend-shared/telegramFormat.mjs'
 
 import { computed, nextTick, reactive, ref, watch } from "vue"
 import { CONTENT_RULE_TYPE_META } from "../config/contentRuleSections"
@@ -188,7 +192,7 @@ const ruleTypeOptions = Object.entries(CONTENT_RULE_TYPE_META).map(([value, meta
 
 let localKeySeed = 1
 
-const textareaRefs = reactive({})
+const textareaRefs = {}
 
 const localForm = reactive({
   id: null,
@@ -273,7 +277,7 @@ const primaryFormatActions = [
   { key: "italic", label: "斜体", shortLabel: "I", prefix: "<i>", suffix: "</i>", sample: "斜体文字" },
   { key: "underline", label: "下划线", shortLabel: "U", prefix: "<u>", suffix: "</u>", sample: "下划线文字" },
   { key: "strike", label: "删除线", shortLabel: "S", prefix: "<s>", suffix: "</s>", sample: "删除线文字" },
-  { key: "code", label: "行内代码", shortLabel: "code", prefix: "<code>", suffix: "</code>", sample: "代码" },
+  { ...monospace, shortLabel: "等宽", label: "等宽（Ctrl+Shift+M）" },
 ]
 
 const moreFormatActions = [
@@ -373,6 +377,12 @@ function applyFormatByKey(index, key) {
   }
 }
 
+function toggleMonospace(event, index) {
+  if (!showRichToolbar.value || event.isComposing || event.repeat) return
+  event.preventDefault()
+  applyFormat(index, monospace)
+}
+
 async function applyFormat(index, action) {
   const item = localForm.items[index]
 
@@ -380,23 +390,16 @@ async function applyFormat(index, action) {
 
   const textarea = getTextarea(index)
   const value = item.content || ""
-  const start = textarea?.selectionStart ?? value.length
-  const end = textarea?.selectionEnd ?? value.length
-  const selected = value.slice(start, end)
-  const innerText = selected || action.sample
-  const wrapped = `${action.prefix}${innerText}${action.suffix}`
-
-  item.content = `${value.slice(0, start)}${wrapped}${value.slice(end)}`
+  const edit = formatSelection(value, textarea, action)
+  item.content = edit.value
 
   await nextTick()
 
   const nextTextarea = getTextarea(index)
 
   if (nextTextarea) {
-    const selectStart = start + action.prefix.length
-    const selectEnd = selectStart + innerText.length
     nextTextarea.focus()
-    nextTextarea.setSelectionRange(selectStart, selectEnd)
+    nextTextarea.setSelectionRange(edit.start, edit.end)
   }
 }
 
@@ -629,6 +632,15 @@ function toPositiveNumber(value, fallback) {
 }
 
 @media (max-width: 820px) {
+  .content-item-head {
+    flex-wrap: wrap;
+  }
+
+  .rich-toolbar :deep(.el-button) {
+    min-width: 44px;
+    min-height: 40px;
+  }
+
   .link-rule-control {
     align-items: stretch;
     flex-direction: column;

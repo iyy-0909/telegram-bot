@@ -201,7 +201,7 @@ def add_clone_send_event(
         db.close()
 
 
-def get_clone_send_events(limit: int = MAX_EVENTS):
+def get_clone_send_events(limit: int = MAX_EVENTS, task_id=None):
     try:
         limit = int(limit)
     except (TypeError, ValueError):
@@ -210,16 +210,14 @@ def get_clone_send_events(limit: int = MAX_EVENTS):
     if limit < 1:
         limit = MAX_EVENTS
 
-    limit = min(limit, MAX_EVENTS)
+    limit = min(limit, 1000 if task_id is not None else MAX_EVENTS)
     db = SessionLocal()
 
     try:
-        rows = (
-            db.query(CloneSendEvent)
-            .order_by(CloneSendEvent.id.desc())
-            .limit(limit * 3)
-            .all()
-        )
+        query = db.query(CloneSendEvent)
+        if task_id is not None:
+            query = query.filter(CloneSendEvent.task_id == int(task_id))
+        rows = query.order_by(CloneSendEvent.id.desc()).limit(limit * 3).all()
         events = []
         seen = set()
 

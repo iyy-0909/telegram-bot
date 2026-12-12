@@ -5,7 +5,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from bot import notifier
+from bot import listener_health, notifier
 from auth.tenant import tenant_scope
 from db import crud_control_alerts
 from db.models import CloneTask, ControlAckAlert, ListenerTask
@@ -100,6 +100,44 @@ class ControlAlertTests(unittest.IsolatedAsyncioTestCase):
             stats = crud_control_alerts.get_control_alert_stats()
             self.assertEqual(stats["pending"], 0)
             self.assertEqual(stats["acknowledged"], 1)
+
+    async def test_recovered_task_alert_is_closed_and_can_reopen(self):
+        with tenant_scope(202, is_admin=False):
+            alert = await notifier.send_control_alert(
+                "监听任务疑似漏发",
+                "没有找到成功发送记录",
+                level="error",
+                context={
+                    "alert_key": "listener-health:missing:39:341:",
+                    "module": "listener_health",
+                    "task_id": 39,
+                    "listener_task_id": 39,
+                },
+            )
+            listener_health._alert_last_sent[alert["alert_key"]] = 123
+            resolved_count = listener_health.resolve_health_alerts(
+                39,
+                "最新源内容已成功发送",
+                alert_key_prefixes=("listener-health:missing:39:",),
+            )
+            resolved = crud_control_alerts.list_control_alerts(
+                status="resolved",
+            )["items"][0]
+            reopened, should_send = crud_control_alerts.upsert_ack_alert(
+                alert["alert_key"],
+                alert["title"],
+                "再次检测到漏发",
+                "listener_health",
+                {"task_id": 39, "listener_task_id": 39},
+                "error",
+            )
+
+        self.assertEqual(resolved_count, 1)
+        self.assertNotIn(alert["alert_key"], listener_health._alert_last_sent)
+        self.assertEqual(resolved["status"], "resolved")
+        self.assertEqual(resolved["context"]["resolution_reason"], "最新源内容已成功发送")
+        self.assertEqual(reopened["status"], "pending")
+        self.assertTrue(should_send)
 
     async def test_alert_storage_and_search_do_not_expose_secret_errors(self):
         raw_error = "proxy=http://alice:secret@example.test:8080"

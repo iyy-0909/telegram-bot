@@ -4,9 +4,11 @@ from sqlalchemy import or_
 
 from db.crud_bot import normalize_target_channel
 from db.database import SessionLocal
-from db.channel_overview import collection_label, delete_channel_links, reconcile_owner_tasks
+from db.channel_overview import (
+    collection_label, delete_channel_links, is_collected, latest_submissions_by_channel, reconcile_owner_tasks,
+)
 from db.channel_activity import activity_fields
-from db.models import BotAccount, MyChannel, SearchBotChannelSubmission
+from db.models import BotAccount, MyChannel
 from db.search_utils import build_channel_search_terms
 from utils.redaction import redact_sensitive_text
 
@@ -154,32 +156,25 @@ def list_my_channels(keyword="", status="", group_name="", bot_id=None):
         db.close()
 
 
-def get_channel_collection_status_map(channel_ids):
+def get_channel_collections(channel_ids):
     ids = [int(channel_id) for channel_id in (channel_ids or []) if channel_id]
-    if not ids:
-        return {}
+    with SessionLocal() as db:
+        by_channel = latest_submissions_by_channel(db, ids)
+    fields = ("search_bot_id", "username", "account_id", "account_username", "telegram_user_id")
+    result = {}
+    for channel_id in ids:
+        records = by_channel.get(channel_id, [])
+        result[channel_id] = {
+            "collection_status": collection_label(records),
+            "collected_bots": [
+                {key: item[key] for key in fields} for item in records if is_collected(item)
+            ],
+        }
+    return result
 
-    result = {channel_id: "未收录" for channel_id in ids}
-    db = SessionLocal()
-    try:
-        rows = db.query(SearchBotChannelSubmission).filter(
-            SearchBotChannelSubmission.my_channel_id.in_(ids),
-        ).order_by(SearchBotChannelSubmission.id.desc()).all()
-        latest = {}
-        for row in rows:
-            latest.setdefault((row.my_channel_id, row.search_bot_id), row)
-        by_channel = {}
-        for (channel_id, _), row in latest.items():
-            by_channel.setdefault(channel_id, []).append({
-                "collection_status": row.collection_status,
-                "review_status": row.review_status,
-                "block_status": row.block_status,
-            })
-        for channel_id, records in by_channel.items():
-            result[int(channel_id)] = collection_label(records)
-        return result
-    finally:
-        db.close()
+
+def get_channel_collection_status_map(channel_ids):
+    return {key: value["collection_status"] for key, value in get_channel_collections(channel_ids).items()}
 
 
 def get_my_channel(channel_id):

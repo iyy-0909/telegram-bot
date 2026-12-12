@@ -70,11 +70,10 @@
           </div>
         </div>
 
-        <el-card class="table-card">
+        <section class="channel-results">
           <el-alert v-if="loadError" :title="loadError" type="error" show-icon :closable="false" class="channel-feedback" />
-          <p class="activity-help">更新状态按频道最后发布新内容的时间判断，超过 5 天未更新显示异常；未知时可点击“检测”。</p>
           <div v-loading="loading" class="channel-card-list" aria-label="我的频道列表">
-            <el-empty v-if="!loading && !filteredChannels.length" :description="filters.keyword.trim() ? '没有匹配的频道，请调整或清空搜索。' : '暂无频道，请点击“新增频道”添加你的目标频道。'" />
+            <el-empty v-if="!loading && !loadError && !filteredChannels.length" :description="Object.values(filters).some(Boolean) ? '没有匹配的频道，请调整或重置筛选。' : '暂无频道，请点击“新增频道”添加你的目标频道。'" />
             <article v-for="row in filteredChannels" :key="row.id" class="channel-card">
               <header class="channel-card__header">
                 <div class="channel-card__identity">
@@ -82,14 +81,29 @@
                   <CopyText v-if="row.username" :value="row.username" :text="row.username" tone="primary" />
                   <span v-else class="muted">未设置 username</span>
                 </div>
-                <div class="channel-card__statuses">
-                  <StatusTag :status="row.status" :labels="{ pending: '待检测' }" />
-                  <el-tooltip :content="activityDescription(row)" placement="top">
-                    <span tabindex="0"><StatusTag :status="row.update_status || 'unknown'" /></span>
-                  </el-tooltip>
-                  <el-tag :type="collectionStatusType(row.collection_status)" size="small">{{ row.collection_status || '未收录' }}</el-tag>
-                </div>
+                <el-tag :type="collectionStatusType(row.collection_status)">{{ row.collection_status || '未收录' }}</el-tag>
               </header>
+              <div class="channel-card__summary">
+                <span>成员数 <strong>{{ memberCountText(row) }}</strong></span>
+                <span :class="['channel-state', row.status]">{{ channelLabels[row.status] || channelLabels.unknown }}</span>
+                <el-tooltip :content="activityDescription(row)" placement="top">
+                  <span tabindex="0" :class="{ 'stale-content': row.update_status === 'error' }">
+                    {{ activityLabels[row.update_status] || activityLabels.unknown }}
+                  </span>
+                </el-tooltip>
+              </div>
+              <div v-if="row.collected_bots?.length" class="channel-card__collections">
+                <div class="channel-card__pair channel-card__label">
+                  <span>收录机器人 ID</span><span>提交账号 ID</span>
+                </div>
+                <div v-for="record in row.collected_bots" :key="record.search_bot_id" class="channel-card__pair">
+                  <CopyText :value="record.username ? botIdentifier(record) : record.search_bot_id" :text="botIdentifier(record)" tone="primary" />
+                  <CopyText v-if="submitterIdentifier(record)"
+                    :value="record.telegram_user_id || (record.account_username ? submitterIdentifier(record) : record.account_id)"
+                    :text="submitterIdentifier(record)" />
+                  <span v-else class="muted">未登记</span>
+                </div>
+              </div>
               <div class="channel-card__details">
                 <div class="channel-card__field channel-card__accounts">
                   <span class="channel-card__label">管理账号 / 身份</span>
@@ -104,7 +118,7 @@
                   <span class="channel-card__label">分组</span><span>{{ row.group_name || '-' }}</span>
                 </div>
                 <div class="channel-card__field">
-                  <span class="channel-card__label">绑定 Bot</span>
+                  <span class="channel-card__label">分发机器人</span>
                   <CopyText v-if="botUsername(row)" :value="botUsername(row)" :text="botUsername(row)" tone="primary" />
                   <span v-else class="muted">-</span>
                 </div>
@@ -125,7 +139,7 @@
               </footer>
             </article>
           </div>
-        </el-card>
+        </section>
       </el-tab-pane>
 
       <el-tab-pane label="克隆频道" name="sources">
@@ -479,6 +493,7 @@
 
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
+import { activityLabels, botIdentifier, channelLabels, collectionSearchValues, memberCountText, submitterIdentifier } from '../../../frontend-shared/channelCard.mjs'
 
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
@@ -572,7 +587,10 @@ const submissionStatusDialogVisible = ref(false)
 const submissionStatusLoading = ref(false)
 const submissionStatusChannel = ref(null)
 const channelSubmissionRows = ref([])
-const filteredChannels = computed(() => searchRows(channels.value, filters.keyword, "channels", row => [botUsername(row)]))
+const filteredChannels = computed(() => searchRows(channels.value, filters.keyword, "channels", row => [
+  botUsername(row),
+  ...collectionSearchValues(row),
+]))
 const filteredCloneChannels = computed(() => searchRows(cloneChannels.value, cloneFilters.keyword, ['id', 'title', 'username', 'channel_link', 'group_name', 'channel_type', 'remark']))
 const submissionKeyword = ref("")
 const filteredChannelSubmissions = computed(() => searchRows(channelSubmissionRows.value, submissionKeyword.value, "submissions"))
@@ -1155,19 +1173,35 @@ function readError(error, fallback) {
   border: 1px solid #e5e7eb;
 }
 
-.channel-card-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 520px), 1fr)); gap: 12px; min-height: 120px; }
-.channel-card { min-width: 0; padding: 16px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); }
-.channel-card__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--el-border-color-lighter); }
-.channel-card__identity { display: grid; gap: 6px; min-width: 0; }
+.channel-results { margin-top: 14px; }
+.channel-card-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr)); gap: 12px; min-height: 120px; }
+.channel-card-list > .el-empty { grid-column: 1 / -1; }
+.channel-card { display: flex; flex-direction: column; min-width: 0; padding: 16px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); }
+.channel-card__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.channel-card__header > .el-tag { flex: none; }
+.channel-card__identity { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
 .channel-card__identity h3 { margin: 0; color: var(--el-text-color-primary); font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
-.channel-card__statuses { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.channel-card__details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; padding: 14px 0; }
-.channel-card__field { display: grid; align-content: start; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
-.channel-card__label { color: var(--el-text-color-secondary); font-size: 12px; }
+.channel-card :deep(.copy-text) { justify-self: start; min-width: 0; font-size: 14px; line-height: 1.45; padding: 2px 0; border: 0; border-radius: 3px; }
+.channel-card :deep(.copy-text--primary) { color: var(--el-color-primary-dark-2); }
+.channel-card :deep(.copy-text span) { white-space: normal; overflow-wrap: anywhere; }
+.channel-card__summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-top: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--el-border-color-lighter); font-size: 13px; color: var(--el-text-color-regular); }
+.channel-card__summary strong { margin-left: 4px; font-size: 15px; color: var(--el-text-color-primary); font-variant-numeric: tabular-nums; }
+.channel-state::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; background: var(--el-color-info); border-radius: 50%; }
+.channel-state.enabled::before { background: var(--el-color-success); }
+.channel-state.error::before { background: var(--el-color-danger); }
+.channel-state.error, .stale-content { color: var(--el-color-danger-dark-2); }
+.channel-card__collections { display: grid; gap: 4px; padding: 12px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
+.channel-card__pair, .channel-card__details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+.channel-card__pair { align-items: center; }
+.channel-card__details { row-gap: 10px; padding: 12px 0; }
+.channel-card__field { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.channel-card__label { color: var(--el-text-color-regular); font-size: 13px; }
 .channel-card__accounts { grid-column: 1 / -1; }
 .channel-card__remark { grid-column: 1 / -1; }
 .muted { color: var(--el-text-color-placeholder); }
-.channel-card__actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
+.channel-card__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
+.channel-card__actions :deep(.el-button) { margin: 0; min-height: 28px; }
+.channel-card__actions :deep(.el-button--danger) { margin-left: auto; }
 
 .row-actions {
   display: flex;
@@ -1252,13 +1286,6 @@ function readError(error, fallback) {
   width: 100%;
 }
 
-.activity-help {
-  margin: 0 0 12px;
-  color: var(--el-text-color-regular);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
 .channel-feedback { margin-bottom: 12px; }
 .review-details { margin: 0; overflow-wrap: anywhere; }
 .review-details dt { font-weight: 600; margin: 12px 0 6px; }
@@ -1277,7 +1304,7 @@ function readError(error, fallback) {
 
   .actions {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     justify-content: stretch;
   }
 
@@ -1285,15 +1312,21 @@ function readError(error, fallback) {
   .status-filter {
     width: 100%;
   }
+  .actions > .el-input { grid-column: 1 / -1; }
+  .actions :deep(.el-button) { margin: 0; padding: 0 6px; }
+  .channel-card__actions :deep(.el-button) { min-height: 40px; }
+}
 
+@media (min-width: 521px) and (max-width: 900px) {
+  .actions > .el-button:last-child { grid-column: 1 / -1; }
 }
 
 @media (max-width: 520px) {
+  .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .channel-card { padding: 12px; }
-  .channel-card__header { flex-direction: column; }
-  .channel-card__statuses { justify-content: flex-start; }
-  .channel-card__details { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .channel-card__accounts, .channel-card__remark { grid-column: auto; }
+  .channel-card__summary { column-gap: 10px; }
+  .channel-card__pair, .channel-card__details { column-gap: 10px; }
+  .channel-card__details { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
   .channel-card__actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .channel-card__actions :deep(.el-button) { margin: 0; }
   .detail-tags {

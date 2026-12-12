@@ -1,4 +1,7 @@
 import { http } from "./client"
+import { notificationApi } from "../../../frontend-shared/notificationApi.mjs"
+
+export const notifications = notificationApi(http)
 
 export function loginAdmin(password, username = "") {
   return http.post("/api/auth/login", { username, password })
@@ -397,9 +400,10 @@ export function sendAccountPrivateMedia(accountId, peerId, file, caption = "", r
   })
 }
 
-export function getAccountPrivateMessageMedia(accountId, peerId, messageId) {
+export function getAccountPrivateMessageMedia(accountId, peerId, messageId, signal) {
   return http.get(`/api/accounts/${accountId}/private-chats/${peerId}/messages/${messageId}/media`, {
     responseType: "blob",
+    signal,
   })
 }
 

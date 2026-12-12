@@ -157,6 +157,7 @@ from db.crud import (
     delete_channel_rules_by_clone_task_id,
 )
 from db.crud_account_inbox import (
+    PRIVATE_HISTORY_LIMIT,
     get_owned_account,
     get_private_message,
     list_private_messages,
@@ -207,8 +208,9 @@ from db.crud_notification import (
     upsert_notification_setting,
 )
 from notification.config import NotificationConfig
+from notification.bark_client import validate_server as validate_bark_server
+from notification.client import create_push_client
 from notification.ntfy_client import (
-    NtfyClient,
     generate_ntfy_topic,
     normalize_ntfy_topic,
 )
@@ -255,7 +257,7 @@ from db.crud_bot import (
 from db.crud_my_channels import (
     create_my_channel,
     delete_my_channel,
-    get_channel_collection_status_map,
+    get_channel_collections,
     get_my_channel,
     list_my_channels,
     my_channel_to_dict,
@@ -270,6 +272,7 @@ from db.crud_search_bots import (
     get_search_bot,
     list_search_bots,
     list_submissions,
+    list_submission_events,
     render_submission_text,
     search_bot_to_dict,
     set_search_bot_check_result,
@@ -1086,6 +1089,10 @@ class AccountUpdate(BaseModel):
 
 
 class NotificationSettingUpdate(BaseModel):
+    provider: Literal["ntfy", "bark"] = "ntfy"
+    bark_key: Optional[str] = None
+    bark_sound: Optional[str] = None
+    bark_encryption_key: Optional[str] = None
     ntfy_url: str = ""
     enabled: bool = False
 
@@ -2903,7 +2910,7 @@ def api_get_my_channels(
         group_name=group_name,
         bot_id=bot_id,
     )
-    collection_statuses = get_channel_collection_status_map([channel.id for channel in channels])
+    collections = get_channel_collections([channel.id for channel in channels])
     expected_collection_status = {
         "collected": "已收录",
         "reviewing": "审核中",
@@ -2916,15 +2923,12 @@ def api_get_my_channels(
         channels = [
             channel
             for channel in channels
-            if collection_statuses.get(channel.id, "未收录") == expected_collection_status
+            if collections[channel.id]["collection_status"] == expected_collection_status
         ]
     from db.crud_managed_channels import enrich_channels
     return {
         "items": enrich_channels(channels, [
-            my_channel_to_dict(
-                channel,
-                collection_status_override=collection_statuses.get(channel.id, "未收录"),
-            )
+            {**my_channel_to_dict(channel), **collections[channel.id]}
             for channel in channels
         ], account_id=managed_account_id, role=managed_role, account_manager=account_manager),
     }
@@ -3049,6 +3053,14 @@ def api_get_search_bot_submissions(
             block_status=block_status,
         ),
     }
+
+
+@app.get("/api/search-bot-submissions/{submission_id}/history")
+def api_get_search_bot_submission_history(submission_id: int):
+    events = list_submission_events(submission_id)
+    if events is None:
+        raise HTTPException(status_code=404, detail="提交记录不存在")
+    return {"events": events}
 
 
 async def execute_search_bot_submission(data):
@@ -3545,16 +3557,16 @@ def get_logs(limit: int = 200):
 
 
 @app.get("/api/clone-send-events")
-def api_get_clone_send_events(limit: int = 20):
+def api_get_clone_send_events(limit: int = 20, task_id: Optional[int] = None):
     return {
-        "events": redact_sensitive_data(get_clone_send_events(limit)),
+        "events": redact_sensitive_data(get_clone_send_events(limit, task_id=task_id)),
     }
 
 
 @app.get("/api/listener-send-events")
-def api_get_listener_send_events(limit: int = 200):
+def api_get_listener_send_events(limit: int = 200, task_id: Optional[int] = None):
     return {
-        "events": redact_sensitive_data(get_listener_send_events(limit)),
+        "events": redact_sensitive_data(get_listener_send_events(limit, task_id=task_id)),
     }
 
 
@@ -4027,6 +4039,11 @@ def api_update_listener_task(task_id: int, data: ListenerTaskUpdate, request: Re
             "message": "listener task not found",
         }
 
+    if not task.enabled or str(task.status or "").strip().lower() != "running":
+        from bot.listener_health import resolve_health_alerts
+
+        resolve_health_alerts(task_id, "监听任务已停用或停止")
+
     reload_handlers()
     return listener_task_to_dict(task)
 
@@ -4070,6 +4087,9 @@ async def api_start_listener_task(task_id: int, request: Request):
             status="stopped",
             last_error=error,
         )
+        from bot.listener_health import resolve_health_alerts
+
+        resolve_health_alerts(task_id, "监听任务因账号未加载而停止")
         reload_handlers()
         return {
             "ok": False,
@@ -4100,6 +4120,10 @@ def api_stop_listener_task(task_id: int, request: Request):
             "ok": False,
             "message": "listener task not found",
         }
+
+    from bot.listener_health import resolve_health_alerts
+
+    resolve_health_alerts(task_id, "监听任务已停止")
 
     reload_handlers()
 
@@ -4375,7 +4399,7 @@ async def api_upload_phrase_media(account_id: int, file: UploadFile = File(...))
 
 
 @app.get("/api/accounts/{account_id}/private-chats/{peer_id}/messages")
-async def api_account_private_messages(account_id: int, peer_id: int, limit: int = 200):
+async def api_account_private_messages(account_id: int, peer_id: int, limit: int = PRIVATE_HISTORY_LIMIT):
     result = await account_inbox_service.load_messages_for_view(
         account_id,
         peer_id,
@@ -4443,15 +4467,24 @@ async def api_send_account_private_media(
 
 
 @app.get("/api/accounts/{account_id}/private-chats/{peer_id}/messages/{message_id}/media")
-def api_account_private_message_media(account_id: int, peer_id: int, message_id: int):
+async def api_account_private_message_media(account_id: int, peer_id: int, message_id: int):
     message = get_private_message(
         account_id,
         peer_id,
         message_id,
         current_tenant_user_id(),
     )
-    if not message or not message.get("media_path"):
+    if not message or not message.get("media_type"):
         raise HTTPException(status_code=404, detail="媒体文件不存在")
+    if not message.get("media_path"):
+        account = owned_inbox_account(account_id)
+        if account.enabled:
+            try:
+                message["media_path"] = await account_inbox_service.fetch_history_media(account, message)
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail="暂时无法从 Telegram 加载附件") from exc
+        if not message.get("media_path"):
+            raise HTTPException(status_code=404, detail="媒体文件不存在")
     try:
         path = resolve_media_path(message["media_path"])
     except PrivateMediaError as exc:
@@ -4513,16 +4546,22 @@ def api_list_notification_settings():
 
 @app.put("/api/notification-settings/{account_id}")
 def api_update_notification_setting(account_id: int, data: NotificationSettingUpdate):
-    ntfy_url = data.ntfy_url.strip()
-    if data.enabled and not ntfy_url:
-        raise HTTPException(status_code=400, detail="启用通知前请填写 ntfy 主题")
-    if ntfy_url:
-        try:
-            ntfy_url = normalize_ntfy_topic(ntfy_url)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    setting = upsert_notification_setting(account_id, ntfy_url, data.enabled)
+    try:
+        ntfy_url = data.ntfy_url.strip()
+        if data.provider == "ntfy":
+            if data.enabled and not ntfy_url:
+                raise ValueError("启用通知前请填写 ntfy 主题")
+            if ntfy_url:
+                ntfy_url = normalize_ntfy_topic(ntfy_url)
+        elif data.enabled:
+            validate_bark_server(NotificationConfig.from_env())
+        setting = upsert_notification_setting(
+            account_id, ntfy_url, data.enabled, provider=data.provider,
+            bark_key=data.bark_key, bark_sound=data.bark_sound,
+            bark_encryption_key=data.bark_encryption_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not setting:
         raise HTTPException(status_code=404, detail="Telegram 账号不存在")
     return setting
@@ -4553,23 +4592,21 @@ def api_generate_notification_setting(account_id: int):
 
 @app.post("/api/notification-settings/{account_id}/test")
 async def api_test_notification_setting(account_id: int):
-    setting = get_notification_setting(account_id)
+    setting = get_notification_setting(account_id, include_secret=True)
     if not setting:
         raise HTTPException(status_code=404, detail="Telegram 账号不存在")
+    if not setting["account_enabled"]:
+        raise HTTPException(status_code=400, detail="请先启用 Telegram 账号")
     if not setting["configured"]:
-        raise HTTPException(status_code=400, detail="请先填写并保存 ntfy 主题")
+        raise HTTPException(status_code=400, detail="请先保存推送配置")
 
+    provider = "Bark" if setting["provider"] == "bark" else "ntfy"
     try:
-        config = NotificationConfig.from_env()
-        client = NtfyClient.from_topic(
-            config.server,
-            setting["ntfy_url"],
-            config.request_timeout,
-        )
+        client = create_push_client(NotificationConfig.from_env(), setting)
         status = await client.publish(
             title="Telegram消息提醒",
             message=(
-                f"账号 {setting['account_name']} 的 ntfy 通知配置测试成功。\n"
+                f"账号 {setting['account_name']} 的 {provider} 通知测试。\n"
                 f"时间：{datetime.now():%Y-%m-%d %H:%M:%S}"
             ),
             priority="default",
@@ -4577,7 +4614,7 @@ async def api_test_notification_setting(account_id: int):
         result = update_notification_test_result(
             account_id,
             "success",
-            f"ntfy 返回 HTTP {status}",
+            f"{provider} 返回 HTTP {status}",
         )
         return {
             "ok": True,
@@ -4585,8 +4622,9 @@ async def api_test_notification_setting(account_id: int):
             "setting": result,
         }
     except Exception as exc:
-        status = getattr(exc, "status_code", "-")
-        message = f"ntfy 推送失败（HTTP {status}）：{redact_sensitive_text(exc)}"
+        status = getattr(exc, "status_code", None)
+        code = f"（HTTP {status}）" if status and status >= 300 else ""
+        message = f"{provider} 推送失败{code}：{redact_sensitive_text(exc)}"
         update_notification_test_result(account_id, "error", message)
         raise HTTPException(status_code=502, detail=message) from exc
 

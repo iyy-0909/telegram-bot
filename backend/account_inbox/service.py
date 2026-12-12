@@ -2,6 +2,7 @@ import asyncio
 import os
 import time
 from contextlib import suppress
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from telethon import events, functions, types
@@ -16,10 +17,16 @@ from auth.runtime_access import get_owner_runtime_access
 from bot.grok_rewriter import PROVIDERS, _request_completion, normalize_ai_output
 from bot.logger import logger
 from db.crud_account_inbox import (
+    PRIVATE_HISTORY_LIMIT,
+    cache_private_media_path,
     get_owned_account,
     get_private_peer,
     list_private_messages,
+    merge_private_history,
+    private_history_limit,
     read_reply_history,
+    sync_unread_counts,
+    unread_peers_after,
     upsert_private_message,
 )
 from account_inbox.media import (
@@ -41,6 +48,12 @@ class AccountInboxService:
         self.sync_task = None
         self._last_read_ack = {}
         self._read_ack_interval = 5.0
+        self._dialog_tasks = {}
+        self._dialog_since = {}
+        self._unread_cursor = {}
+        self._history_checks = {}
+        self._history_tasks = {}
+        self._history_retry = {}
 
     def start(self, manager):
         self.account_manager = manager
@@ -66,6 +79,13 @@ class AccountInboxService:
                 with suppress(Exception):
                     old_client.remove_event_handler(handler, builder)
             self.registrations.pop(account_id, None)
+            task = self._dialog_tasks.pop(account_id, None)
+            if task:
+                task.cancel()
+            self._dialog_since.pop(account_id, None)
+            self._unread_cursor.pop(account_id, None)
+            self._history_checks = {key: value for key, value in self._history_checks.items()
+                                    if key[0] != account_id}
 
         for account_id, client in clients.items():
             current = self.registrations.get(account_id)
@@ -83,7 +103,128 @@ class AccountInboxService:
                 client.add_event_handler(handler, builder)
                 handlers.append(handler)
                 builders.append(builder)
+            async def on_read(update, current_account_id=account_id):
+                self.handle_inbox_read(current_account_id, update)
+
+            read_updates = events.Raw(types.UpdateReadHistoryInbox)
+            client.add_event_handler(on_read, read_updates)
+            handlers.append(on_read)
+            builders.append(read_updates)
             self.registrations[account_id] = (client, handlers, builders)
+        for account_id, client in clients.items():
+            task = self._dialog_tasks.get(account_id)
+            since = self._dialog_since.get(account_id)
+            if task and not task.done():
+                continue
+            if since and time.monotonic() - since[0] < 60:
+                continue
+            self._dialog_tasks[account_id] = asyncio.create_task(self._sync_dialogs(account_id, client))
+
+    @staticmethod
+    def _history_row(account, peer, message):
+        if not message or not getattr(message, "id", None) or getattr(message, "action", None):
+            return None
+        text = getattr(message, "message", "") or ""
+        media = media_info_from_message(message) if getattr(message, "file", None) else {}
+        if not text and not media:
+            return None
+        outgoing = bool(message.out)
+        name = " ".join(filter(None, (peer.first_name, peer.last_name))) or peer.username or str(peer.id)
+        return dict(telegram_message_id=message.id, direction="outgoing" if outgoing else "incoming",
+                    sender_name=account.name if outgoing else name, text=text or "[媒体消息]",
+                    sent_at=message.date, **media)
+
+    async def _sync_dialogs(self, account_id, client):
+        previous = self._dialog_since.get(account_id, (0, None))[1]
+        started = datetime.now(timezone.utc)
+        try:
+            account = self._get_account(account_id)
+            if not account or not account.enabled or not get_owner_runtime_access(account.owner_user_id, "accounts").allowed:
+                return
+            count = 0
+            async for dialog in client.iter_dialogs():
+                if previous and dialog.date and dialog.date < previous and not dialog.pinned:
+                    break
+                peer = dialog.entity
+                if not isinstance(peer, types.User) or peer.bot or peer.is_self or peer.deleted:
+                    continue
+                row = self._history_row(account, peer, dialog.message)
+                if row:
+                    merge_private_history(account, peer, [row], unread_count=dialog.unread_count)
+                    count += 1
+                    if dialog.date and dialog.date >= started - timedelta(days=1):
+                        await self._history_task(account, peer.id, PRIVATE_HISTORY_LIMIT, entity=peer)
+            first_scan = previous is None
+            previous = started
+            if first_scan:
+                logger.info("private inbox dialogs reconciled | account_id=%s | dialogs=%s", account_id, count)
+            else:
+                await self._reconcile_unread(account, client)
+        except Exception as exc:
+            logger.warning("private inbox dialog sync deferred | account_id=%s | error=%s", account_id, type(exc).__name__)
+        finally:
+            self._dialog_since[account_id] = (time.monotonic(), previous)
+
+    def _history_task(self, account, telegram_user_id, limit, entity=None):
+        key = (account.id, int(telegram_user_id))
+        task = self._history_tasks.get(key)
+        if task is None:
+            task = asyncio.create_task(self._sync_history(account, key, private_history_limit(limit), entity))
+            self._history_tasks[key] = task
+            task.add_done_callback(lambda done: self._history_tasks.pop(key, None))
+        return task
+
+    async def _sync_history(self, account, key, limit, entity):
+        checked, previous_limit, cursor = self._history_checks.get(key, (0, 0, 0))
+        if time.monotonic() < self._history_retry.get(key, 0):
+            return
+        if time.monotonic() - checked < 8 and previous_limit >= limit:
+            return
+        try:
+            client = await self._get_client(account.id)
+            entity = entity or await client.get_entity(key[1])
+            if not isinstance(entity, types.User) or entity.bot or entity.is_self:
+                return
+            rows = []
+            after = cursor if previous_limit >= limit else 0
+            async for message in client.iter_messages(entity, limit=limit, min_id=after, reverse=False):
+                row = self._history_row(account, entity, message)
+                if row:
+                    rows.append(row)
+            merge_private_history(account, entity, rows)
+            cursor = max((row["telegram_message_id"] for row in rows), default=cursor)
+            self._history_checks[key] = (time.monotonic(), limit, cursor)
+        except Exception as exc:
+            self._history_retry[key] = time.monotonic() + max(10, getattr(exc, "seconds", 0) or 0)
+            logger.warning("private inbox history sync deferred | account_id=%s | error=%s", account.id, type(exc).__name__)
+
+    def handle_inbox_read(self, account_id, update):
+        if not isinstance(update.peer, types.PeerUser):
+            return
+        account = self._get_account(account_id)
+        if account and account.enabled and get_owner_runtime_access(account.owner_user_id, "accounts").allowed:
+            # A later incoming event can already be in SQLite when an older read update arrives.
+            last_read = update.max_id if not update.still_unread_count else None
+            sync_unread_counts(account, [(update.peer.user_id, update.still_unread_count, last_read)])
+
+    async def _reconcile_unread(self, account, client):
+        # A read on another device changes the badge without bumping the dialog date.
+        # Repair missed read events in bounded batches without marking anything read.
+        peers = unread_peers_after(account, self._unread_cursor.get(account.id, 0))
+        if not peers:
+            self._unread_cursor.pop(account.id, None)
+            return
+        self._unread_cursor[account.id] = peers[-1].id
+        entities = []
+        for _, telegram_id in peers:
+            with suppress(ValueError):
+                entities.append(await client.get_input_entity(types.PeerUser(int(telegram_id))))
+        if entities:
+            result = await client(functions.messages.GetPeerDialogsRequest(peers=entities))
+            sync_unread_counts(account, [
+                (dialog.peer.user_id, dialog.unread_count, dialog.top_message) for dialog in result.dialogs
+                if isinstance(dialog.peer, types.PeerUser)
+            ])
 
     async def handle_event(self, account_id, event, direction="incoming"):
         if not getattr(event, "is_private", False):
@@ -92,9 +233,7 @@ class AccountInboxService:
         if message is None:
             return
         peer = await event.get_sender() if direction == "incoming" else await event.get_chat()
-        if not peer or getattr(peer, "bot", False):
-            return
-        if direction == "incoming" and getattr(peer, "is_self", False):
+        if not peer or getattr(peer, "bot", False) or getattr(peer, "is_self", False):
             return
         telegram_user_id = str(getattr(peer, "id", "") or "")
         message_id = getattr(message, "id", None)
@@ -115,9 +254,6 @@ class AccountInboxService:
         media_info = media_info_from_message(message)
         if not text and media_info:
             text = "[媒体消息]"
-        media_path = ""
-        if media_info:
-            media_path = await self._download_incoming_media(account, message, telegram_user_id)
         saved = upsert_private_message(
             account=account,
             telegram_user_id=telegram_user_id,
@@ -129,9 +265,12 @@ class AccountInboxService:
             first_name=first_name,
             last_name=last_name,
             sent_at=getattr(message, "date", None),
-            media_path=media_path,
             **media_info,
         )
+        if media_info and not saved["media_path"]:
+            path = await self._download_incoming_media(account, message, telegram_user_id)
+            if path:
+                cache_private_media_path(account, saved["id"], path)
         if direction == "incoming" and saved["created"]:
             # Allow the foreground poll to acknowledge this exact message on this device.
             await asyncio.sleep(3.5)
@@ -282,7 +421,7 @@ class AccountInboxService:
             raise ValueError("Telegram 账号当前未连接，请先检查账号登录状态")
         return client
 
-    async def mark_read_and_get_state(self, account_id, peer_id, owner_user_id=None):
+    async def mark_read_and_get_state(self, account_id, peer_id, owner_user_id=None, *, max_id=0):
         account = get_owned_account(account_id, owner_user_id)
         peer = get_private_peer(account_id, peer_id, owner_user_id)
         if not account or not peer:
@@ -292,13 +431,17 @@ class AccountInboxService:
             read_key = (int(account_id), int(peer_id))
             now = time.monotonic()
             last_ack = self._last_read_ack.get(read_key, 0.0)
-            if now - last_ack >= self._read_ack_interval:
-                await client.send_read_acknowledge(int(peer.telegram_user_id))
+            if max_id and now - last_ack >= self._read_ack_interval:
+                await client.send_read_acknowledge(int(peer.telegram_user_id), max_id=max_id)
                 self._last_read_ack[read_key] = now
             entity = await client.get_input_entity(int(peer.telegram_user_id))
             response = await client(functions.messages.GetPeerDialogsRequest(peers=[entity]))
             dialog = (getattr(response, "dialogs", None) or [None])[0]
+            if not dialog:
+                return None
+            sync_unread_counts(account, [(peer.telegram_user_id, dialog.unread_count, dialog.top_message)])
             return {
+                "unread_count": dialog.unread_count,
                 "read_inbox_max_id": int(getattr(dialog, "read_inbox_max_id", 0) or 0),
                 "read_outbox_max_id": int(getattr(dialog, "read_outbox_max_id", 0) or 0),
             }
@@ -309,12 +452,24 @@ class AccountInboxService:
             )
             return None
 
-    async def load_messages_for_view(self, account_id, peer_id, owner_user_id=None, limit=200):
+    async def load_messages_for_view(self, account_id, peer_id, owner_user_id=None, limit=PRIVATE_HISTORY_LIMIT):
+        account = get_owned_account(account_id, owner_user_id)
+        peer = get_private_peer(account_id, peer_id, owner_user_id)
+        if not account or not peer:
+            return None
+        connected = account.enabled and get_owner_runtime_access(account.owner_user_id, "accounts").allowed
+        if connected:
+            task = self._history_task(account, peer.telegram_user_id, limit)
+            await asyncio.wait({task}, timeout=2)
         data = list_private_messages(account_id, peer_id, owner_user_id, limit=limit)
         if data is None:
             return None
-        read_state = await self.mark_read_and_get_state(account_id, peer_id, owner_user_id)
+        read_state = None
+        if connected:
+            last_id = max((m["telegram_message_id"] for m in data["messages"]), default=0)
+            read_state = await self.mark_read_and_get_state(account_id, peer_id, owner_user_id, max_id=last_id)
         if read_state:
+            data["peer"]["unread_count"] = read_state["unread_count"]
             for item in data["messages"]:
                 max_id = (
                     read_state["read_outbox_max_id"]
@@ -323,6 +478,19 @@ class AccountInboxService:
                 )
                 item["is_read"] = int(item["telegram_message_id"] or 0) <= max_id
         return data
+
+    async def fetch_history_media(self, account, message):
+        if not get_owner_runtime_access(account.owner_user_id, "accounts").allowed:
+            return ""
+        client = await self._get_client(account.id)
+        peer = int(message["telegram_user_id"])
+        remote = await client.get_messages(peer, ids=message["telegram_message_id"])
+        if not remote or remote.chat_id != peer or not remote.file:
+            return ""
+        path = await self._download_incoming_media(account, remote, peer)
+        if path:
+            return cache_private_media_path(account, message["id"], path)
+        return ""
 
     async def generate_ai_reply(self, account_id, peer_id, owner_user_id=None):
         account = get_owned_account(account_id, owner_user_id)

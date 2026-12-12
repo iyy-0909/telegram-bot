@@ -4,6 +4,7 @@ import vue from "@vitejs/plugin-vue"
 export default defineConfig(({ command }) => ({
   base: "/mobile/",
   plugins: [vue()],
+  resolve: { dedupe: ["vue", "element-plus", "@element-plus/icons-vue"] },
   esbuild: command === "build"
     ? { drop: ["console", "debugger"] }
     : undefined,

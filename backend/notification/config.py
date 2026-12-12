@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -17,6 +17,9 @@ class NotificationConfig:
     only_unmuted: bool
     request_timeout: float = 10.0
     sync_interval: float = 5.0
+    bark_server: str = ""
+    bark_user: str = ""
+    bark_password: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls):
@@ -25,6 +28,9 @@ class NotificationConfig:
             server=os.getenv("NTFY_SERVER", "https://ntfy.sh").strip().rstrip("/"),
             topic=os.getenv("NTFY_TOPIC", "").strip(),
             only_unmuted=_env_bool("NTFY_ONLY_UNMUTED", True),
+            bark_server=os.getenv("BARK_SERVER", "").strip().rstrip("/"),
+            bark_user=os.getenv("BARK_SERVER_BASIC_AUTH_USER", "").strip(),
+            bark_password=os.getenv("BARK_SERVER_BASIC_AUTH_PASSWORD", ""),
         )
 
     @property

@@ -51,6 +51,7 @@ _SENSITIVE_KEY_PATTERN = (
     r"access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|"
     r"id[_-]?token|csrf[_-]?token|client[_-]?secret|webhook[_-]?secret|"
     r"bot[_-]?token|telegram[_-]?token|support[_-]?bot[_-]?token|"
+    r"bark[_-]?(?:encryption[_-]?)?key|device[_-]?key|"
     r"encrypted[_-]?token|session[_-]?string|api[_-]?hash|"
     r"sessionid|session[_-]?id|token|secret)"
 )
@@ -105,6 +106,9 @@ _SENSITIVE_DATA_KEYS = {
     "clientsecret",
     "webhooksecret",
     "bottoken",
+    "barkkey",
+    "barkencryptionkey",
+    "devicekey",
     "telegramtoken",
     "supportbottoken",
     "encryptedtoken",

@@ -223,6 +223,14 @@
 
     />
 
+    <NotificationPanel
+      v-else-if="morePage === 'notifications'"
+      :api="notifications"
+      class="page"
+      mobile
+      @back="morePage = 'menu'"
+    />
+
     <MobileControlAlerts
       v-else-if="morePage === 'alerts'"
       :request-actions="{ 'back': ($event) => (morePage = 'menu'), 'open-task': openTaskFromAlert }"
@@ -350,6 +358,7 @@
 
 <script setup>
 import { useRequestEmit } from '../../frontend-shared/requestActions.mjs'
+import { monospace, formatSelection } from '../../frontend-shared/telegramFormat.mjs'
 
 import { computed, defineComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, resolveComponent } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
@@ -362,6 +371,7 @@ import MobileSearchBots from "./components/MobileSearchBots.vue"
 import MobileSearchBotCollections from "./components/MobileSearchBotCollections.vue"
 import MobileSettingsPage from "./components/MobileSettingsPage.vue"
 import MobileControlAlerts from "./components/MobileControlAlerts.vue"
+import NotificationPanel from "../../frontend-shared/NotificationPanel.vue"
 import MobileBotProfileEditor from "./components/MobileBotProfileEditor.vue"
 import MobileAccessOverview from "./components/MobileAccessOverview.vue"
 import MobileAccountInbox from "./components/MobileAccountInbox.vue"
@@ -378,6 +388,7 @@ import {
   setToken,
 } from "./api/client"
 import {
+  notifications,
   catchupListenerTask,
   checkListenerCatchup,
   checkListenerSourceSubscription,
@@ -448,6 +459,7 @@ import {
   sourceTypeLabel,
 } from "./utils/format"
 import { matchesRow, searchRows } from "./utils/search"
+import { collectionSearchValues } from "../../frontend-shared/channelCard.mjs"
 import { hasAnyFeature, hasFeature, userFeatureKeys } from "./utils/access"
 
 const authenticated = ref(Boolean(getToken()))
@@ -468,6 +480,7 @@ const mobileNavKeys = computed(() => {
 })
 
 const MORE_PAGE_FEATURES = {
+  notifications: ["notifications"],
   alerts: ["alerts"],
   bots: ["bots"],
   support: ["support"],
@@ -587,7 +600,7 @@ const aiSettings = ref({ providers: {} })
 
 const filteredListeners = computed(() => searchRows(listeners.value, keyword.listeners, "tasks"))
 const filteredClones = computed(() => searchRows(clones.value, keyword.clones, "tasks"))
-const filteredChannels = computed(() => searchRows(channels.value, keyword.channels, "channels"))
+const filteredChannels = computed(() => searchRows(channels.value, keyword.channels, "channels", collectionSearchValues))
 const filteredBots = computed(() => searchRows(bots.value, keyword.bots, "bots"))
 const filteredSupportBots = computed(() => searchRows(supportBots.value, keyword.support, "support"))
 const templateGroups = computed(() => templates.value
@@ -1163,7 +1176,7 @@ function defaultForm(type) {
       type: "footer",
       enabled: true,
       content: "",
-      contents: "[]",
+      contents: "",
       remark: "",
       ...defaultLinkConfig(),
     },
@@ -1384,6 +1397,9 @@ function payloadFor(type) {
       delete data.contents
       delete data.remark
       return data
+    }
+    if (["head", "body", "footer"].includes(data.type) && data.items?.some(item => !item.content?.trim())) {
+      throw new Error("请填写每条模板内容，不能留空")
     }
     const rawItems = Array.isArray(data.items) && data.items.length
       ? data.items
@@ -2410,6 +2426,7 @@ const MorePage = defineComponent({
         const entries = [
           ["access", "授权信息", "查看账号状态、已开通功能和使用期限", null],
           ["alerts", "系统告警", "查看错误、警告并在系统内确认", "alerts"],
+          ["notifications", "消息通知", "Bark 和 ntfy 账号推送", "notifications"],
           ["bots", "Bot 管理", "测试、启用和维护分发 Bot", "bots"],
           ["support", "客服机器人", "查看状态、测试和调整欢迎语", "support"],
           ["settings", settingsTitle, settingsText, ["system_settings", "ai_settings"]],
@@ -2953,7 +2970,7 @@ function validateWizardStep(type, section, form) {
     return false
   }
   if (type === "template" && section?.key === "basic") {
-    if (form.type === "link") return true
+    if (form.type === "link" || form.type === "contact") return true
     if (!String(form.contents || form.content || "").trim()) {
       ElMessage.warning("请填写至少一条规则内容")
       return false
@@ -3258,7 +3275,7 @@ function formSections(type, isCreate, form) {
       ? { key: "link_config", label: "链接处理方式", input: "link-config" }
       : form?.type === "contact"
         ? { key: "contact_config", label: "联系方式删除配置", input: "contact-config" }
-        : { key: "contents", label: "规则内容，一行一条", input: "rich-textarea" },
+        : { key: "contents", label: form?.items?.length && form.type !== "filter" ? "规则内容" : "规则内容，一行一条", input: form?.type === "filter" ? "textarea" : "rich-textarea" },
     enabled,
   ]
 
@@ -3447,21 +3464,7 @@ function legacyFieldRender(props, emit, field) {
     })
   }
   if (field.input === "rich-textarea") {
-    return h("div", [
-      h("div", { class: "rich-actions" }, richActions().map((action) =>
-        h(resolve("request-button"), {
-          size: "small",
-          plain: true,
-          onClick: () => { form[field.key] = `${form[field.key] || ""}${action.value}` },
-        }, () => action.label),
-      )),
-      h(resolve("el-input"), {
-        modelValue: displayEditValue(form[field.key], "textarea"),
-        type: "textarea",
-        rows: 5,
-        "onUpdate:modelValue": (value) => { form[field.key] = value },
-      }),
-    ])
+    return renderRichText(form, field.key, placeholder)
   }
   return h(resolve("el-input"), {
     modelValue: displayEditValue(form[field.key], field.input),
@@ -3602,22 +3605,11 @@ function fieldRender(props, emit, field) {
     })
   }
   if (field.input === "rich-textarea") {
-    return h("div", [
-      h("div", { class: "rich-actions" }, richActions().map((action) =>
-        h(resolve("request-button"), {
-          size: "small",
-          plain: true,
-          onClick: () => { form[field.key] = `${form[field.key] || ""}${action.value}` },
-        }, () => action.label),
-      )),
-      h(resolve("el-input"), {
-        modelValue: displayEditValue(form[field.key], "textarea"),
-        type: "textarea",
-        rows: 5,
-        placeholder,
-        "onUpdate:modelValue": (value) => { form[field.key] = value },
-      }),
-    ])
+    // Existing items can contain line breaks and have their own IDs and weights.
+    if (field.key === "contents" && form.items?.length && ["head", "body", "footer"].includes(form.type)) {
+      return form.items.map((item, index) => renderRichText(item, "content", `内容 ${index + 1}`))
+    }
+    return renderRichText(form, field.key, placeholder)
   }
   if (field.input === "ai-failure") {
     return h(resolve("el-select"), {
@@ -3909,14 +3901,46 @@ function cleanupLinkFields(data) {
   }
 }
 
+function renderRichText(model, key, placeholder) {
+  let input
+  function apply(action) {
+    const textarea = input?.textarea
+    const edit = formatSelection(model[key] || "", textarea, action)
+    model[key] = edit.value
+    textarea?.focus()
+    nextTick(() => textarea?.setSelectionRange(edit.start, edit.end))
+  }
+  return h("div", { class: "rich-editor", key: model.id }, [
+    h("div", { class: "rich-actions" }, richActions().map((action) =>
+      h(resolve("request-button"), {
+        plain: true,
+        onMousedown: (event) => event.preventDefault(),
+        onClick: () => apply(action),
+      }, () => action.label),
+    )),
+    h(resolve("el-input"), {
+      ref: (el) => { input = el },
+      modelValue: model[key] || "",
+      type: "textarea",
+      rows: 5,
+      placeholder,
+      "aria-label": placeholder,
+      "onUpdate:modelValue": (value) => { model[key] = value },
+    }),
+    key === "content" && !model[key]?.trim()
+      ? h("span", { role: "alert", style: "color: var(--el-color-danger)" }, `请填写${placeholder}`)
+      : null,
+  ])
+}
+
 function richActions() {
   return [
-    { label: "加粗", value: "<b>文字</b>" },
-    { label: "斜体", value: "<i>文字</i>" },
-    { label: "下划线", value: "<u>文字</u>" },
-    { label: "删除线", value: "<s>文字</s>" },
-    { label: "代码", value: "<code>代码</code>" },
-    { label: "链接", value: '<a href="https://t.me/">链接</a>' },
+    { label: "加粗", prefix: "<b>", suffix: "</b>", sample: "文字" },
+    { label: "斜体", prefix: "<i>", suffix: "</i>", sample: "文字" },
+    { label: "下划线", prefix: "<u>", suffix: "</u>", sample: "文字" },
+    { label: "删除线", prefix: "<s>", suffix: "</s>", sample: "文字" },
+    monospace,
+    { label: "链接", prefix: '<a href="https://t.me/">', suffix: "</a>", sample: "链接" },
   ]
 }
 

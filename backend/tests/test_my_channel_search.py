@@ -6,7 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from db import crud_my_channels
-from db.models import MyChannel, SearchBotChannelSubmission
+from db.models import Account, MyChannel, SearchBot, SearchBotChannelSubmission
 
 
 class MyChannelSearchTest(unittest.TestCase):
@@ -17,6 +17,8 @@ class MyChannelSearchTest(unittest.TestCase):
             poolclass=StaticPool,
         )
         MyChannel.__table__.create(self.engine)
+        Account.__table__.create(self.engine)
+        SearchBot.__table__.create(self.engine)
         SearchBotChannelSubmission.__table__.create(self.engine)
         self.session_factory = sessionmaker(bind=self.engine)
 
@@ -24,6 +26,8 @@ class MyChannelSearchTest(unittest.TestCase):
         try:
             db.add_all(
                 [
+                    SearchBot(id=1, owner_user_id=1, name="搜索 A", username="@search_a"),
+                    SearchBot(id=2, owner_user_id=1, name="搜索 B", username="@search_b"),
                     MyChannel(
                         owner_user_id=1,
                         title="上海频道 A",

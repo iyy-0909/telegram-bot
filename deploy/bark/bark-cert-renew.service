@@ -1,0 +1,12 @@
+[Unit]
+Description=Renew Bark IP certificate and reload the HTTPS gateway
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/telegram-bot-bark
+TimeoutStartSec=15min
+ExecStart=/usr/bin/docker run --rm --network host -v /opt/telegram-bot-bark/letsencrypt:/etc/letsencrypt -v /opt/telegram-bot-bark/logs:/var/log/letsencrypt certbot/certbot:v5.4.0 renew --cert-name bark-ip --non-interactive --no-random-sleep-on-renew
+ExecStart=/usr/bin/docker exec tg-bark-https nginx -t
+ExecStart=/usr/bin/docker exec tg-bark-https nginx -s reload

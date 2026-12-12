@@ -5,7 +5,13 @@ import re
 from sqlalchemy import func, or_
 
 from db.database import SessionLocal
-from db.models import Account, MyChannel, SearchBot, SearchBotChannelSubmission
+from db.models import (
+    Account,
+    MyChannel,
+    SearchBot,
+    SearchBotChannelSubmission,
+    SearchBotSubmissionEvent,
+)
 from db.search_utils import build_channel_search_terms
 from utils.redaction import redact_sensitive_text
 
@@ -103,6 +109,52 @@ def _parse_rights_json(value):
     except (TypeError, ValueError):
         result = {}
     return result if isinstance(result, dict) else {}
+
+
+def _record_submission_event(db, row, event_type, changes, message):
+    if not changes:
+        return
+    db.add(SearchBotSubmissionEvent(
+        owner_user_id=row.owner_user_id,
+        submission_id=row.id,
+        search_bot_id=row.search_bot_id,
+        my_channel_id=row.my_channel_id,
+        event_type=event_type,
+        changes_json=json.dumps(changes, ensure_ascii=False, sort_keys=True),
+        message=message,
+        created_at=datetime.utcnow(),
+    ))
+
+
+def _status_changes(row, fields):
+    tracked = {
+        "submit_status",
+        "review_status",
+        "collection_status",
+        "block_status",
+        "is_current",
+        "permission_status",
+    }
+    return {
+        key: {"from": getattr(row, key), "to": value}
+        for key, value in fields.items()
+        if key in tracked and getattr(row, key) != value
+    }
+
+
+def submission_event_to_dict(event):
+    try:
+        changes = json.loads(event.changes_json or "{}")
+    except (TypeError, ValueError):
+        changes = {}
+    return {
+        "id": event.id,
+        "submission_id": event.submission_id,
+        "event_type": event.event_type or "status_changed",
+        "changes": changes if isinstance(changes, dict) else {},
+        "message": event.message or "",
+        "created_at": str(event.created_at) if event.created_at else "",
+    }
 
 
 def _normalize_bot_data(data, existing=None):
@@ -305,6 +357,25 @@ def create_submission(
             updated_at=datetime.utcnow(),
         )
         db.add(row)
+        db.flush()
+        initial_changes = {
+            key: {"from": None, "to": getattr(row, key)}
+            for key in (
+                "submit_status",
+                "review_status",
+                "collection_status",
+                "block_status",
+                "is_current",
+                "permission_status",
+            )
+        }
+        _record_submission_event(
+            db,
+            row,
+            "created",
+            initial_changes,
+            "手动登记" if submit_status == "manual" else "创建提交任务",
+        )
         db.commit()
         db.refresh(row)
         return submission_to_dict(row, bot, channel)
@@ -318,6 +389,7 @@ def update_submission_runtime(submission_id, **fields):
         row = db.query(SearchBotChannelSubmission).filter(SearchBotChannelSubmission.id == submission_id).first()
         if not row:
             return None
+        changes = _status_changes(row, fields)
         for key, value in fields.items():
             if hasattr(row, key):
                 if key in {"admin_rights_json", "applied_admin_rights_json"} and isinstance(value, dict):
@@ -325,6 +397,13 @@ def update_submission_runtime(submission_id, **fields):
                 if key in {"last_error", "permission_last_error"}:
                     value = redact_sensitive_text(value)
                 setattr(row, key, value)
+        _record_submission_event(
+            db,
+            row,
+            "execution_updated",
+            changes,
+            "提交执行状态更新",
+        )
         row.updated_at = datetime.utcnow()
         db.commit()
         db.refresh(row)
@@ -372,12 +451,30 @@ def update_submission_status(submission_id, data):
         if fields.get("block_status") == "blocked":
             fields["is_current"] = False
         if fields.get("is_current"):
-            db.query(SearchBotChannelSubmission).filter(
+            replaced_rows = db.query(SearchBotChannelSubmission).filter(
                 SearchBotChannelSubmission.my_channel_id == row.my_channel_id,
                 SearchBotChannelSubmission.id != row.id,
-            ).update({SearchBotChannelSubmission.is_current: False}, synchronize_session=False)
+                SearchBotChannelSubmission.is_current.is_(True),
+            ).all()
+            for replaced in replaced_rows:
+                replaced.is_current = False
+                _record_submission_event(
+                    db,
+                    replaced,
+                    "superseded",
+                    {"is_current": {"from": True, "to": False}},
+                    "同频道另一条记录被设为当前有效收录",
+                )
+        changes = _status_changes(row, fields)
         for key, value in fields.items():
             setattr(row, key, value)
+        _record_submission_event(
+            db,
+            row,
+            "status_changed",
+            changes,
+            "后台人工更新提交状态",
+        )
         row.last_checked_at = datetime.utcnow()
         row.updated_at = datetime.utcnow()
         db.commit()
@@ -416,6 +513,26 @@ def list_submissions(keyword="", group_name="", search_bot_id=None, my_channel_i
             query = query.filter(SearchBotChannelSubmission.block_status == block_status)
         rows = query.order_by(SearchBotChannelSubmission.id.desc()).all()
         return [submission_to_dict(row, bot, channel, account) for row, bot, channel, account in rows]
+    finally:
+        db.close()
+
+
+def list_submission_events(submission_id, limit=100):
+    db = SessionLocal()
+    try:
+        submission = db.query(SearchBotChannelSubmission.id).filter(
+            SearchBotChannelSubmission.id == int(submission_id)
+        ).first()
+        if not submission:
+            return None
+        rows = (
+            db.query(SearchBotSubmissionEvent)
+            .filter(SearchBotSubmissionEvent.submission_id == int(submission_id))
+            .order_by(SearchBotSubmissionEvent.created_at.desc(), SearchBotSubmissionEvent.id.desc())
+            .limit(min(max(int(limit or 100), 1), 500))
+            .all()
+        )
+        return [submission_event_to_dict(row) for row in rows]
     finally:
         db.close()
 

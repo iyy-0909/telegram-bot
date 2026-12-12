@@ -15,7 +15,7 @@
         size="large"
         clearable
         aria-label="搜索频道"
-        placeholder="搜索频道名称、链接或分组"
+        placeholder="搜索频道、分组、机器人或提交账号 ID"
         @update:model-value="emit('update:keyword', $event)"
       >
         <template #prefix><el-icon><Search /></el-icon></template>
@@ -50,13 +50,22 @@
               <strong>{{ item.title || item.username || `频道 #${item.id}` }}</strong>
               <time>{{ shortDate(item.last_content_at || item.updated_at || item.last_check_at) }}</time>
             </span>
-            <span class="channel-row-subtitle">{{ item.username || item.chat_id || '未设置频道标识' }}</span>
+            <span class="channel-row-subtitle">
+              <span>{{ item.username || item.chat_id || '未设置频道标识' }}</span>
+              <span>成员数 {{ memberCountText(item) }}</span>
+            </span>
             <span class="channel-row-bottom">
               <span>{{ item.bot_name ? `Bot · ${item.bot_name}` : (item.group_name || '未分组') }}</span>
               <el-tag size="small" :type="collectionTag(item.collection_status)">{{ item.collection_status || '未收录' }}</el-tag>
             </span>
           </span>
           <el-icon class="channel-chevron" aria-hidden="true"><ArrowRight /></el-icon>
+          <span v-if="item.collected_bots?.length" class="channel-collections">
+            <span class="collection-pair collection-labels"><span>收录机器人 ID</span><span>提交账号 ID</span></span>
+            <span v-for="record in item.collected_bots" :key="record.search_bot_id" class="collection-pair">
+              <span>{{ botIdentifier(record) }}</span><span>{{ submitterIdentifier(record) || '未登记' }}</span>
+            </span>
+          </span>
         </button>
       </div>
       <EmptyState
@@ -83,7 +92,7 @@
           <h1>{{ channel.title || channel.username || `频道 #${channel.id}` }}</h1>
           <p>{{ channel.username || channel.chat_id }}</p>
           <div class="detail-hero-tags">
-            <StatusPill :status="channel.status" :label="channel.status === 'disabled' ? '已停用' : '正常'" />
+            <StatusPill :status="channel.status" :label="channelLabels[channel.status] || channelLabels.unknown" />
             <el-tag :type="collectionTag(overview?.collection_status)">{{ overview?.collection_status || '未收录' }}</el-tag>
           </div>
         </div>
@@ -154,7 +163,8 @@
               <span class="item-icon item-icon--search" aria-hidden="true">搜</span>
               <div class="item-text">
                 <strong>{{ record.name }}</strong>
-                <span>{{ record.username || '搜索机器人' }} · {{ reviewLabel(record.review_status) }}</span>
+                <span>{{ botIdentifier(record) }} · {{ reviewLabel(record.review_status) }}</span>
+                <span>提交账号 ID：{{ submitterIdentifier(record) || '未登记' }}</span>
                 <span v-if="record.last_error" class="item-error">{{ record.last_error }}</span>
               </div>
               <el-tag size="small" :type="recordTag(record)">{{ recordLabel(record) }}</el-tag>
@@ -166,6 +176,7 @@
         <section class="detail-section channel-facts">
           <h2>频道信息</h2>
           <dl>
+            <div><dt>成员数</dt><dd>{{ memberCountText(channel) }}</dd></div>
             <div><dt>分组</dt><dd>{{ channel.group_name || '未分组' }}</dd></div>
             <div><dt>投放状态</dt><dd>{{ channel.delivery_status || '未知' }}</dd></div>
             <div><dt>最近内容</dt><dd>{{ formatDate(channel.last_content_at) }}</dd></div>
@@ -186,6 +197,7 @@ import { ArrowRight, Search } from '@element-plus/icons-vue'
 import EmptyState from './EmptyState.vue'
 import StatusPill from './StatusPill.vue'
 import { formatDate } from '../utils/format'
+import { botIdentifier, channelLabels, memberCountText, submitterIdentifier } from '../../../frontend-shared/channelCard.mjs'
 
 const props = defineProps({
   channels: { type: Array, default: () => [] },
@@ -268,22 +280,27 @@ function recordTag(record) {
 .list-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px 20px 14px; }
 .list-heading h1, .detail-hero h1 { margin: 0; font-size: 23px; line-height: 1.25; }
 .list-heading p { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
-.channel-search { display: block; padding: 0 16px 12px; }
+.channel-search { display: flex; width: 100%; padding: 0 16px 12px; box-sizing: border-box; }
 .channel-filters { display: flex; gap: 8px; padding: 0 16px 12px; overflow-x: auto; }
 .channel-filters button { flex: 0 0 auto; min-height: 42px; padding: 0 15px; border: 0; border-radius: 21px; background: var(--bg); color: var(--muted); font: inherit; }
 .channel-filters button.active { background: color-mix(in srgb, var(--primary) 12%, var(--panel)); color: var(--primary); font-weight: 700; }
 .channel-filters button:focus-visible, .channel-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 .channel-list-loading { padding: 4px 18px; }
 .channel-list-loading :deep(.el-skeleton) { padding: 12px 0; }
-.channel-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 88px; padding: 10px 16px; border: 0; border-bottom: 1px solid var(--border); background: var(--panel); color: var(--text); text-align: left; font: inherit; }
+.channel-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 88px; padding: 10px 16px; border: 0; border-bottom: 1px solid var(--border); background: var(--panel); color: var(--text); text-align: left; font: inherit; }
 .channel-row:hover { background: var(--bg); }
 .channel-avatar { display: inline-flex; flex: 0 0 50px; align-items: center; justify-content: center; width: 50px; height: 50px; border-radius: 50%; background: var(--primary); color: white; font-size: 20px; font-weight: 700; }
-.channel-row-body { display: block; flex: 1 1 auto; min-width: 0; }
+.channel-row-body { display: block; min-width: 0; }
 .channel-row-top, .channel-row-bottom { display: flex; align-items: center; justify-content: space-between; gap: 9px; }
 .channel-row-top strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
 .channel-row-top time { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
 .channel-row-subtitle, .channel-row-bottom > span:first-child { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; }
-.channel-row-subtitle { margin: 3px 0 5px; }
+.channel-row-subtitle { display: flex; justify-content: space-between; gap: 6px; margin: 3px 0 5px; }
+.channel-row-subtitle > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.channel-row-subtitle > span:last-child { flex: none; }
+.channel-collections { display: grid; grid-column: 1 / -1; gap: 4px; border-top: 1px solid var(--border); padding-top: 7px; font-size: 13px; }
+.collection-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; overflow-wrap: anywhere; }
+.collection-labels { font-size: 12px; color: var(--muted); }
 .channel-row-bottom > span:first-child { min-width: 0; }
 .channel-chevron { flex: 0 0 auto; color: var(--soft); }
 .list-bottom-action { padding: 16px; }

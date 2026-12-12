@@ -4,6 +4,14 @@ from sqlalchemy import func
 from auth.tenant import current_tenant_user_id
 from db.database import SessionLocal
 from db.models import Account, AccountPrivateMessage, AccountPrivatePeer
+
+PRIVATE_HISTORY_LIMIT = 50
+
+
+def private_history_limit(value):
+    return max(1, min(int(value or PRIVATE_HISTORY_LIMIT), PRIVATE_HISTORY_LIMIT))
+
+
 def _owner_id(owner_user_id=None):
     value = owner_user_id or current_tenant_user_id()
     return int(value) if value not in (None, "", 0, "0") else None
@@ -70,112 +78,82 @@ def message_to_dict(message):
     }
 
 
-def upsert_private_message(
-    *,
-    account,
-    telegram_user_id,
-    telegram_message_id,
-    text="",
-    direction="incoming",
-    sender_name="",
-    username="",
-    first_name="",
-    last_name="",
-    sent_at=None,
-    media_type="",
-    media_name="",
-    media_mime_type="",
-    media_size=None,
-    media_width=None,
-    media_height=None,
-    media_duration=None,
-    media_path="",
-):
-    db = SessionLocal()
-    try:
-        message = (
-            db.query(AccountPrivateMessage)
-            .filter(
-                AccountPrivateMessage.account_id == int(account.id),
-                AccountPrivateMessage.telegram_message_id == int(telegram_message_id),
-            )
-            .first()
-        )
-        if message:
-            if media_path and not message.media_path:
-                message.media_path = media_path
-                message.media_type = media_type or message.media_type or ""
-                message.media_name = media_name or message.media_name or ""
-                message.media_mime_type = media_mime_type or message.media_mime_type or ""
-                message.media_size = media_size if media_size is not None else message.media_size
-                message.media_width = media_width if media_width is not None else message.media_width
-                message.media_height = media_height if media_height is not None else message.media_height
-                message.media_duration = media_duration if media_duration is not None else message.media_duration
-                db.commit()
-            return {**message_to_dict(message), "created": False}
+def _merge_private_messages(db, account, telegram_user_id, rows, *, profile=None, unread_count=None,
+                            count_incoming=False):
+    """Merge one Telegram dialog in message order, in a single transaction."""
+    telegram_user_id = str(telegram_user_id)
+    peer = db.query(AccountPrivatePeer).filter_by(
+        account_id=account.id, telegram_user_id=telegram_user_id,
+    ).first()
+    if peer is None:
+        peer = AccountPrivatePeer(owner_user_id=account.owner_user_id, account_id=account.id,
+                                  telegram_user_id=telegram_user_id, unread_count=0)
+        db.add(peer)
+        db.flush()
+    for field, value in (profile or {}).items():
+        if value:
+            setattr(peer, field, value)
+    peer.display_name = (" ".join(filter(None, (peer.first_name, peer.last_name)))
+                         or peer.username or peer.display_name or telegram_user_id)
 
-        telegram_user_id = str(telegram_user_id)
-        peer = (
-            db.query(AccountPrivatePeer)
-            .filter(
-                AccountPrivatePeer.account_id == int(account.id),
-                AccountPrivatePeer.telegram_user_id == telegram_user_id,
-            )
-            .first()
-        )
-        display_name = " ".join(item for item in (first_name, last_name) if item).strip()
-        if not display_name:
-            display_name = username or telegram_user_id
-        if not peer:
-            peer = AccountPrivatePeer(
-                owner_user_id=account.owner_user_id,
-                account_id=account.id,
-                telegram_user_id=telegram_user_id,
-                username=username or "",
-                first_name=first_name or "",
-                last_name=last_name or "",
-                display_name=display_name,
-                unread_count=1 if direction == "incoming" else 0,
-                last_message_text=text or "",
-                last_message_at=_naive_datetime(sent_at),
-            )
-            db.add(peer)
-            db.flush()
-        else:
-            peer.username = username or peer.username or ""
-            peer.first_name = first_name or peer.first_name or ""
-            peer.last_name = last_name or peer.last_name or ""
-            peer.display_name = display_name
-            peer.last_message_text = text or ""
-            peer.last_message_at = _naive_datetime(sent_at)
-            if direction == "incoming":
-                peer.unread_count = int(peer.unread_count or 0) + 1
+    model = AccountPrivateMessage
+    latest = db.query(func.max(model.telegram_message_id)).filter_by(
+        account_id=account.id, peer_id=peer.id,
+    ).scalar() or 0
+    ids = [row["telegram_message_id"] for row in rows]
+    existing = {m.telegram_message_id: m for m in db.query(model).filter(
+        model.account_id == account.id, model.telegram_message_id.in_(ids)
+    ).all()}
+    results = []
+    for row in sorted(rows, key=lambda r: r["telegram_message_id"]):
+        mid = row["telegram_message_id"]
+        message = existing.get(mid)
+        created = message is None
+        if created:
+            message = model(owner_user_id=account.owner_user_id, account_id=account.id, peer_id=peer.id,
+                            telegram_user_id=telegram_user_id, telegram_message_id=mid)
+            db.add(message)
+            existing[mid] = message
+            if count_incoming and row["direction"] == "incoming":
+                peer.unread_count = (peer.unread_count or 0) + 1
+        for field, value in row.items():
+            if field == "sent_at":
+                message.sent_at = _naive_datetime(value)
+            elif field.startswith("media_") and (value is None or value == "" or
+                                                   (field == "media_path" and message.media_path)):
+                continue
+            else:
+                setattr(message, field, value)
+        if mid >= latest:
+            peer.last_message_text = message.text
+            peer.last_message_at = message.sent_at
+            latest = mid
+        results.append((message, created))
+    if unread_count is not None and ids and max(ids) >= latest:
+        peer.unread_count = int(unread_count)
+    db.flush()
+    return results
 
-        message = AccountPrivateMessage(
-            owner_user_id=account.owner_user_id,
-            account_id=account.id,
-            peer_id=peer.id,
-            telegram_user_id=telegram_user_id,
-            telegram_message_id=int(telegram_message_id),
-            direction=direction if direction in {"incoming", "outgoing"} else "incoming",
-            text=text or "",
-            sender_name=sender_name or display_name,
-            media_type=media_type or "",
-            media_name=media_name or "",
-            media_mime_type=media_mime_type or "",
-            media_size=media_size,
-            media_width=media_width,
-            media_height=media_height,
-            media_duration=media_duration,
-            media_path=media_path or "",
-            sent_at=_naive_datetime(sent_at),
+
+def merge_private_history(account, peer, rows, unread_count=None):
+    if not rows:
+        return
+    profile = {field: getattr(peer, field, "") for field in ("username", "first_name", "last_name")}
+    with SessionLocal.begin() as db:
+        _merge_private_messages(db, account, peer.id, rows, profile=profile, unread_count=unread_count)
+
+
+def upsert_private_message(*, account, telegram_user_id, telegram_message_id, text="", direction="incoming",
+                           sender_name="", username="", first_name="", last_name="", sent_at=None,
+                           **media):
+    row = dict(telegram_message_id=int(telegram_message_id), text=text, direction=direction,
+               sender_name=sender_name, sent_at=sent_at, **media)
+    with SessionLocal.begin() as db:
+        [(message, created)] = _merge_private_messages(
+            db, account, telegram_user_id, [row], count_incoming=True,
+            profile=dict(username=username, first_name=first_name, last_name=last_name),
         )
-        db.add(message)
-        db.commit()
-        db.refresh(message)
-        return {**message_to_dict(message), "created": True}
-    finally:
-        db.close()
+        return {**message_to_dict(message), "created": created}
 
 
 def get_private_chat_list(account_id, owner_user_id=None):
@@ -205,7 +183,35 @@ def get_private_chat_list(account_id, owner_user_id=None):
         db.close()
 
 
-def list_private_messages(account_id, peer_id, owner_user_id=None, limit=200):
+def unread_peers_after(account, after_id, batch_size=40):
+    with SessionLocal() as db:
+        peers = AccountPrivatePeer
+        return db.query(peers.id, peers.telegram_user_id).filter_by(
+            owner_user_id=account.owner_user_id, account_id=account.id,
+        ).filter(peers.unread_count > 0, peers.id > after_id).order_by(peers.id).limit(batch_size).all()
+
+
+def sync_unread_counts(account, counts):
+    """Apply Telegram's counts to existing private dialogs for this specific account."""
+    with SessionLocal.begin() as db:
+        for telegram_user_id, unread_count, top_id in counts:
+            peers = db.query(AccountPrivatePeer).filter_by(
+                owner_user_id=account.owner_user_id, account_id=account.id, telegram_user_id=str(telegram_user_id),
+            )
+            if top_id is not None:
+                newer = db.query(AccountPrivateMessage.id).filter(
+                    AccountPrivateMessage.account_id == account.id,
+                    AccountPrivateMessage.telegram_user_id == str(telegram_user_id),
+                    AccountPrivateMessage.telegram_message_id > top_id,
+                    AccountPrivateMessage.direction == "incoming",
+                ).exists()
+                peers = peers.filter(~newer)
+            peers.filter(AccountPrivatePeer.unread_count != unread_count).update(
+                {AccountPrivatePeer.unread_count: unread_count}, synchronize_session=False,
+            )
+
+
+def list_private_messages(account_id, peer_id, owner_user_id=None, limit=PRIVATE_HISTORY_LIMIT):
     db = SessionLocal()
     try:
         account = _account_query(db, account_id, owner_user_id).first()
@@ -221,16 +227,14 @@ def list_private_messages(account_id, peer_id, owner_user_id=None, limit=200):
         )
         if not peer:
             return None
-        peer.unread_count = 0
-        db.commit()
         rows = (
             db.query(AccountPrivateMessage)
             .filter(
                 AccountPrivateMessage.account_id == int(account_id),
                 AccountPrivateMessage.peer_id == int(peer_id),
             )
-            .order_by(AccountPrivateMessage.sent_at.desc(), AccountPrivateMessage.id.desc())
-            .limit(max(1, min(int(limit or 200), 500)))
+            .order_by(AccountPrivateMessage.telegram_message_id.desc())
+            .limit(private_history_limit(limit))
             .all()
         )
         rows.reverse()
@@ -285,4 +289,14 @@ def get_private_message(account_id, peer_id, message_id, owner_user_id=None):
         return message_to_dict(message) if message else None
     finally:
         db.close()
+
+
+def cache_private_media_path(account, message_id, path):
+    with SessionLocal.begin() as db:
+        row = db.query(AccountPrivateMessage).filter_by(
+            owner_user_id=account.owner_user_id, account_id=account.id, id=message_id,
+        ).one()
+        if not row.media_path:
+            row.media_path = path
+        return row.media_path
 

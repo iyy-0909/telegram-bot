@@ -1,0 +1,15 @@
+services:
+  gateway:
+    image: nginx:alpine
+    container_name: tg-bark-https
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./letsencrypt/live/bark-ip:/etc/letsencrypt/live/bark-ip:ro
+      - ./letsencrypt/archive/bark-ip:/etc/letsencrypt/archive/bark-ip:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"

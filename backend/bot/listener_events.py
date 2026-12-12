@@ -329,22 +329,20 @@ def add_listener_send_event(
         db.close()
 
 
-def get_listener_send_events(limit: int = MAX_EVENTS):
+def get_listener_send_events(limit: int = MAX_EVENTS, task_id=None):
     try:
         limit = int(limit)
     except (TypeError, ValueError):
         limit = MAX_EVENTS
 
-    limit = max(1, min(limit, MAX_EVENTS))
+    limit = max(1, min(limit, 1000 if task_id is not None else MAX_EVENTS))
     db = SessionLocal()
 
     try:
-        rows = (
-            db.query(ListenerSendEvent)
-            .order_by(ListenerSendEvent.id.desc())
-            .limit(limit)
-            .all()
-        )
+        query = db.query(ListenerSendEvent)
+        if task_id is not None:
+            query = query.filter(ListenerSendEvent.task_id == int(task_id))
+        rows = query.order_by(ListenerSendEvent.id.desc()).limit(limit).all()
         events = []
         seen_content_keys = set()
 

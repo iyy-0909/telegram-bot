@@ -150,9 +150,10 @@ class AccountAutoReplyService:
 
             now = datetime.now()
             if account.greeting_enabled and greeting_text and not state.greeting_sent_at:
-                await event.respond(greeting_text, parse_mode="html")
+                sent = await event.respond(greeting_text, parse_mode="html")
                 state.greeting_sent_at = now
                 db.commit()
+                self._record_sent_reply(account, telegram_user_id, sent)
                 logger.info(
                     "已发送账号问候消息 | account_id=%s | telegram_user_id=%s",
                     account_id,
@@ -170,9 +171,10 @@ class AccountAutoReplyService:
                 and is_outside_business_hours(account, now)
                 and away_due
             ):
-                await event.respond(away_text)
+                sent = await event.respond(away_text)
                 state.away_sent_at = now
                 db.commit()
+                self._record_sent_reply(account, telegram_user_id, sent)
                 logger.info(
                     "已发送账号离线消息 | account_id=%s | telegram_user_id=%s",
                     account_id,
@@ -186,6 +188,21 @@ class AccountAutoReplyService:
             raise
         finally:
             db.close()
+
+    @staticmethod
+    def _record_sent_reply(account, peer_id, message):
+        from db.crud_account_inbox import upsert_private_message
+
+        if message and message.id:
+            try:
+                upsert_private_message(account=account, telegram_user_id=peer_id,
+                                       telegram_message_id=message.id, direction="outgoing",
+                                       sender_name=account.name, text=message.raw_text or "",
+                                       sent_at=message.date)
+            except Exception as exc:
+                # Telegram accepted the reply. History reconciliation can recover it without resending.
+                logger.warning("private auto-reply sync deferred | account_id=%s | error=%s",
+                               account.id, type(exc).__name__)
 
 
 account_auto_reply_service = AccountAutoReplyService()

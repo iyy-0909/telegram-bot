@@ -1,4 +1,21 @@
 services:
+  bark:
+    profiles: ["bark"]
+    image: finab/bark-server:v2.4.0
+    restart: unless-stopped
+    environment:
+      BARK_SERVER_BASIC_AUTH_USER: ${BARK_SERVER_BASIC_AUTH_USER:-}
+      BARK_SERVER_BASIC_AUTH_PASSWORD: ${BARK_SERVER_BASIC_AUTH_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${BARK_LOCAL_PORT:-18080}:8080"
+    volumes:
+      - bark-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
   backend:
     build:
       context: .
@@ -75,3 +92,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  bark-data:

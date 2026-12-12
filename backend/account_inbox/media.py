@@ -118,7 +118,7 @@ def media_info_from_message(message):
         media_type = "audio"
     elif getattr(message, "gif", None):
         media_type = "animation"
-    elif not name:
+    else:
         media_type = media_type_from_filename(name, mime_type)
     return {
         "media_type": media_type,

@@ -448,8 +448,12 @@ def find_nullable_owner_tables():
 
 
 def init_db(*, allow_legacy_unowned=False):
+    from migrate_bark_notifications import migrate as migrate_bark_notifications
     from migrate_task_channel_links import migrate as migrate_task_channel_links
 
+    bark_backup = migrate_bark_notifications(engine)
+    if bark_backup:
+        print(f"Bark notification database backup: {bark_backup}")
     task_link_backup = migrate_task_channel_links(engine, backfill=False)
     if task_link_backup:
         print(f"Task channel links database backup: {task_link_backup}")

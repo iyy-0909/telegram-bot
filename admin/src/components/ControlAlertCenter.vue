@@ -39,6 +39,9 @@
       <div class="summary-item">
         <span>已确认</span><strong>{{ stats.acknowledged || 0 }}</strong>
       </div>
+      <div class="summary-item summary-item--resolved">
+        <span>已恢复</span><strong>{{ stats.resolved || 0 }}</strong>
+      </div>
     </div>
 
     <div class="table-panel">
@@ -55,6 +58,7 @@
           <el-option label="全部状态" value="all" />
           <el-option label="待确认" value="pending" />
           <el-option label="已确认" value="acknowledged" />
+          <el-option label="已恢复" value="resolved" />
         </el-select>
         <el-select v-model="filters.level" aria-label="告警级别" @change="applyFilters">
           <el-option label="全部级别" value="all" />
@@ -112,8 +116,8 @@
         </el-table-column>
         <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
-            <span class="alert-badge" :class="row.status === 'pending' ? 'alert-badge--pending' : 'alert-badge--acknowledged'">
-              {{ row.status === "pending" ? "待确认" : "已确认" }}
+            <span class="alert-badge" :class="`alert-badge--${row.status || 'pending'}`">
+              {{ alertStatusLabel(row.status) }}
             </span>
           </template>
         </el-table-column>
@@ -155,7 +159,7 @@
     <el-dialog v-model="detailVisible" title="告警详情" width="680px" class="alert-detail-dialog">
       <el-descriptions v-if="selectedAlert" :column="2" border>
         <el-descriptions-item label="告警 ID">{{ selectedAlert.id }}</el-descriptions-item>
-        <el-descriptions-item label="状态">{{ selectedAlert.status === "pending" ? "待确认" : "已确认" }}</el-descriptions-item>
+        <el-descriptions-item label="状态">{{ alertStatusLabel(selectedAlert.status) }}</el-descriptions-item>
         <el-descriptions-item label="级别">{{ levelLabel(selectedAlert.level) }}</el-descriptions-item>
         <el-descriptions-item label="模块">{{ selectedAlert.module || "系统" }}</el-descriptions-item>
         <el-descriptions-item label="任务 ID">{{ selectedAlert.task_id || "-" }}</el-descriptions-item>
@@ -166,6 +170,7 @@
         <el-descriptions-item label="最近发生">{{ formatTime(selectedAlert.last_sent_at || selectedAlert.updated_at) }}</el-descriptions-item>
         <el-descriptions-item label="确认人">{{ selectedAlert.acknowledged_by || "-" }}</el-descriptions-item>
         <el-descriptions-item label="确认时间">{{ formatTime(selectedAlert.acknowledged_at) }}</el-descriptions-item>
+        <el-descriptions-item v-if="selectedAlert.status === 'resolved'" label="恢复原因">{{ selectedAlert.context?.resolution_reason || "任务状态已恢复" }}</el-descriptions-item>
       </el-descriptions>
       <div v-if="selectedAlert" class="detail-block">
         <div class="detail-label">{{ selectedAlert.title }}</div>
@@ -318,6 +323,10 @@ function levelLabel(level) {
   return level === "error" ? "错误" : level === "warning" ? "警告" : "信息"
 }
 
+function alertStatusLabel(status) {
+  return ({ pending: "待确认", acknowledged: "已确认", resolved: "已恢复" })[status] || status || "待确认"
+}
+
 function contextSummary(row) {
   return [
     row.task_id ? `任务 #${row.task_id}` : "",
@@ -348,12 +357,13 @@ onUnmounted(() => {
 .page-header h2 { margin: 0; font-size: 20px; }
 .page-header p { margin: 4px 0 0; color: var(--el-text-color-secondary, #6b7280); font-size: 13px; }
 .header-actions { display: flex; gap: 10px; }
-.summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.summary-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
 .summary-item { display: flex; min-height: 64px; align-items: center; justify-content: space-between; padding: 0 16px; border: 1px solid var(--el-border-color, #e5e7eb); border-radius: 6px; background: var(--el-bg-color, #fff); }
 .summary-item span { color: var(--el-text-color-secondary, #6b7280); }
 .summary-item strong { font-size: 24px; }
 .summary-item--pending strong, .summary-item--warning strong { color: var(--el-color-warning, #e6a23c); }
 .summary-item--error strong { color: var(--el-color-danger, #f56c6c); }
+.summary-item--resolved strong { color: var(--el-color-success, #67c23a); }
 .table-panel { padding: 16px; border: 1px solid var(--el-border-color, #e5e7eb); border-radius: 6px; background: var(--el-bg-color, #fff); }
 .filters { display: grid; grid-template-columns: minmax(260px, 2fr) 140px 140px minmax(180px, 1fr) auto; gap: 10px; margin-bottom: 14px; }
 .load-error { margin-bottom: 14px; }
@@ -364,6 +374,7 @@ onUnmounted(() => {
 .alert-badge--warning, .alert-badge--pending { background: var(--el-color-warning, #e6a23c); }
 .alert-badge--info { background: var(--el-text-color-secondary, #6b7280); }
 .alert-badge--acknowledged { background: var(--el-color-success, #67c23a); }
+.alert-badge--resolved { background: var(--el-color-info, #909399); }
 :deep(.alert-row--task) { cursor: pointer; }
 :deep(.alert-row--task:hover > td.el-table__cell) { background: var(--el-color-primary-light-9, #ecf5ff) !important; }
 .el-pagination { justify-content: flex-end; margin-top: 14px; }

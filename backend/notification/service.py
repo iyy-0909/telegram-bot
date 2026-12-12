@@ -11,6 +11,8 @@ from db.crud_notification import get_notification_setting
 from db.database import SessionLocal
 from db.models import Account
 from notification.config import NotificationConfig
+from notification.bark_client import BarkClient, telegram_link
+from notification.client import create_push_client
 from notification.formatter import (
     entity_display_name,
     entity_username,
@@ -20,7 +22,6 @@ from notification.formatter import (
 )
 from notification.membership import is_chat_member
 from notification.mute import is_chat_muted
-from notification.ntfy_client import NtfyClient
 
 
 def load_account_notification_runtime_access(account_id: int):
@@ -66,12 +67,13 @@ class NotificationService:
     ):
         self.config = config or NotificationConfig.from_env()
         self.ntfy_client = ntfy_client
-        self.setting_loader = setting_loader or get_notification_setting
+        self.setting_loader = setting_loader or (
+            lambda account_id: get_notification_setting(account_id, include_secret=True)
+        )
         self.access_loader = access_loader or load_account_notification_runtime_access
         self.account_manager = None
         self.registrations = {}
         self.sync_task = None
-        self.account_clients = {}
         self.account_titles = {}
         self.membership_cache = {}
         self.membership_cache_seconds = 300
@@ -83,12 +85,11 @@ class NotificationService:
 
         self.sync_task = asyncio.create_task(self._sync_loop())
         logger.info(
-            "ntfy 通知模块已启动 | "
-            f"server={self.config.server} | topic={self.config.topic} | "
+            "消息通知模块已启动 | "
             f"only_unmuted={self.config.only_unmuted}"
         )
 
-    async def resolve_ntfy_client(self, account_id: int):
+    async def resolve_push_client(self, account_id: int):
         setting = await asyncio.to_thread(self.setting_loader, account_id)
         if setting and setting["has_setting"]:
             if not setting["enabled"]:
@@ -96,21 +97,10 @@ class NotificationService:
             if not setting["account_enabled"]:
                 return None, "account_disabled"
             if not setting["configured"]:
-                return None, "ntfy_address_not_configured"
+                return None, "address_not_configured"
+            return create_push_client(self.config, setting), ""
 
-            topic = setting["ntfy_url"]
-            cache_key = (self.config.server, topic)
-            client = self.account_clients.get(cache_key)
-            if not client:
-                client = NtfyClient.from_topic(
-                    self.config.server,
-                    topic,
-                    self.config.request_timeout,
-                )
-                self.account_clients[cache_key] = client
-            return client, ""
-
-        return None, "ntfy_address_not_configured"
+        return None, "address_not_configured"
 
     async def stop(self):
         if self.sync_task:
@@ -301,7 +291,16 @@ class NotificationService:
             else "unknown"
         )
 
+        provider = "消息"
         try:
+            client, skip_reason = await self.resolve_push_client(account_id)
+            if not client:
+                logger.info(
+                    f"通知未发送 | reason={skip_reason} | account_id={account_id} | "
+                    f"source={source} | chat_id={chat_id} | message_id={message_id}"
+                )
+                return
+            provider = "Bark" if isinstance(client, BarkClient) else "ntfy"
             chat = await event.get_chat()
             sender = await event.get_sender()
             chat_title = entity_display_name(chat, fallback=str(chat_id or "-"))
@@ -309,27 +308,18 @@ class NotificationService:
             if username == "-":
                 username = entity_username(chat)
 
-            ntfy_client, skip_reason = await self.resolve_ntfy_client(account_id)
-            if not ntfy_client:
-                logger.info(
-                    "ntfy 通知未发送 | "
-                    f"reason={skip_reason} | account_id={account_id} | source={source} | "
-                    f"chat={chat_title} | chat_id={chat_id} | message_id={message_id}"
-                )
-                return
-
             try:
                 joined = await self._is_joined_chat(account_id, event, chat)
             except Exception as exc:
                 logger.warning(
-                    "ntfy 通知未发送 | reason=membership_check_error | "
+                    f"{provider} 通知未发送 | reason=membership_check_error | "
                     f"account_id={account_id} | source={source} | chat_id={chat_id} | "
                     f"message_id={message_id} | error={exc}"
                 )
                 return
             if not joined:
                 logger.info(
-                    "ntfy 通知未发送 | reason=not_participant | "
+                    f"{provider} 通知未发送 | reason=not_participant | "
                     f"account_id={account_id} | source={source} | "
                     f"chat={chat_title} | chat_id={chat_id} | message_id={message_id}"
                 )
@@ -348,14 +338,14 @@ class NotificationService:
                     )
                 except Exception as exc:
                     logger.warning(
-                        "ntfy 通知未发送 | reason=notify_settings_error | "
+                        f"{provider} 通知未发送 | reason=notify_settings_error | "
                         f"account_id={account_id} | source={source} | chat_id={chat_id} | "
                         f"message_id={message_id} | error={exc}"
                     )
                     return
                 if muted:
                     logger.info(
-                        "ntfy 通知未发送 | reason=mute | "
+                        f"{provider} 通知未发送 | reason=mute | "
                         f"account_id={account_id} | source={source} | "
                         f"chat={chat_title} | chat_id={chat_id} | message_id={message_id}"
                     )
@@ -378,23 +368,25 @@ class NotificationService:
                     client=getattr(event, "client", None),
                 )
                 return
-            status = await ntfy_client.publish(
+            options = {"link": telegram_link(event, chat)} if isinstance(client, BarkClient) else {}
+            status = await client.publish(
                 title=title,
                 message=body,
                 priority=priority,
+                **options,
             )
             logger.info(
-                "ntfy 通知已发送 | "
+                f"{provider} 通知已发送 | "
                 f"account_id={account_id} | source={source} | chat={chat_title} | "
                 f"chat_id={chat_id} | message_id={message_id} | "
-                f"priority={priority} | ntfy_status={status}"
+                f"priority={priority} | {provider}_status={status}"
             )
         except Exception as exc:
-            ntfy_status = getattr(exc, "status_code", "-")
+            status = getattr(exc, "status_code", "-")
             logger.exception(
-                "ntfy 通知发送失败 | "
+                f"{provider} 通知发送失败 | "
                 f"account_id={account_id} | source={source} | chat_id={chat_id} | "
-                f"message_id={message_id} | ntfy_status={ntfy_status} | error={exc}"
+                f"message_id={message_id} | {provider}_status={status} | error={exc}"
             )
 
 

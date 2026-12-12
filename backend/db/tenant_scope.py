@@ -94,12 +94,15 @@ def _model_map():
 
 
 def _referenced_owner_ids(session, instance):
+    reference_rules = _OWNED_REFERENCE_RULES.get(type(instance).__name__, ())
+    if not reference_rules:
+        return set(), []
     model_map = _model_map()
     owner_ids = set()
     missing = []
     database_inspector = inspect(session.get_bind())
     strict = current_tenant_user_id() is not None
-    for field_name, referenced_model_name in _OWNED_REFERENCE_RULES.get(type(instance).__name__, ()):
+    for field_name, referenced_model_name in reference_rules:
         reference_id = getattr(instance, field_name, None)
         if reference_id in (None, "", 0, "0"):
             continue

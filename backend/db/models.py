@@ -151,6 +151,10 @@ class NotificationAccountSetting(Base):
     owner_user_id = Column(Integer, nullable=False, index=True)
     account_id = Column(Integer, nullable=False, unique=True, index=True)
     ntfy_url = Column(Text, default="")
+    provider = Column(String, default="ntfy", nullable=False)
+    bark_key = Column(String, default="", nullable=False)
+    bark_sound = Column(String, default="", nullable=False)
+    bark_encryption_key = Column(String, default="", nullable=False)
     enabled = Column(Boolean, default=False)
     last_test_status = Column(String, default="")
     last_test_message = Column(Text, default="")
@@ -621,6 +625,22 @@ class SearchBotChannelSubmission(Base):
     last_checked_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class SearchBotSubmissionEvent(Base):
+    """Append-only history for submission and collection status changes."""
+
+    __tablename__ = "search_bot_submission_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    owner_user_id = Column(Integer, nullable=False, index=True)
+    submission_id = Column(Integer, nullable=False, index=True)
+    search_bot_id = Column(Integer, nullable=False, index=True)
+    my_channel_id = Column(Integer, nullable=False, index=True)
+    event_type = Column(String, default="status_changed", index=True)
+    changes_json = Column(Text, default="{}")
+    message = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
 
 
 class CloneChannel(Base):

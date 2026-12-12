@@ -9,7 +9,13 @@ from telethon.tl.types import ChatAdminRights
 
 from bot.search_bot_submissions import add_search_bot_as_channel_admin
 from db import crud_search_bots
-from db.models import MyChannel, SearchBot, SearchBotChannelSubmission
+from db.models import (
+    Account,
+    MyChannel,
+    SearchBot,
+    SearchBotChannelSubmission,
+    SearchBotSubmissionEvent,
+)
 
 
 class FakeEntity:
@@ -151,7 +157,9 @@ class ManualSubmissionAccountTests(unittest.TestCase):
         )
         SearchBot.__table__.create(self.engine)
         MyChannel.__table__.create(self.engine)
+        Account.__table__.create(self.engine)
         SearchBotChannelSubmission.__table__.create(self.engine)
+        SearchBotSubmissionEvent.__table__.create(self.engine)
         self.session_factory = sessionmaker(bind=self.engine)
 
         db = self.session_factory()
@@ -194,6 +202,30 @@ class ManualSubmissionAccountTests(unittest.TestCase):
 
         self.assertIsNone(item["account_id"])
         self.assertEqual(item["manual_account_id"], "5397112677")
+
+    def test_submission_status_changes_are_audited(self):
+        with patch.object(crud_search_bots, "SessionLocal", self.session_factory):
+            item = crud_search_bots.create_submission(
+                1,
+                1,
+                None,
+                "https://t.me/shanghai_channel",
+                submit_status="manual",
+            )
+            crud_search_bots.update_submission_status(item["id"], {
+                "review_status": "reviewing",
+                "collection_status": "collected",
+                "is_current": True,
+            })
+            history = crud_search_bots.list_submission_events(item["id"])
+
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[0]["event_type"], "status_changed")
+        self.assertEqual(history[0]["changes"]["review_status"], {
+            "from": "unknown",
+            "to": "reviewing",
+        })
+        self.assertEqual(history[0]["changes"]["collection_status"]["to"], "collected")
 
 
 if __name__ == "__main__":

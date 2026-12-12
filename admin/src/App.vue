@@ -77,7 +77,7 @@
         :logs-loading="pageLoading.listenerLogs"
         :catchup-checking-id="catchupCheckingId"
         :catchup-busy="catchupVisible || catchupCheckingId !== null"
-        :request-actions="{ 'add': openAddListenerTaskDialog, 'edit': openEditListenerTaskDialog, 'delete': deleteListenerTaskHandler, 'start': startListenerTaskHandler, 'stop': stopListenerTaskHandler, 'catchup': checkListenerCatchupHandlerV2, 'refresh-logs': loadListenerTaskLogs }"
+        :request-actions="{ 'add': openAddListenerTaskDialog, 'edit': openEditListenerTaskDialog, 'delete': deleteListenerTaskHandler, 'start': startListenerTaskHandler, 'stop': stopListenerTaskHandler, 'catchup': checkListenerCatchupHandlerV2, 'refresh-logs': loadListenerTaskLogs, 'view-events': loadListenerTaskLogs }"
 
 
 
@@ -205,7 +205,7 @@
         :task-logs="cloneTaskLogs"
         :loading="pageLoading.cloneTasks"
         :logs-loading="pageLoading.cloneLogs"
-        :request-actions="{ 'add': openAddCloneTaskDialog, 'edit': openEditCloneTaskDialog, 'delete': removeCloneTaskHandler, 'start': startCloneTaskHandler, 'pause': pauseCloneTaskHandler, 'resume': resumeCloneTaskHandler, 'stop': handleStopCloneTask, 'toggle-listener': handleToggleCloneListener, 'refresh-logs': loadCloneTaskLogs }"
+        :request-actions="{ 'add': openAddCloneTaskDialog, 'edit': openEditCloneTaskDialog, 'delete': removeCloneTaskHandler, 'start': startCloneTaskHandler, 'pause': pauseCloneTaskHandler, 'resume': resumeCloneTaskHandler, 'stop': handleStopCloneTask, 'toggle-listener': handleToggleCloneListener, 'refresh-logs': loadCloneTaskLogs, 'view-events': loadCloneTaskLogs }"
 
 
 
@@ -904,10 +904,10 @@ async function loadListenerTasks() {
 }
 
 
-async function loadListenerTaskLogs() {
+async function loadListenerTaskLogs(taskId = null) {
   const load = beginPageLoad("listenerLogs")
   try {
-    const res = await getListenerSendEvents(LISTENER_TASK_LOG_LIMIT)
+    const res = await getListenerSendEvents(taskId ? 1000 : LISTENER_TASK_LOG_LIMIT, taskId)
     if (!isPageLoadCurrent(load)) return false
     listenerTaskLogs.value = res.data.events || []
     return true
@@ -1001,10 +1001,10 @@ function scheduleCloneTaskRefresh() {
 }
 
 
-async function loadCloneTaskLogs() {
+async function loadCloneTaskLogs(taskId = null) {
   const load = beginPageLoad("cloneLogs")
   try {
-    const res = await getCloneSendEvents(CLONE_TASK_LOG_LIMIT)
+    const res = await getCloneSendEvents(taskId ? 1000 : CLONE_TASK_LOG_LIMIT, taskId)
     if (!isPageLoadCurrent(load)) return false
     const events = (res.data.events || []).map(mapCloneSendEvent)
 

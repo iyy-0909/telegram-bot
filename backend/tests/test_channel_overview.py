@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from auth.tenant import tenant_scope
 from db import channel_overview, crud_my_channels
 from db.models import (
     Account,
+    AccountManagedChannel,
     Base,
     BotAccount,
     CloneTask,
@@ -101,6 +103,39 @@ class ChannelOverviewTests(unittest.TestCase):
 
         with tenant_scope(2):
             self.assertIsNone(channel_overview.get_channel_overview(channel_id))
+
+    def test_card_matches_bot_to_submitter_without_reviving_old_or_blocked_results(self):
+        with self.factory() as db:
+            db.add_all([
+                MyChannel(id=1, owner_user_id=1, username="@news"),
+                MyChannel(id=2, owner_user_id=2, username="@other"),
+                Account(id=3, owner_user_id=1, username="editor", name="运营", session_path="editor"),
+                *[SearchBot(id=i, owner_user_id=1, name=str(i), username=f"@bot{i}") for i in range(1, 5)],
+            ])
+            db.flush()
+            db.add(AccountManagedChannel(owner_user_id=1, account_id=3, chat_id="-1001",
+                                         telegram_user_id="9876543210", role="creator", checked_at=datetime(2026, 9, 1)))
+            for bot, values in [
+                (1, {"manual_account_id": "111"}),
+                (1, {"account_id": 3}),
+                (2, {"manual_account_id": "12345678901234567890"}),
+                (3, {"block_status": "blocked"}),
+                (4, {"collection_status": "not_collected", "review_status": "reviewing"}),
+            ]:
+                db.add(SearchBotChannelSubmission(**{
+                    "owner_user_id": 1, "my_channel_id": 1, "search_bot_id": bot,
+                    "collection_status": "collected", **values,
+                }))
+            db.commit()
+        with tenant_scope(1):
+            result = crud_my_channels.get_channel_collections([1, 2])
+            self.assertEqual(result[1]["collection_status"], "已收录")
+            self.assertEqual([(r["username"], r["telegram_user_id"]) for r in result[1]["collected_bots"]],
+                             [("@bot2", "12345678901234567890"), ("@bot1", "9876543210")])
+            self.assertEqual(result[2]["collected_bots"], [])
+            self.assertEqual(channel_overview.get_channel_overview(1)["collection_status"], "已收录")
+        with tenant_scope(2):
+            self.assertEqual(crud_my_channels.get_channel_collections([1])[1]["collected_bots"], [])
 
     def test_migration_backs_up_existing_database_and_backfills(self):
         with tempfile.TemporaryDirectory() as temporary:

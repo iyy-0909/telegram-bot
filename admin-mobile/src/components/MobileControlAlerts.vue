@@ -16,6 +16,7 @@
       <div><span>待确认</span><strong>{{ stats.pending || 0 }}</strong></div>
       <div><span>错误</span><strong class="danger">{{ stats.error || 0 }}</strong></div>
       <div><span>警告</span><strong class="warning">{{ stats.warning || 0 }}</strong></div>
+      <div><span>已恢复</span><strong class="success">{{ stats.resolved || 0 }}</strong></div>
     </div>
 
     <div class="filters">
@@ -54,12 +55,13 @@
         </button>
         <div v-if="expandedId === item.id" class="alert-detail">
           <dl>
-            <div><dt>状态</dt><dd>{{ item.status === "pending" ? "待确认" : "已确认" }}</dd></div>
+            <div><dt>状态</dt><dd>{{ statusLabel(item.status) }}</dd></div>
             <div><dt>任务</dt><dd>{{ item.task_id ? `#${item.task_id}` : "-" }}</dd></div>
             <div><dt>频道</dt><dd>{{ item.channel || item.target || "-" }}</dd></div>
             <div><dt>Bot</dt><dd>{{ item.bot_name || item.support_bot_id || "-" }}</dd></div>
             <div><dt>次数</dt><dd>{{ Math.max(Number(item.repeat_count || 0), 1) }}</dd></div>
           </dl>
+          <p v-if="item.status === 'resolved' && item.context?.resolution_reason" class="resolution-reason">恢复原因：{{ item.context.resolution_reason }}</p>
           <pre>{{ item.detail || "无详细信息" }}</pre>
           <div class="detail-actions">
             <request-button
@@ -119,6 +121,7 @@ const acknowledgingAll = ref(false)
 const statusOptions = [
   { label: "待确认", value: "pending" },
   { label: "已确认", value: "acknowledged" },
+  { label: "已恢复", value: "resolved" },
   { label: "全部", value: "all" },
 ]
 
@@ -201,6 +204,10 @@ function levelLabel(level) {
   return level === "error" ? "错误" : level === "warning" ? "警告" : "信息"
 }
 
+function statusLabel(value) {
+  return ({ pending: "待确认", acknowledged: "已确认", resolved: "已恢复" })[value] || value || "待确认"
+}
+
 function formatTime(value) {
   return value ? String(value).replace("T", " ").slice(0, 16) : "-"
 }
@@ -211,12 +218,14 @@ onMounted(loadAlerts)
 <style scoped>
 .mobile-alerts { padding: 12px 12px 88px; }
 .page-actions { display: flex; justify-content: space-between; margin-bottom: 12px; }
-.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
 .stats > div { padding: 10px; border: 1px solid var(--border-color); border-radius: 6px; background: #fff; }
 .stats span { display: block; color: var(--text-muted); font-size: 12px; }
 .stats strong { display: block; margin-top: 2px; font-size: 20px; }
 .stats .danger { color: var(--danger); }
 .stats .warning { color: var(--warning); }
+.stats .success { color: var(--success); }
+.resolution-reason { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
 .filters { display: grid; gap: 10px; margin-bottom: 12px; }
 .alert-list { min-height: 180px; }
 .alert-item { margin-bottom: 10px; border: 1px solid var(--border-color); border-radius: 6px; background: #fff; overflow: hidden; }

@@ -110,9 +110,18 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="360" fixed="right">
+        <el-table-column label="操作" width="400" fixed="right">
           <template #default="{ row }">
             <div class="action-buttons">
+              <el-tooltip content="查看该任务执行记录">
+                <request-button
+                  size="small"
+                  circle
+                  :icon="Document"
+                  aria-label="查看该任务执行记录"
+                  @click="openTaskEvents(row.id)"
+                />
+              </el-tooltip>
               <request-button
                 size="small"
                 type="success"
@@ -166,6 +175,7 @@
           </div>
 
           <div class="log-actions">
+            <el-tag v-if="eventTaskId" closable type="info" @close="clearTaskFilter">任务 #{{ eventTaskId }}</el-tag>
             <el-input
               v-model="eventKeyword"
               clearable
@@ -183,7 +193,7 @@
               <el-option label="失败" value="failed" />
               <el-option label="账号异常" value="account_error" />
             </el-select>
-            <request-button :loading="logsLoading" @click="emit('refresh-logs')">
+            <request-button :loading="logsLoading" @click="refreshLogs">
               刷新
             </request-button>
           </div>
@@ -253,6 +263,7 @@
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, ref } from "vue"
+import { Document } from "@element-plus/icons-vue"
 import CopyText from "./CopyText.vue"
 import StatusTag from "./StatusTag.vue"
 import { matchesRow } from "../utils/search"
@@ -279,12 +290,28 @@ const props = defineProps({
   },
 })
 
-const rawEmit = defineEmits(["add", "edit", "delete", "start", "stop", "catchup", "refresh-logs"])
+const rawEmit = defineEmits(["add", "edit", "delete", "start", "stop", "catchup", "refresh-logs", "view-events"])
 const emit = useRequestEmit(rawEmit, props)
 const eventFilter = ref("")
 const eventKeyword = ref("")
 const keyword = ref("")
 const activeView = ref("tasks")
+const eventTaskId = ref(null)
+
+function openTaskEvents(taskId) {
+  eventTaskId.value = Number(taskId)
+  activeView.value = "execution"
+  return emit("view-events", eventTaskId.value)
+}
+
+function refreshLogs() {
+  return emit("refresh-logs", eventTaskId.value)
+}
+
+function clearTaskFilter() {
+  eventTaskId.value = null
+  return emit("refresh-logs", null)
+}
 
 const filteredTasks = computed(() => {
   if (!keyword.value.trim()) return props.tasks

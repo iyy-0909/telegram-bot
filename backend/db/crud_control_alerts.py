@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timedelta
 
-from sqlalchemy import case, func, inspect
+from sqlalchemy import case, func, inspect, or_
 
 from auth.tenant import current_tenant_user_id
 from db.database import SessionLocal
@@ -116,7 +116,7 @@ def upsert_ack_alert(alert_key, title, detail="", module="", context=None, level
             .first()
         )
         is_new = alert is None
-        was_acknowledged = bool(alert and alert.status == "acknowledged")
+        was_acknowledged = bool(alert and alert.status in {"acknowledged", "resolved"})
 
         if not alert:
             alert = ControlAckAlert(
@@ -191,6 +191,37 @@ def acknowledge_ack_alert(alert_id, user_id):
         db.commit()
         db.refresh(alert)
         return alert_to_dict(alert)
+    finally:
+        db.close()
+
+
+def resolve_task_control_alerts(task_id, module, reason, alert_key_prefixes=None):
+    current = now()
+    db = SessionLocal()
+    try:
+        query = db.query(ControlAckAlert).filter(
+            ControlAckAlert.task_id == int(task_id),
+            ControlAckAlert.module == str(module or ""),
+            ControlAckAlert.status.in_(("pending", "acknowledged")),
+        )
+        if alert_key_prefixes:
+            prefix_filters = [
+                ControlAckAlert.alert_key.like(f"{prefix}%")
+                for prefix in alert_key_prefixes
+            ]
+            query = query.filter(or_(*prefix_filters))
+        rows = query.all()
+        for alert in rows:
+            alert.status = "resolved"
+            alert.acknowledged_by = "system:recovered"
+            alert.acknowledged_at = current
+            alert.updated_at = current
+            context = _parse_context(alert.context_json)
+            context["resolution_reason"] = str(reason or "任务状态已恢复")
+            context["resolved_at"] = current.isoformat()
+            alert.context_json = json.dumps(context, ensure_ascii=False, default=str)
+        db.commit()
+        return len(rows)
     finally:
         db.close()
 
@@ -300,6 +331,7 @@ def get_control_alert_stats():
             "total": 0,
             "pending": 0,
             "acknowledged": 0,
+            "resolved": 0,
             "error": 0,
             "warning": 0,
             "info": 0,
