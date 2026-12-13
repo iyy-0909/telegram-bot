@@ -183,23 +183,16 @@
           <el-alert v-if="submitForm.admin_rights.add_admins" type="warning" :closable="false" show-icon title="机器人将可以继续授权其他管理员，请确认确实需要。" />
         </div>
         <template v-if="submitForm.submission_mode === 'manual'">
-          <el-form-item label="审核状态"><el-select v-model="submitForm.review_status"><el-option label="待审核" value="pending" /><el-option label="审核中" value="reviewing" /><el-option label="已通过" value="approved" /><el-option label="已拒绝" value="rejected" /><el-option label="未知" value="unknown" /></el-select></el-form-item>
-          <el-form-item label="收录状态"><el-select v-model="submitForm.collection_status"><el-option label="未知" value="unknown" /><el-option label="已收录" value="collected" /><el-option label="未收录" value="not_collected" /></el-select></el-form-item>
-          <el-form-item label="拉黑状态"><el-select v-model="submitForm.block_status"><el-option label="正常" value="normal" /><el-option label="已拉黑" value="blocked" /><el-option label="未知" value="unknown" /></el-select></el-form-item>
-          <el-form-item label="当前有效收录"><el-switch v-model="submitForm.is_current" :disabled="submitForm.block_status === 'blocked'" /></el-form-item>
+          <SubmissionStatusFields v-model:review="submitForm.review_status" v-model:collection="submitForm.collection_status" />
         </template>
       </el-form>
       <div class="drawer-actions"><request-button :disabled="submitting" @click="submitDrawer = false">取消</request-button><request-button type="primary" :loading="submitting" @click="submitChannel">{{ submitForm.submission_mode === "manual" ? "登记记录" : "立即提交" }}</request-button></div>
     </el-drawer>
 
-    <el-drawer v-model="statusDrawer" direction="btt" size="68%" title="更新提交状态" destroy-on-close>
-      <el-form :model="statusForm" label-position="top">
-        <el-form-item label="审核状态"><el-select v-model="statusForm.review_status"><el-option label="未知" value="unknown" /><el-option label="待审核" value="pending" /><el-option label="审核中" value="reviewing" /><el-option label="已通过" value="approved" /><el-option label="已拒绝" value="rejected" /></el-select></el-form-item>
-        <el-form-item label="收录状态"><el-select v-model="statusForm.collection_status"><el-option label="未知" value="unknown" /><el-option label="已收录" value="collected" /><el-option label="未收录" value="not_collected" /></el-select></el-form-item>
-        <el-form-item label="拉黑状态"><el-select v-model="statusForm.block_status"><el-option label="未知" value="unknown" /><el-option label="正常" value="normal" /><el-option label="已拉黑" value="blocked" /></el-select></el-form-item>
-        <el-form-item label="当前有效收录"><el-switch v-model="statusForm.is_current" :disabled="statusForm.block_status === 'blocked'" /></el-form-item>
+    <el-drawer v-model="statusDrawer" direction="btt" size="min(360px, 90%)" title="更新提交状态" destroy-on-close>
+      <el-form ref="statusFormRef" :model="statusForm" label-position="top">
+        <SubmissionStatusFields v-model:review="statusForm.review_status" v-model:collection="statusForm.collection_status" />
       </el-form>
-      <el-alert v-if="statusForm.block_status === 'blocked'" type="warning" :closable="false" title="保存后可从记录卡片改投其他可用机器人。" />
       <div class="drawer-actions"><request-button @click="statusDrawer = false">取消</request-button><request-button type="primary" :loading="savingStatus" @click="saveStatus">保存</request-button></div>
     </el-drawer>
 
@@ -228,6 +221,7 @@
 
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
+import SubmissionStatusFields, { submissionStatusFields } from '../../../frontend-shared/SubmissionStatusFields.vue'
 
 import { computed, onMounted, reactive, ref } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
@@ -257,6 +251,7 @@ const pendingSubmitOpen = ref(false)
 const saving = ref(false), submitting = ref(false), savingStatus = ref(false), savingPermissions = ref(false)
 const editingBot = ref(null), editingRecord = ref(null), permissionRecord = ref(null), channelStatusChannel = ref(null)
 const botFormRef = ref(null), submitFormRef = ref(null)
+const statusFormRef = ref(null)
 const manualAccountSource = ref("system")
 const permissionSections = [
   { title: "内容管理", items: [{ key: "post_messages", label: "发布消息" }, { key: "edit_messages", label: "编辑消息" }, { key: "delete_messages", label: "删除消息" }, { key: "pin_messages", label: "置顶消息" }, { key: "post_stories", label: "发布动态" }, { key: "edit_stories", label: "编辑动态" }, { key: "delete_stories", label: "删除动态" }] },
@@ -264,7 +259,7 @@ const permissionSections = [
   { title: "高级权限", items: [{ key: "add_admins", label: "添加管理员" }, { key: "anonymous", label: "匿名管理" }, { key: "manage_ranks", label: "管理管理员头衔" }] },
 ]
 const allPermissionOptions = permissionSections.flatMap((section) => section.items)
-const botForm = reactive(emptyBot()), submitForm = reactive(emptySubmit()), statusForm = reactive({ review_status: "unknown", collection_status: "unknown", block_status: "unknown", is_current: false }), permissionForm = reactive({ account_id: null, admin_rights: emptyAdminRights() })
+const botForm = reactive(emptyBot()), submitForm = reactive(emptySubmit()), statusForm = reactive(submissionStatusFields()), permissionForm = reactive({ account_id: null, admin_rights: emptyAdminRights() })
 const botRules = { name: [{ required: true, message: "请填写机器人名称", trigger: "blur" }], username: [{ required: true, message: "请填写机器人 ID", trigger: "blur" }] }
 const submitRules = {
   my_channel_id: [{ required: true, message: "请选择频道", trigger: "change" }],
@@ -302,7 +297,7 @@ const visibleAdjustmentPermissionSections = computed(() => permissionSectionsFor
 onMounted(loadAll)
 function emptyBot() { return { name: "", username: "", account_id: null, monthly_active_users: null, status: "enabled", submit_template: "{{channel_link}}", remark: "" } }
 function emptyAdminRights() { return Object.fromEntries(allPermissionOptions.map((item) => [item.key, false])) }
-function emptySubmit() { return { my_channel_id: null, search_bot_id: null, account_id: null, manual_account_id: "", submission_mode: "queue", review_status: "pending", collection_status: "unknown", block_status: "normal", is_current: false, admin_rights: emptyAdminRights() } }
+function emptySubmit() { return { my_channel_id: null, search_bot_id: null, account_id: null, manual_account_id: "", submission_mode: "queue", ...submissionStatusFields(), admin_rights: emptyAdminRights() } }
 function applyPermissionPreset(preset) {
   const available = visibleSubmitPermissionSections.value.flatMap((section) => section.items)
   const enabled = preset === "all" ? new Set(available.map((item) => item.key)) : preset === "common" ? new Set(["post_messages", "edit_messages", "delete_messages"].filter((key) => available.some((item) => item.key === key))) : new Set()
@@ -333,8 +328,26 @@ async function openSubmitForChannel(channel) { if (!channel?.id) return; channel
 function openPendingSubmit() { if (!pendingSubmitOpen.value) return; pendingSubmitOpen.value = false; submitDrawer.value = true }
 async function openChannelStatus(channel) { if (!channel?.id) return; channelStatusKeyword.value = ""; channelStatusChannel.value = channel; channelStatusDrawer.value = true; await loadAll() }
 async function submitChannel() { if (!(await submitFormRef.value?.validate().catch(() => false))) return; const bot = selectedSubmitBot.value; if (submitForm.submission_mode === "queue" && !submitForm.account_id && !bot?.account_id) return ElMessage.warning("请选择操作账号，或先为机器人配置默认操作账号"); submitting.value = true; try { const response = await createSearchBotSubmission(submitForm); const item = response.data?.item; if (item?.submit_status === "failed") throw new Error(item.last_error || "添加失败"); ElMessage.success(submitForm.submission_mode === "manual" ? "手动提交记录已登记" : "搜索机器人已添加到频道"); submitDrawer.value = false; await loadAll(); channelStatusDrawer.value = true; await emit("submission-changed") } catch (error) { ElMessage.error(getErrorMessage(error, "提交失败")) } finally { submitting.value = false } }
-function openStatus(row) { editingRecord.value = row; Object.assign(statusForm, { review_status: row.review_status || "unknown", collection_status: row.collection_status || "unknown", block_status: row.block_status || "unknown", is_current: Boolean(row.is_current) }); statusDrawer.value = true }
-async function saveStatus() { savingStatus.value = true; try { await updateSearchBotSubmission(editingRecord.value.id, statusForm); ElMessage.success("状态已更新"); statusDrawer.value = false; await loadAll(); await emit("submission-changed") } catch (error) { ElMessage.error(getErrorMessage(error, "保存状态失败")) } finally { savingStatus.value = false } }
+function openStatus(row) {
+  editingRecord.value = row
+  Object.assign(statusForm, submissionStatusFields(row))
+  statusDrawer.value = true
+}
+async function saveStatus() {
+  if (!(await statusFormRef.value?.validate().catch(() => false))) return
+  savingStatus.value = true
+  try {
+    await updateSearchBotSubmission(editingRecord.value.id, statusForm)
+    ElMessage.success("提交状态已更新")
+    statusDrawer.value = false
+    await loadAll()
+    await emit("submission-changed")
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error, "保存状态失败"))
+  } finally {
+    savingStatus.value = false
+  }
+}
 function openPermissionEdit(row) { permissionRecord.value = row; Object.assign(permissionForm, { account_id: row.account_id || null, admin_rights: { ...emptyAdminRights(), ...(row.applied_admin_rights || row.admin_rights || {}) } }); permissionDrawer.value = true }
 async function savePermissions() { savingPermissions.value = true; try { const response = await updateSearchBotSubmissionPermissions(permissionRecord.value.id, permissionForm); if (!response.data?.ok) throw new Error(response.data?.message || "Telegram 权限回查未通过"); ElMessage.success("频道权限已更新并通过回查"); permissionDrawer.value = false; await loadAll(); await emit("submission-changed") } catch (error) { ElMessage.error(getErrorMessage(error, "调整权限失败")) } finally { savingPermissions.value = false } }
 function formatDate(value) { return value ? String(value).replace("T", " ").slice(0, 16) : "-" }

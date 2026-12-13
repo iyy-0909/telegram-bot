@@ -14,7 +14,9 @@ export function memberCountText(channel) {
 }
 
 function handle(value) {
-  return value ? "@" + value.replace(/^@+/, "") : ""
+  const username = String(value || "").trim().replace(/^(?:https?:\/\/)?(?:t\.me|telegram\.me)\//i, "")
+    .replace(/^@+/, "").replace(/\/$/, "")
+  return /^[a-z][a-z0-9_]*$/i.test(username) ? "@" + username : ""
 }
 
 export function botIdentifier(record) {
@@ -22,10 +24,19 @@ export function botIdentifier(record) {
 }
 
 export function submitterIdentifier(record) {
-  if (record.telegram_user_id) return String(record.telegram_user_id)
-  return handle(record.account_username) || (record.account_id ? `系统 #${record.account_id}` : "")
+  return handle(record.account_username) || handle(record.manual_account_id) || handle(record.telegram_user_id)
+}
+
+export function missingSubmitterLabel(record) {
+  return record.account_id || record.telegram_user_id || record.manual_account_id ? "暂无用户名" : "未登记"
 }
 
 export function collectionSearchValues(channel) {
-  return (channel.collected_bots || []).flatMap(record => [botIdentifier(record), submitterIdentifier(record)])
+  return (channel.collected_bots || []).flatMap(record => [
+    botIdentifier(record), submitterIdentifier(record), record.telegram_user_id, record.manual_account_id,
+  ])
+}
+
+export function channelsForTab(channels, disabled) {
+  return channels.filter(channel => (channel.status === "disabled") === disabled)
 }

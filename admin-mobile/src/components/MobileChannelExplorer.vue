@@ -3,10 +3,10 @@
     <template v-if="!selectedId">
       <div class="list-heading">
         <div>
-          <h1>频道</h1>
-          <p>查看投放、任务和搜索机器人收录情况</p>
+          <h1>{{ disabledTab ? '已停用频道' : '频道' }}</h1>
+          <p v-if="!disabledTab">查看投放、任务和搜索机器人收录情况</p>
         </div>
-        <request-button type="primary" @click="emit('create')">新增</request-button>
+        <request-button v-if="!disabledTab" type="primary" @click="emit('create')">新增</request-button>
       </div>
 
       <el-input
@@ -15,7 +15,7 @@
         size="large"
         clearable
         aria-label="搜索频道"
-        placeholder="搜索频道、分组、机器人或提交账号 ID"
+        placeholder="搜索频道、分组、机器人或提交账号"
         @update:model-value="emit('update:keyword', $event)"
       >
         <template #prefix><el-icon><Search /></el-icon></template>
@@ -35,46 +35,54 @@
       <div v-if="loading" class="channel-list-loading" role="status" aria-label="正在加载频道">
         <el-skeleton v-for="index in 5" :key="index" animated :rows="1" />
       </div>
+      <div v-else-if="listError" class="detail-error">
+        <el-alert type="error" show-icon :closable="false" :title="listError" />
+        <request-button type="primary" @click="emit('retry-list')">重新加载</request-button>
+      </div>
       <div v-else-if="visibleChannels.length" class="channel-list" aria-label="频道列表">
-        <button
-          v-for="item in visibleChannels"
-          :key="item.id"
-          type="button"
-          class="channel-row"
-          :aria-label="`查看${item.title || item.username || `频道 ${item.id}`}的详情`"
-          @click="emit('open', item.id)"
-        >
-          <span class="channel-avatar" aria-hidden="true">{{ avatarText(item) }}</span>
-          <span class="channel-row-body">
-            <span class="channel-row-top">
-              <strong>{{ item.title || item.username || `频道 #${item.id}` }}</strong>
-              <time>{{ shortDate(item.last_content_at || item.updated_at || item.last_check_at) }}</time>
+        <article v-for="item in visibleChannels" :key="item.id" class="channel-entry">
+          <button
+            type="button"
+            class="channel-row"
+            :aria-label="`查看${item.title || item.username || `频道 ${item.id}`}的详情`"
+            @click="emit('open', item.id)"
+          >
+            <span class="channel-avatar" aria-hidden="true">{{ avatarText(item) }}</span>
+            <span class="channel-row-body">
+              <span class="channel-row-top">
+                <strong>{{ item.title || item.username || `频道 #${item.id}` }}</strong>
+                <time>{{ shortDate(item.last_content_at || item.updated_at || item.last_check_at) }}</time>
+              </span>
+              <span class="channel-row-subtitle">
+                <span>{{ item.username || item.chat_id || '未设置频道标识' }}</span>
+                <span>成员数 {{ memberCountText(item) }}</span>
+              </span>
+              <span class="channel-row-bottom">
+                <span>{{ item.bot_name ? `Bot · ${item.bot_name}` : (item.group_name || '未分组') }}</span>
+                <el-tag size="small" :type="collectionTag(item.collection_status)">{{ item.collection_status || '未收录' }}</el-tag>
+              </span>
             </span>
-            <span class="channel-row-subtitle">
-              <span>{{ item.username || item.chat_id || '未设置频道标识' }}</span>
-              <span>成员数 {{ memberCountText(item) }}</span>
-            </span>
-            <span class="channel-row-bottom">
-              <span>{{ item.bot_name ? `Bot · ${item.bot_name}` : (item.group_name || '未分组') }}</span>
-              <el-tag size="small" :type="collectionTag(item.collection_status)">{{ item.collection_status || '未收录' }}</el-tag>
-            </span>
-          </span>
-          <el-icon class="channel-chevron" aria-hidden="true"><ArrowRight /></el-icon>
-          <span v-if="item.collected_bots?.length" class="channel-collections">
-            <span class="collection-pair collection-labels"><span>收录机器人 ID</span><span>提交账号 ID</span></span>
+            <el-icon class="channel-chevron" aria-hidden="true"><ArrowRight /></el-icon>
+          </button>
+          <div v-if="item.collected_bots?.length" class="channel-collections">
+            <span class="collection-pair collection-labels"><span>收录机器人 ID</span><span>提交账号</span></span>
             <span v-for="record in item.collected_bots" :key="record.search_bot_id" class="collection-pair">
-              <span>{{ botIdentifier(record) }}</span><span>{{ submitterIdentifier(record) || '未登记' }}</span>
+              <span>{{ botIdentifier(record) }}</span>
+              <button v-if="submitterIdentifier(record)" class="copy-submitter" type="button" @click="copySubmitter(record)">
+                {{ submitterIdentifier(record) }}<el-icon><CopyDocument /></el-icon>
+              </button>
+              <span v-else>{{ missingSubmitterLabel(record) }}</span>
             </span>
-          </span>
-        </button>
+          </div>
+        </article>
       </div>
       <EmptyState
         v-else
-        :title="keyword.trim() || filter !== 'all' ? '没有匹配的频道' : '还没有频道'"
-        :text="keyword.trim() || filter !== 'all' ? '试着清空搜索或切换筛选。' : '点击新增频道，开始管理投放和收录。'"
+        :title="keyword.trim() || filter !== 'all' ? '没有匹配的频道' : disabledTab ? '暂无已停用频道' : '还没有频道'"
+        :text="keyword.trim() || filter !== 'all' ? '试着清空搜索或切换筛选。' : disabledTab ? '' : '点击新增频道，开始管理投放和收录。'"
       />
-      <div class="list-bottom-action">
-        <request-button plain :disabled="!channels.length" @click="emit('batch-check')">批量检测频道</request-button>
+      <div v-if="!disabledTab && !listError && !loading" class="list-bottom-action">
+        <request-button plain :disabled="!channels.some(item => item.status !== 'disabled')" @click="emit('batch-check')">批量检测频道</request-button>
       </div>
     </template>
 
@@ -100,9 +108,10 @@
         <div class="detail-actions">
           <request-button plain @click="emit('check', channel)">检测</request-button>
           <request-button plain @click="emit('edit', channel)">编辑</request-button>
-          <request-button type="primary" :disabled="channel.status === 'disabled' || !channel.group_name" @click="emit('submit', channel)">提交收录</request-button>
+          <request-button v-if="channel.status === 'disabled'" type="primary" @click="toggleStatus(channel)">启用</request-button>
+          <request-button v-else type="primary" :disabled="!channel.group_name" @click="emit('submit', channel)">提交收录</request-button>
         </div>
-        <p v-if="!channel.group_name" class="detail-hint">提交收录前，请先编辑频道并设置分组。</p>
+        <p v-if="channel.status !== 'disabled' && !channel.group_name" class="detail-hint">提交收录前，请先编辑频道并设置分组。</p>
         <p v-if="overviewLoading" class="detail-refreshing" role="status">正在更新频道详情…</p>
 
         <div class="detail-summary" aria-label="频道概况">
@@ -164,7 +173,7 @@
               <div class="item-text">
                 <strong>{{ record.name }}</strong>
                 <span>{{ botIdentifier(record) }} · {{ reviewLabel(record.review_status) }}</span>
-                <span>提交账号 ID：{{ submitterIdentifier(record) || '未登记' }}</span>
+                <span>提交账号：{{ submitterIdentifier(record) || missingSubmitterLabel(record) }}</span>
                 <span v-if="record.last_error" class="item-error">{{ record.last_error }}</span>
               </div>
               <el-tag size="small" :type="recordTag(record)">{{ recordLabel(record) }}</el-tag>
@@ -184,6 +193,7 @@
             <div><dt>频道 ID</dt><dd>{{ channel.chat_id || '-' }}</dd></div>
             <div v-if="channel.last_error"><dt>最近错误</dt><dd class="item-error">{{ channel.last_error }}</dd></div>
           </dl>
+          <request-button v-if="channel.status !== 'disabled'" plain @click="toggleStatus(channel)">停用频道</request-button>
           <request-button type="danger" plain @click="emit('delete', channel)">删除频道</request-button>
         </section>
       </template>
@@ -193,24 +203,29 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ArrowRight, Search } from '@element-plus/icons-vue'
+import { ArrowRight, CopyDocument, Search } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import EmptyState from './EmptyState.vue'
 import StatusPill from './StatusPill.vue'
 import { formatDate } from '../utils/format'
-import { botIdentifier, channelLabels, memberCountText, submitterIdentifier } from '../../../frontend-shared/channelCard.mjs'
+import { botIdentifier, channelLabels, memberCountText, missingSubmitterLabel, submitterIdentifier } from '../../../frontend-shared/channelCard.mjs'
+import { copyText } from '../../../frontend-shared/clipboard.mjs'
 
 const props = defineProps({
+  disabledTab: Boolean,
+  toggleStatus: { type: Function, required: true },
   channels: { type: Array, default: () => [] },
   items: { type: Array, default: () => [] },
   keyword: { type: String, default: '' },
   loading: Boolean,
+  listError: { type: String, default: '' },
   selectedId: { type: Number, default: null },
   overview: { type: Object, default: null },
   overviewLoading: Boolean,
   overviewError: { type: String, default: '' },
 })
 const emit = defineEmits([
-  'update:keyword', 'open', 'retry', 'create', 'batch-check', 'edit', 'check',
+  'update:keyword', 'open', 'retry', 'retry-list', 'create', 'batch-check', 'edit', 'check',
   'submit', 'submissions', 'delete', 'open-task',
 ])
 const filter = ref('all')
@@ -234,6 +249,15 @@ const visibleChannels = computed(() => props.items.filter((item) => {
 const runningCount = computed(() => (props.overview?.tasks || []).filter(task => task.status === 'running' || task.worker_running).length)
 const collectedCount = computed(() => (props.overview?.collections || []).filter(row => row.collection_status === 'collected' && row.block_status !== 'blocked').length)
 const restrictedTasks = computed(() => props.overview && (!props.overview.permissions?.listener_tasks || !props.overview.permissions?.clone_tasks))
+
+async function copySubmitter(record) {
+  try {
+    if (await copyText(submitterIdentifier(record))) return ElMessage.success('已复制')
+  } catch {
+    // Clipboard access may be blocked by the browser.
+  }
+  ElMessage.error('复制失败')
+}
 
 function avatarText(item) {
   return String(item?.title || item?.username || '频').trim().slice(0, 1).toUpperCase()
@@ -287,7 +311,8 @@ function recordTag(record) {
 .channel-filters button:focus-visible, .channel-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 .channel-list-loading { padding: 4px 18px; }
 .channel-list-loading :deep(.el-skeleton) { padding: 12px 0; }
-.channel-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 88px; padding: 10px 16px; border: 0; border-bottom: 1px solid var(--border); background: var(--panel); color: var(--text); text-align: left; font: inherit; }
+.channel-entry { border-bottom: 1px solid var(--border); }
+.channel-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 88px; padding: 10px 16px; border: 0; background: var(--panel); color: var(--text); text-align: left; font: inherit; }
 .channel-row:hover { background: var(--bg); }
 .channel-avatar { display: inline-flex; flex: 0 0 50px; align-items: center; justify-content: center; width: 50px; height: 50px; border-radius: 50%; background: var(--primary); color: white; font-size: 20px; font-weight: 700; }
 .channel-row-body { display: block; min-width: 0; }
@@ -298,8 +323,11 @@ function recordTag(record) {
 .channel-row-subtitle { display: flex; justify-content: space-between; gap: 6px; margin: 3px 0 5px; }
 .channel-row-subtitle > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .channel-row-subtitle > span:last-child { flex: none; }
-.channel-collections { display: grid; grid-column: 1 / -1; gap: 4px; border-top: 1px solid var(--border); padding-top: 7px; font-size: 13px; }
-.collection-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; overflow-wrap: anywhere; }
+.channel-collections { display: grid; margin: 0 14px; border-top: 1px solid var(--border); padding: 7px 0 4px; font-size: 13px; }
+.collection-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: center; overflow-wrap: anywhere; }
+.collection-pair:not(.collection-labels) { min-height: 40px; }
+.copy-submitter { display: flex; align-items: center; gap: 5px; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--primary); font: inherit; text-align: left; overflow-wrap: anywhere; }
+.copy-submitter .el-icon { flex: none; }
 .collection-labels { font-size: 12px; color: var(--muted); }
 .channel-row-bottom > span:first-child { min-width: 0; }
 .channel-chevron { flex: 0 0 auto; color: var(--soft); }

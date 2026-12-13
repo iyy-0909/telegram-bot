@@ -595,7 +595,7 @@ const FEATURE_DEPENDENCIES = {
   notifications: ["accounts"],
 }
 const VALID_MENUS = ["home", "rules", "clone", "bots", "my-channels", "bulk-replace", "support", "accounts", "notifications", "alerts", "ai-settings", "settings", "guide", "user-access"]
-const VALID_CHANNEL_TABS = ["targets", "sources", "collections", "search-bots"]
+const VALID_CHANNEL_TABS = ["targets", "disabled", "sources", "collections", "search-bots"]
 
 function hasUsableAccess(user = currentUser.value) {
   if (user?.role === "admin") return true

@@ -2,13 +2,13 @@
   <div class="page">
     <ManagedChannelSyncDialog v-model:visible="managedSyncVisible" @changed="refreshManagedChannels" />
     <el-tabs v-model="currentTab" class="channel-tabs">
-      <el-tab-pane label="我的频道" name="targets">
-        <div class="toolbar">
+      <el-tab-pane v-for="tab in channelTabs" :key="tab.name" :name="tab.name" :label="tab.label">
+        <div v-if="currentTab === tab.name" class="toolbar">
           <div class="actions">
             <el-input
               v-model="filters.keyword"
               placeholder="搜索名称 / 用户名或链接 / ID / 备注"
-              aria-label="搜索我的频道"
+              :aria-label="disabledTab ? '搜索已停用频道' : '搜索我的频道'"
               clearable
             >
               <template #prefix>
@@ -21,7 +21,6 @@
               filterable
               placeholder="分组"
               class="status-filter"
-              @change="load"
             >
               <el-option
                 v-for="group in groupOptions"
@@ -30,9 +29,9 @@
                 :value="group"
               />
             </el-select>
-            <el-select v-model="filters.status" clearable placeholder="状态" class="status-filter" @change="load">
+            <el-select v-if="!disabledTab" v-model="filters.status" clearable placeholder="状态" class="status-filter">
               <el-option label="正常" value="enabled" />
-              <el-option label="已禁用" value="disabled" />
+              <el-option label="待检测" value="pending" />
               <el-option label="异常" value="error" />
             </el-select>
             <el-select
@@ -40,40 +39,37 @@
               clearable
               placeholder="收录状态"
               class="status-filter"
-              @change="load"
             >
-              <el-option label="已收录" value="collected" />
-              <el-option label="审核中" value="reviewing" />
-              <el-option label="未收录" value="not_collected" />
+              <el-option v-for="label in ['已收录', '审核中', '未收录']" :key="label" :label="label" :value="label" />
             </el-select>
-            <el-select v-model="filters.managed_account_id" clearable filterable placeholder="管理账号" aria-label="筛选管理账号" class="status-filter" @change="load">
+            <el-select v-model="filters.managed_account_id" clearable filterable placeholder="管理账号" aria-label="筛选管理账号" class="status-filter">
               <el-option v-for="account in managedAccounts" :key="account.id" :label="account.name" :value="account.id" />
             </el-select>
-            <el-select v-model="filters.managed_role" clearable placeholder="账号身份" aria-label="筛选账号身份" class="status-filter" @change="load">
+            <el-select v-model="filters.managed_role" clearable placeholder="账号身份" aria-label="筛选账号身份" class="status-filter">
               <el-option label="创建者" value="creator" />
               <el-option label="管理员" value="administrator" />
             </el-select>
-            <request-button @click="load">
+            <request-button @click="refreshManagedChannels">
               <el-icon><Refresh /></el-icon>
               刷新
             </request-button>
             <request-button @click="resetFilters">重置筛选</request-button>
-            <request-button @click="batchCheck">
+            <request-button v-if="!disabledTab" :disabled="!tabChannels.length" @click="batchCheck">
               <el-icon><Connection /></el-icon>
               批量检测
             </request-button>
-            <el-button @click="managedSyncVisible = true">同步账号频道</el-button>
-            <request-button type="primary" @click="openCreate">
+            <el-button v-if="!disabledTab" @click="managedSyncVisible = true">同步账号频道</el-button>
+            <request-button v-if="!disabledTab" type="primary" @click="openCreate">
               <el-icon><Plus /></el-icon>
               新增频道
             </request-button>
           </div>
         </div>
 
-        <section class="channel-results">
+        <section v-if="currentTab === tab.name" class="channel-results">
           <el-alert v-if="loadError" :title="loadError" type="error" show-icon :closable="false" class="channel-feedback" />
-          <div v-loading="loading" class="channel-card-list" aria-label="我的频道列表">
-            <el-empty v-if="!loading && !loadError && !filteredChannels.length" :description="Object.values(filters).some(Boolean) ? '没有匹配的频道，请调整或重置筛选。' : '暂无频道，请点击“新增频道”添加你的目标频道。'" />
+          <div v-loading="loading" class="channel-card-list" :aria-label="disabledTab ? '已停用频道列表' : '我的频道列表'">
+            <el-empty v-if="!loading && !loadError && !filteredChannels.length" :description="emptyChannelText" />
             <article v-for="row in filteredChannels" :key="row.id" class="channel-card">
               <header class="channel-card__header">
                 <div class="channel-card__identity">
@@ -94,14 +90,12 @@
               </div>
               <div v-if="row.collected_bots?.length" class="channel-card__collections">
                 <div class="channel-card__pair channel-card__label">
-                  <span>收录机器人 ID</span><span>提交账号 ID</span>
+                  <span>收录机器人 ID</span><span>提交账号</span>
                 </div>
                 <div v-for="record in row.collected_bots" :key="record.search_bot_id" class="channel-card__pair">
                   <CopyText :value="record.username ? botIdentifier(record) : record.search_bot_id" :text="botIdentifier(record)" tone="primary" />
-                  <CopyText v-if="submitterIdentifier(record)"
-                    :value="record.telegram_user_id || (record.account_username ? submitterIdentifier(record) : record.account_id)"
-                    :text="submitterIdentifier(record)" />
-                  <span v-else class="muted">未登记</span>
+                  <CopyText v-if="submitterIdentifier(record)" :value="submitterIdentifier(record)" tone="primary" />
+                  <span v-else class="muted">{{ missingSubmitterLabel(record) }}</span>
                 </div>
               </div>
               <div class="channel-card__details">
@@ -130,11 +124,12 @@
                 </div>
               </div>
               <footer class="channel-card__actions">
-                <request-button size="small" type="primary" :disabled="row.status === 'disabled'" @click="openChannelSubmit(row)">提交</request-button>
+                <request-button v-if="disabledTab" size="small" type="primary" @click="toggle(row)">启用</request-button>
+                <request-button v-else size="small" type="primary" @click="openChannelSubmit(row)">提交</request-button>
                 <request-button size="small" type="info" plain @click="openChannelSubmissionStatus(row)">查看</request-button>
                 <request-button size="small" @click="openEdit(row)"><el-icon><Edit /></el-icon>编辑</request-button>
                 <request-button size="small" :loading="checkingId === row.id" @click="check(row)"><el-icon><Connection /></el-icon>检测</request-button>
-                <request-button size="small" @click="toggle(row)">{{ row.status === 'disabled' ? '启用' : '停用' }}</request-button>
+                <request-button v-if="!disabledTab" size="small" @click="toggle(row)">停用</request-button>
                 <request-button size="small" type="danger" plain @click="remove(row)"><el-icon><Delete /></el-icon>删除</request-button>
               </footer>
             </article>
@@ -334,7 +329,7 @@
         <el-descriptions-item label="状态">
           <el-select v-model="form.status" class="description-field">
             <el-option label="正常" value="enabled" />
-            <el-option label="已禁用" value="disabled" />
+            <el-option label="已停用" value="disabled" />
             <el-option label="异常" value="error" />
           </el-select>
         </el-descriptions-item>
@@ -493,7 +488,7 @@
 
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
-import { activityLabels, botIdentifier, channelLabels, collectionSearchValues, memberCountText, submitterIdentifier } from '../../../frontend-shared/channelCard.mjs'
+import { activityLabels, botIdentifier, channelLabels, channelsForTab, collectionSearchValues, memberCountText, missingSubmitterLabel, submitterIdentifier } from '../../../frontend-shared/channelCard.mjs'
 
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
@@ -587,14 +582,33 @@ const submissionStatusDialogVisible = ref(false)
 const submissionStatusLoading = ref(false)
 const submissionStatusChannel = ref(null)
 const channelSubmissionRows = ref([])
-const filteredChannels = computed(() => searchRows(channels.value, filters.keyword, "channels", row => [
-  botUsername(row),
-  ...collectionSearchValues(row),
-]))
+const channelTabs = [
+  { name: "targets", label: "我的频道" },
+  { name: "disabled", label: "已停用" },
+]
+const disabledTab = computed(() => currentTab.value === "disabled")
+const tabChannels = computed(() => channelsForTab(channels.value, disabledTab.value))
+const filteredChannels = computed(() => {
+  const { keyword, group_name, status, collection_status, managed_account_id, managed_role } = filters.value
+  const matches = tabChannels.value.filter(row =>
+    (!group_name || row.group_name?.trim() === group_name) &&
+    (!status || row.status === status) &&
+    (!collection_status || row.collection_status === collection_status) &&
+    ((!managed_account_id && !managed_role) || row.managed_accounts?.some(member =>
+      (!managed_account_id || member.account_id === managed_account_id) &&
+      (!managed_role || member.role === managed_role),
+    )),
+  )
+  return searchRows(matches, keyword, "channels", row => [botUsername(row), ...collectionSearchValues(row)])
+})
+const emptyChannelText = computed(() => {
+  if (Object.values(filters.value).some(Boolean)) return "没有匹配的频道，请调整或重置筛选。"
+  return disabledTab.value ? "暂无已停用频道" : "暂无频道，请点击“新增频道”添加你的目标频道。"
+})
 const filteredCloneChannels = computed(() => searchRows(cloneChannels.value, cloneFilters.keyword, ['id', 'title', 'username', 'channel_link', 'group_name', 'channel_type', 'remark']))
 const submissionKeyword = ref("")
 const filteredChannelSubmissions = computed(() => searchRows(channelSubmissionRows.value, submissionKeyword.value, "submissions"))
-const filters = reactive({
+const emptyFilters = () => ({
   managed_account_id: null,
   managed_role: "",
   keyword: "",
@@ -602,6 +616,8 @@ const filters = reactive({
   status: "",
   collection_status: "",
 })
+const tabFilters = reactive({ targets: emptyFilters(), disabled: emptyFilters() })
+const filters = computed(() => disabledTab.value ? tabFilters.disabled : tabFilters.targets)
 const cloneFilters = reactive({
   keyword: "",
   group_name: "",
@@ -609,7 +625,7 @@ const cloneFilters = reactive({
 const form = reactive(emptyForm())
 const cloneForm = reactive(emptyCloneForm())
 
-const groupOptions = computed(() => uniqueGroups(channels.value))
+const groupOptions = computed(() => uniqueGroups(tabChannels.value))
 const cloneGroupOptions = computed(() => uniqueGroups(cloneChannels.value))
 
 onMounted(async () => {
@@ -627,8 +643,7 @@ async function refreshManagedChannels() {
 }
 
 function resetFilters() {
-  Object.assign(filters, { keyword: "", group_name: "", status: "", collection_status: "", managed_account_id: null, managed_role: "" })
-  return refreshManagedChannels()
+  Object.assign(filters.value, emptyFilters())
 }
 
 function emptyForm() {
@@ -665,16 +680,21 @@ function uniqueGroups(list) {
   )).sort((a, b) => a.localeCompare(b, "zh-Hans-CN"))
 }
 
+let channelRequest = 0
 async function load() {
+  const request = ++channelRequest
   loading.value = true
   loadError.value = ""
   try {
-    const res = await getMyChannels({ ...filters, keyword: "", managed_account_id: filters.managed_account_id || undefined, managed_role: filters.managed_role || "" })
+    const res = await getMyChannels()
+    if (request !== channelRequest) return
     channels.value = res.data.items || []
   } catch (error) {
+    if (request !== channelRequest) return
+    if (error.response?.status === 403) channels.value = []
     loadError.value = readError(error, "加载频道失败，请点击刷新重试")
   } finally {
-    loading.value = false
+    if (request === channelRequest) loading.value = false
   }
 }
 
@@ -927,6 +947,9 @@ async function save() {
     return
   }
 
+  if (editing.value && editing.value.status !== "disabled" && form.status === "disabled") {
+    if (!await confirmDisable(editing.value)) return
+  }
   saving.value = true
   try {
     let res
@@ -1010,10 +1033,24 @@ async function batchCheck() {
 }
 
 async function toggle(row) {
-  await updateMyChannel(row.id, {
-    status: row.status === "disabled" ? "enabled" : "disabled",
-  })
+  const enabling = row.status === "disabled"
+  if (!enabling && !await confirmDisable(row)) return
+  const { data } = await updateMyChannel(row.id, { status: enabling ? "enabled" : "disabled" })
+  if (data.ok === false) throw new Error(data.message || "频道状态更新失败")
+  if (enabling && data.auto_check_ok === false) {
+    ElMessage.warning(`已移回我的频道，但检测失败：${data.auto_check_message || "请检查 Bot 权限"}`)
+  } else {
+    ElMessage.success(enabling ? "频道已启用，已移回我的频道" : "频道已移至已停用")
+  }
   await load()
+}
+
+function confirmDisable(row) {
+  return ElMessageBox.confirm(
+    `确定停用“${row.title || row.username || row.chat_id}”？已有任务不会自动停止。`,
+    "停用频道",
+    { type: "warning", confirmButtonText: "停用", cancelButtonText: "取消" },
+  ).then(() => true, () => false)
 }
 
 async function remove(row) {

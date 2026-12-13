@@ -289,7 +289,7 @@ def set_my_channel_check_result(
     channel_id,
     data,
     fill_empty_only_fields=None,
-    preserve_disabled_status=False,
+    preserve_disabled_status=True,
 ):
     db = SessionLocal()
     fill_empty_only_fields = set(fill_empty_only_fields or [])

@@ -338,10 +338,7 @@
           />
         </div>
         <div v-if="submitForm.submission_mode === 'manual'" class="form-grid manual-status-grid">
-          <el-form-item label="审核状态"><el-select v-model="submitForm.review_status"><el-option label="待审核" value="pending" /><el-option label="审核中" value="reviewing" /><el-option label="已通过" value="approved" /><el-option label="已拒绝" value="rejected" /><el-option label="未知" value="unknown" /></el-select></el-form-item>
-          <el-form-item label="收录状态"><el-select v-model="submitForm.collection_status"><el-option label="未知" value="unknown" /><el-option label="已收录" value="collected" /><el-option label="未收录" value="not_collected" /></el-select></el-form-item>
-          <el-form-item label="拉黑状态"><el-select v-model="submitForm.block_status"><el-option label="正常" value="normal" /><el-option label="已拉黑" value="blocked" /><el-option label="未知" value="unknown" /></el-select></el-form-item>
-          <el-form-item label="当前有效收录"><el-switch v-model="submitForm.is_current" :disabled="submitForm.block_status === 'blocked'" active-text="是" inactive-text="否" /></el-form-item>
+          <SubmissionStatusFields v-model:review="submitForm.review_status" v-model:collection="submitForm.collection_status" />
         </div>
       </el-form>
       <template #footer><request-button :disabled="submitting" @click="submitDialogVisible = false">取消</request-button><request-button type="primary" :loading="submitting" @click="submitChannel">{{ submitForm.submission_mode === "manual" ? "登记记录" : "立即提交" }}</request-button></template>
@@ -368,13 +365,9 @@
           <span v-if="editingSubmission.permission_last_error" class="permission-error">{{ editingSubmission.permission_last_error }}</span>
         </el-descriptions-item>
       </el-descriptions>
-      <el-form :model="statusForm" label-position="top" class="dialog-form form-grid">
-        <el-form-item label="审核状态"><el-select v-model="statusForm.review_status"><el-option label="未知" value="unknown" /><el-option label="待审核" value="pending" /><el-option label="审核中" value="reviewing" /><el-option label="已通过" value="approved" /><el-option label="已拒绝" value="rejected" /></el-select></el-form-item>
-        <el-form-item label="收录状态"><el-select v-model="statusForm.collection_status"><el-option label="未知" value="unknown" /><el-option label="已收录" value="collected" /><el-option label="未收录" value="not_collected" /></el-select></el-form-item>
-        <el-form-item label="拉黑状态"><el-select v-model="statusForm.block_status"><el-option label="未知" value="unknown" /><el-option label="正常" value="normal" /><el-option label="已拉黑" value="blocked" /></el-select></el-form-item>
-        <el-form-item label="当前有效收录"><el-switch v-model="statusForm.is_current" :disabled="statusForm.block_status === 'blocked'" active-text="是" inactive-text="否" /></el-form-item>
+      <el-form ref="statusFormRef" :model="statusForm" label-position="top" class="dialog-form form-grid">
+        <SubmissionStatusFields v-model:review="statusForm.review_status" v-model:collection="statusForm.collection_status" />
       </el-form>
-      <el-alert v-if="statusForm.block_status === 'blocked'" type="warning" :closable="false" title="标记拉黑后，该记录会自动取消“当前有效”；保存后可点击“改投”选择其他可用机器人。" />
       <template #footer><request-button @click="statusDialogVisible = false">取消</request-button><request-button type="primary" :loading="savingStatus" @click="saveSubmissionStatus">保存状态</request-button></template>
     </el-dialog>
 
@@ -434,6 +427,7 @@
 
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
+import SubmissionStatusFields, { submissionStatusFields } from '../../../frontend-shared/SubmissionStatusFields.vue'
 
 import { computed, onMounted, reactive, ref } from "vue"
 import { searchRows } from "../utils/search"
@@ -492,6 +486,7 @@ const savingStatus = ref(false)
 const savingPermissions = ref(false)
 const botFormRef = ref(null)
 const submitFormRef = ref(null)
+const statusFormRef = ref(null)
 const manualAccountSource = ref("system")
 const botFilters = reactive({ keyword: "", status: "" })
 const submissionFilters = reactive({ keyword: "", group_name: "", block_status: "" })
@@ -531,7 +526,7 @@ const permissionSections = [
 const allPermissionOptions = permissionSections.flatMap((section) => section.items)
 const botForm = reactive(emptyBotForm())
 const submitForm = reactive(emptySubmitForm())
-const statusForm = reactive({ review_status: "unknown", collection_status: "unknown", block_status: "unknown", is_current: false })
+const statusForm = reactive(submissionStatusFields())
 const permissionForm = reactive({ account_id: null, admin_rights: emptyAdminRights() })
 const botRules = {
   name: [{ required: true, message: "请填写机器人名称", trigger: "blur" }],
@@ -588,7 +583,7 @@ onMounted(refreshAll)
 
 function emptyBotForm() { return { name: "", username: "", account_id: null, monthly_active_users: null, status: "enabled", submit_template: "{{channel_link}}", remark: "" } }
 function emptyAdminRights() { return Object.fromEntries(allPermissionOptions.map((item) => [item.key, false])) }
-function emptySubmitForm() { return { my_channel_id: null, search_bot_id: null, account_id: null, manual_account_id: "", submission_mode: "queue", review_status: "pending", collection_status: "unknown", block_status: "normal", is_current: false, admin_rights: emptyAdminRights() } }
+function emptySubmitForm() { return { my_channel_id: null, search_bot_id: null, account_id: null, manual_account_id: "", submission_mode: "queue", ...submissionStatusFields(), admin_rights: emptyAdminRights() } }
 function applyPermissionPreset(preset) {
   const availableOptions = submitPermissionSections.value.flatMap((section) => section.items)
   const enabled = preset === "all"
@@ -682,8 +677,26 @@ function openSubmitForChannel(channel) {
 }
 function openResubmit(row) { Object.assign(submitForm, emptySubmitForm(), { my_channel_id: row.my_channel_id, admin_rights: { ...emptyAdminRights(), ...(row.admin_rights || {}) } }); resetManualAccountSource(); submitDialogVisible.value = true }
 async function submitChannel() { if (!(await submitFormRef.value?.validate().catch(() => false))) return; const channel = selectedChannel.value; const bot = selectedSubmitBot.value; if (!channel?.group_name) return ElMessage.warning("频道未设置分组，请先编辑频道"); if (submitForm.submission_mode === "queue" && !submitForm.account_id && !bot?.account_id) return ElMessage.warning("请选择操作账号，或先为搜索机器人配置默认操作账号"); submitting.value = true; try { const response = await createSearchBotSubmission(submitForm); const item = response.data?.item; if (item?.submit_status === "failed") throw new Error(item.last_error || "添加失败"); ElMessage.success(submitForm.submission_mode === "manual" ? "手动提交记录已登记" : "搜索机器人已添加到频道"); submitDialogVisible.value = false; panelView.value = "submissions"; await Promise.all([loadBots(), loadSubmissions()]); await emit("submission-changed") } catch (error) { ElMessage.error(readError(error, "提交失败")) } finally { submitting.value = false } }
-function openSubmissionEdit(row) { editingSubmission.value = row; Object.assign(statusForm, { review_status: row.review_status || "unknown", collection_status: row.collection_status || "unknown", block_status: row.block_status || "unknown", is_current: Boolean(row.is_current) }); statusDialogVisible.value = true }
-async function saveSubmissionStatus() { savingStatus.value = true; try { await updateSearchBotSubmission(editingSubmission.value.id, statusForm); ElMessage.success("提交状态已更新"); statusDialogVisible.value = false; await Promise.all([loadBots(), loadSubmissions()]); await emit("submission-changed") } catch (error) { ElMessage.error(readError(error, "保存状态失败")) } finally { savingStatus.value = false } }
+function openSubmissionEdit(row) {
+  editingSubmission.value = row
+  Object.assign(statusForm, submissionStatusFields(row))
+  statusDialogVisible.value = true
+}
+async function saveSubmissionStatus() {
+  if (!(await statusFormRef.value?.validate().catch(() => false))) return
+  savingStatus.value = true
+  try {
+    await updateSearchBotSubmission(editingSubmission.value.id, statusForm)
+    ElMessage.success("提交状态已更新")
+    statusDialogVisible.value = false
+    await Promise.all([loadBots(), loadSubmissions()])
+    await emit("submission-changed")
+  } catch (error) {
+    ElMessage.error(readError(error, "保存状态失败"))
+  } finally {
+    savingStatus.value = false
+  }
+}
 function openPermissionEdit(row) {
   permissionEditingSubmission.value = row
   Object.assign(permissionForm, {

@@ -2351,7 +2351,7 @@ async def fetch_channel_creator(bot_token, chat_id):
 async def check_my_channel_permissions(
     channel,
     fill_empty_only=False,
-    preserve_disabled_status=False,
+    preserve_disabled_status=True,
 ):
     from bot.channel_activity import refresh_channel_activity
     await refresh_channel_activity(channel, account_manager)
@@ -3215,6 +3215,8 @@ async def api_batch_check_my_channels():
     result = []
 
     for channel in list_my_channels():
+        if channel.status == "disabled":
+            continue
         result.append(await check_my_channel_permissions(channel))
 
     return {
@@ -3455,7 +3457,7 @@ async def api_check_my_channel(channel_id: int):
 
     checked = redact_sensitive_data(await check_my_channel_permissions(channel))
     return {
-        "ok": checked.get("status") != "error",
+        "ok": checked.get("status") != "error" and not checked.get("last_error"),
         "item": checked,
         "message": checked.get("last_error") or "ok",
     }

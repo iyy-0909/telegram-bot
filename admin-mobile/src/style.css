@@ -577,6 +577,13 @@ select {
   margin-bottom: 0;
 }
 
+@media (max-width: 480px) {
+  .channel-view-tabs .el-tabs__item {
+    padding: 0 6px;
+    font-size: 13px;
+  }
+}
+
 .task-section .search-bar,
 .channel-section .search-bar {
   top: calc(var(--mobile-header-height) + var(--el-tabs-header-height, 40px));

@@ -6,6 +6,29 @@ from api import server
 
 
 class MyChannelAutoCheckTest(unittest.IsolatedAsyncioTestCase):
+    async def test_batch_check_skips_disabled_only(self):
+        channels = [SimpleNamespace(status=status) for status in ("enabled", "disabled", "error", "pending")]
+        with (
+            patch.object(server, "list_my_channels", return_value=channels),
+            patch.object(server, "check_my_channel_permissions", AsyncMock(side_effect=lambda item: item.status)),
+        ):
+            result = await server.api_batch_check_my_channels()
+        self.assertEqual(result["items"], ["enabled", "error", "pending"])
+
+    async def test_disabled_check_reports_failure_without_enabling(self):
+        channel = SimpleNamespace(id=7, status="disabled")
+        with (
+            patch.object(server, "get_my_channel", return_value=channel),
+            patch("bot.channel_activity.refresh_channel_activity", AsyncMock()),
+            patch.object(server, "resolve_default_bot", return_value=None),
+            patch.object(server, "set_my_channel_check_result") as save,
+            patch.object(server, "my_channel_to_dict", return_value={"status": "disabled", "last_error": "no bot"}),
+        ):
+            result = await server.api_check_my_channel(7)
+        self.assertTrue(save.call_args.kwargs["preserve_disabled_status"])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["message"], "no bot")
+
     async def test_basic_info_is_saved_when_permission_check_fails(self):
         channel = SimpleNamespace(
             id=7,

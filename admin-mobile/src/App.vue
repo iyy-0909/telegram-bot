@@ -175,31 +175,37 @@
     <div v-else-if="activeTab === 'channels'" class="channel-section">
       <el-tabs v-if="!selectedChannelId" v-model="channelView" stretch class="channel-view-tabs">
         <el-tab-pane label="我的频道" name="channels" />
+        <el-tab-pane label="已停用" name="disabled" />
         <el-tab-pane label="机器人收录" name="collections" />
         <el-tab-pane label="搜索机器人" name="search-bots" />
       </el-tabs>
       <MobileChannelExplorer
-      v-if="selectedChannelId || channelView === 'channels'"
-      :channels="channels"
-      :items="filteredChannels"
-      :keyword="keyword.channels"
-      :loading="loading.channels"
-      :selected-id="selectedChannelId"
-      :overview="channelOverview"
-      :overview-loading="channelOverviewLoading"
-      :overview-error="channelOverviewError"
-      @update:keyword="keyword.channels = $event"
-      @open="openChannel"
-      @retry="loadChannelOverview"
-      @create="openCreate('channel')"
-      @batch-check="batchCheckChannels"
-      @edit="openEdit('channel', $event)"
-      @check="checkChannel"
-      @submit="openChannelSubmit"
-      @submissions="openChannelSubmissionStatus"
-      @delete="removeItem('channel', $event)"
-      @open-task="openChannelTask"
-    />
+        v-if="selectedChannelId || channelView === 'channels' || channelView === 'disabled'"
+        :key="channelView"
+        :disabled-tab="channelView === 'disabled'"
+        :toggle-status="toggleChannelStatus"
+        :channels="channels"
+        :items="filteredChannels"
+        :keyword="keyword[channelView]"
+        :loading="loading.channels"
+        :list-error="channelListError"
+        @retry-list="loadChannels()"
+        :selected-id="selectedChannelId"
+        :overview="channelOverview"
+        :overview-loading="channelOverviewLoading"
+        :overview-error="channelOverviewError"
+        @update:keyword="keyword[channelView] = $event"
+        @open="openChannel"
+        @retry="loadChannelOverview"
+        @create="openCreate('channel')"
+        @batch-check="batchCheckChannels"
+        @edit="openEdit('channel', $event)"
+        @check="checkChannel"
+        @submit="openChannelSubmit"
+        @submissions="openChannelSubmissionStatus"
+        @delete="removeItem('channel', $event)"
+        @open-task="openChannelTask"
+      />
       <MobileSearchBots
         ref="searchBotPanelRef"
         :page-visible="channelView === 'search-bots'"
@@ -462,7 +468,7 @@ import {
   sourceTypeLabel,
 } from "./utils/format"
 import { matchesRow, searchRows } from "./utils/search"
-import { collectionSearchValues } from "../../frontend-shared/channelCard.mjs"
+import { channelsForTab, collectionSearchValues } from "../../frontend-shared/channelCard.mjs"
 import { hasAnyFeature, hasFeature, userFeatureKeys } from "./utils/access"
 
 const authenticated = ref(Boolean(getToken()))
@@ -540,6 +546,8 @@ const listeners = ref([])
 const clones = ref([])
 const bots = ref([])
 const channels = ref([])
+const channelListError = ref("")
+let channelListRequest = 0
 const supportBots = ref([])
 const templates = ref([])
 const accounts = ref([])
@@ -579,6 +587,7 @@ const keyword = reactive({
   listeners: "",
   clones: "",
   channels: "",
+  disabled: "",
   bots: "",
   support: "",
   templates: "",
@@ -603,7 +612,10 @@ const aiSettings = ref({ providers: {} })
 
 const filteredListeners = computed(() => searchRows(listeners.value, keyword.listeners, "tasks"))
 const filteredClones = computed(() => searchRows(clones.value, keyword.clones, "tasks"))
-const filteredChannels = computed(() => searchRows(channels.value, keyword.channels, "channels", collectionSearchValues))
+const filteredChannels = computed(() => searchRows(
+  channelsForTab(channels.value, channelView.value === "disabled"),
+  keyword[channelView.value], "channels", collectionSearchValues,
+))
 const filteredBots = computed(() => searchRows(bots.value, keyword.bots, "bots"))
 const filteredSupportBots = computed(() => searchRows(supportBots.value, keyword.support, "support"))
 const templateGroups = computed(() => templates.value
@@ -956,9 +968,20 @@ function loadClones(options) {
 }
 
 function loadChannels(options) {
+  const request = ++channelListRequest
   return withLoading("channels", async (isActive) => {
-    const response = await getMyChannels()
-    if (isActive()) channels.value = pickList(response.data)
+    try {
+      const response = await getMyChannels()
+      if (isActive() && request === channelListRequest) {
+        channels.value = pickList(response.data)
+        channelListError.value = ""
+      }
+    } catch (error) {
+      if (!isActive() || request !== channelListRequest || isCanceledRequest(error)) return
+      if (error.response?.status === 403) channels.value = []
+      channelListError.value = getErrorMessage(error, "频道加载失败，请重试")
+      throw error
+    }
   }, options)
 }
 
@@ -1222,7 +1245,6 @@ function openChannel(id) {
   channelOverview.value = null
   channelOverviewError.value = ""
   activeTab.value = "channels"
-  channelView.value = "channels"
   window.history.pushState({ channelId }, "", channelLocation(channelId))
   channelOpenedInApp = true
   window.scrollTo(0, 0)
@@ -1257,7 +1279,7 @@ function handleChannelPopState() {
   channelOpenedInApp = false
   if (selectedChannelId.value) {
     activeTab.value = "channels"
-    channelView.value = "channels"
+    channelView.value = channels.value.find(item => item.id === id)?.status === "disabled" ? "disabled" : "channels"
     window.scrollTo(0, 0)
     loadChannelOverview()
   } else {
@@ -1276,6 +1298,9 @@ async function loadChannelOverview() {
     const response = await getMyChannelOverview(id)
     if (requestId !== channelOverviewRequest || !isCurrentSession(generation) || selectedChannelId.value !== id) return false
     channelOverview.value = response.data || null
+    if (channelOverview.value?.channel) {
+      channelView.value = channelOverview.value.channel.status === "disabled" ? "disabled" : "channels"
+    }
     return true
   } catch (error) {
     if (requestId !== channelOverviewRequest || isCanceledRequest(error) || !isCurrentSession(generation)) return false
@@ -1585,6 +1610,7 @@ async function saveEdit() {
       result = isEdit ? await updateCloneTask(editForm.id, payload) : await createCloneTask(payload)
     }
     if (editType.value === "channel") {
+      if (isEdit && editForm.status !== "disabled" && payload.status === "disabled" && !await confirmDisableChannel(editForm)) return
       result = isEdit ? await updateMyChannel(editForm.id, payload) : await createMyChannel(payload)
     }
     if (editType.value === "bot") {
@@ -1703,6 +1729,31 @@ async function submitListenerCatchup() {
     catchupSubmitting.value = false
   }
   if (hasFeature(currentUser.value, "dashboard")) await loadHome()
+}
+
+function confirmDisableChannel(item) {
+  return ElMessageBox.confirm(
+    `确定停用“${item.title || item.username || item.chat_id}”？已有任务不会自动停止。`,
+    "停用频道",
+    { type: "warning", confirmButtonText: "停用", cancelButtonText: "取消" },
+  ).then(() => true, () => false)
+}
+
+async function toggleChannelStatus(item) {
+  const enabling = item.status === "disabled"
+  if (!enabling && !await confirmDisableChannel(item)) return
+  try {
+    const { data } = await updateMyChannel(item.id, { status: enabling ? "enabled" : "disabled" })
+    if (data.ok === false) throw new Error(data.message || "频道状态更新失败")
+    if (enabling && data.auto_check_ok === false) {
+      ElMessage.warning(`已移回我的频道，但检测失败：${data.auto_check_message || "请检查 Bot 权限"}`)
+    } else {
+      ElMessage.success(enabling ? "频道已启用，已移回我的频道" : "频道已移至已停用")
+    }
+    await refreshChannelData()
+  } catch (error) {
+    if (!isCanceledRequest(error)) ElMessage.error(getErrorMessage(error, "频道状态更新失败"))
+  }
 }
 
 async function checkChannel(item) {
@@ -2015,6 +2066,7 @@ function clearAuthorizedData() {
   clones.value = []
   bots.value = []
   channels.value = []
+  channelListError.value = ""
   supportBots.value = []
   templates.value = []
   accounts.value = []

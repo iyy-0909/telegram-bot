@@ -17,7 +17,7 @@
 import { computed } from "vue"
 import { ElMessage } from "element-plus"
 import { CopyDocument } from "@element-plus/icons-vue"
-import { copyText } from "../utils/clipboard"
+import { copyText } from "../../../frontend-shared/clipboard.mjs"
 
 const props = defineProps({
   value: {

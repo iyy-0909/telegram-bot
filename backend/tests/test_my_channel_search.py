@@ -159,10 +159,12 @@ class MyChannelSearchTest(unittest.TestCase):
             updated = crud_my_channels.set_my_channel_check_result(
                 1,
                 {"status": "enabled", "last_error": ""},
-                preserve_disabled_status=True,
             )
+            failed = crud_my_channels.set_my_channel_check_result(1, {"status": "error", "last_error": "no bot"})
 
         self.assertEqual(updated.status, "disabled")
+        self.assertEqual(failed.status, "disabled")
+        self.assertEqual(failed.last_error, "no bot")
 
 
 if __name__ == "__main__":
