@@ -392,6 +392,7 @@ def create_account(
     business_end_time: str = "18:00",
     away_repeat_hours: int = 12,
     owner_user_id: int | None = None,
+    greeting_messages: list | None = None,
 ):
     owner_id = owner_user_id or current_tenant_user_id()
     if owner_id in (None, "", 0, "0"):
@@ -421,6 +422,7 @@ def create_account(
             remark=remark,
             greeting_enabled=bool(greeting_enabled),
             greeting_message=greeting_message or "",
+            greeting_messages=greeting_messages,
             away_enabled=bool(away_enabled),
             away_message=away_message or "",
             business_start_time=business_start_time or "09:00",

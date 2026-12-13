@@ -478,6 +478,19 @@ select {
   margin-left: 0;
 }
 
+.form-actions.account-edit-actions {
+  position: sticky;
+  bottom: -18px;
+  z-index: 5;
+  padding: 10px 0 max(12px, env(safe-area-inset-bottom));
+  background: var(--el-bg-color);
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.form-sheet .el-drawer__body:has(.account-edit-actions) {
+  scroll-padding-bottom: 80px;
+}
+
 .mobile-steps {
   margin-bottom: 14px;
 }

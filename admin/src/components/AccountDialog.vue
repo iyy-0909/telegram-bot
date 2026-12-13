@@ -4,6 +4,8 @@
     @update:model-value="emit('update:visible', $event)"
     title="编辑账号"
     width="min(720px, calc(100vw - 24px))"
+    class="account-reply-dialog"
+    align-center
     destroy-on-close
   >
     <el-form ref="formRef" :model="localForm" :rules="rules" label-position="top">
@@ -45,25 +47,20 @@
         <div class="section-heading">
           <div>
             <div class="section-title">问候消息</div>
-            <div class="section-description">每位联系人首次给此账号发私聊时自动发送一次。</div>
+            <div v-if="!localForm.greeting_enabled" class="section-description">每位联系人首次私聊时发送一次。</div>
           </div>
-          <el-switch v-model="localForm.greeting_enabled" aria-label="启用问候消息" />
+          <el-switch v-model="localForm.greeting_enabled" :disabled="uploading || saving" aria-label="启用问候消息" />
         </div>
-        <el-form-item v-if="localForm.greeting_enabled" label="问候内容" prop="greeting_message">
-          <el-input
-            v-model="localForm.greeting_message"
-            type="textarea"
-            :rows="3"
-            maxlength="4096"
-            show-word-limit
-            placeholder="例如：<b>您好，欢迎咨询！</b>"
-          />
-          <div class="field-help">
+        <template v-if="localForm.greeting_enabled">
+          <GreetingEditor :items="localForm.greeting_messages" :account-id="localForm.id"
+            :upload="uploadPhraseMedia" :saving="saving" :show-errors="showErrors" />
+          <details class="field-help">
+            <summary>文字和附件说明支持 HTML</summary>
             支持 Telegram HTML：<code>&lt;b&gt;加粗&lt;/b&gt;</code>、<code>&lt;i&gt;斜体&lt;/i&gt;</code>、<code>&lt;u&gt;下划线&lt;/u&gt;</code>、<code>&lt;s&gt;删除线&lt;/s&gt;</code>、<code>&lt;code&gt;等宽文字&lt;/code&gt;</code>。
             链接示例：<code>&lt;a href="https://t.me/example"&gt;联系客服&lt;/a&gt;</code>。
             换行请直接按回车，不使用 &lt;br&gt;；普通文本可直接填写。显示尖括号或 &amp; 时请写成 &amp;lt;、&amp;gt;、&amp;amp;。
-          </div>
-        </el-form-item>
+          </details>
+        </template>
       </section>
 
       <section class="reply-section">
@@ -108,7 +105,7 @@
 
     <template #footer>
       <request-button :disabled="saving" @click="emit('update:visible', false)">取消</request-button>
-      <request-button type="primary" :loading="saving" @click="submit">保存</request-button>
+      <request-button type="primary" :loading="saving" :disabled="uploading" @click="submit">保存</request-button>
     </template>
   </el-dialog>
 </template>
@@ -116,7 +113,11 @@
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
-import { reactive, ref, watch } from "vue"
+import { computed, reactive, ref, watch } from "vue"
+import { ElMessage } from "element-plus"
+import { uploadPhraseMedia } from "../api/accounts"
+import GreetingEditor from "../../../frontend-shared/GreetingEditor.vue"
+import { greetingDrafts, greetingPayload } from "../../../frontend-shared/greetings.mjs"
 
 const props = defineProps({
   requestActions: { type: Object, default: () => ({}) }, visible: Boolean, form: Object, isEdit: Boolean, saving: Boolean })
@@ -127,9 +128,11 @@ const formRef = ref(null)
 const localForm = reactive({
   id: null, name: "", username: "",
   proxy: "", has_proxy: false, clear_proxy: false, enabled: true, remark: "",
-  greeting_enabled: false, greeting_message: "", away_enabled: false, away_message: "",
+  greeting_enabled: false, greeting_messages: [], away_enabled: false, away_message: "",
   business_start_time: "09:00", business_end_time: "18:00", away_repeat_hours: 12,
 })
+const uploading = computed(() => localForm.greeting_messages.some(item => item.uploading))
+const showErrors = ref(false)
 
 const requiredWhen = (enabledField, message) => (_rule, value, callback) => {
   if (localForm[enabledField] && !String(value || "").trim()) callback(new Error(message))
@@ -138,31 +141,43 @@ const requiredWhen = (enabledField, message) => (_rule, value, callback) => {
 
 const rules = {
   name: [{ required: true, message: "请输入账号名称", trigger: "blur" }],
-  greeting_message: [{ validator: requiredWhen("greeting_enabled", "请输入问候内容"), trigger: "blur" }],
   away_message: [{ validator: requiredWhen("away_enabled", "请输入离线内容"), trigger: "blur" }],
   business_start_time: [{ required: true, message: "请选择营业开始时间", trigger: "change" }],
   business_end_time: [{ required: true, message: "请选择营业结束时间", trigger: "change" }],
 }
 
-watch(() => props.form, (val) => {
-  if (!val) return
+watch(() => [props.visible, props.form?.id], () => {
+  const val = props.form
+  if (!val || !props.visible) return
+  showErrors.value = false
   Object.assign(localForm, {
     id: val.id ?? null, name: val.name || "", username: val.username || "",
     proxy: "", has_proxy: Boolean(val.has_proxy), clear_proxy: false, enabled: val.enabled !== false,
     remark: val.remark || "", greeting_enabled: Boolean(val.greeting_enabled),
-    greeting_message: val.greeting_message || "", away_enabled: Boolean(val.away_enabled),
+    greeting_messages: greetingDrafts(val), away_enabled: Boolean(val.away_enabled),
     away_message: val.away_message || "", business_start_time: val.business_start_time || "09:00",
     business_end_time: val.business_end_time || "18:00", away_repeat_hours: Number(val.away_repeat_hours || 12),
   })
-}, { immediate: true, deep: true })
+}, { immediate: true })
 
 async function submit() {
+  showErrors.value = true
   if (!formRef.value || !(await formRef.value.validate().catch(() => false))) return
-  await emit("submit", { ...localForm, username: String(localForm.username || "").trim().replace(/^@+/, "") })
+  let messages
+  try {
+    messages = greetingPayload(localForm)
+  } catch (error) {
+    ElMessage.error(error.message)
+    return
+  }
+  await emit("submit", { ...localForm, greeting_messages: messages, username: String(localForm.username || "").trim().replace(/^@+/, "") })
 }
 </script>
 
 <style scoped>
+:global(.el-dialog.account-reply-dialog) { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); }
+:global(.account-reply-dialog .el-dialog__body) { overflow-y: auto; padding-right: 6px; }
+.field-help summary { cursor: pointer; color: var(--el-color-primary); }
 .form-grid, .schedule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 .schedule-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .section-tip { margin-bottom: 12px; }

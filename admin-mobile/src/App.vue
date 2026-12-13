@@ -372,6 +372,8 @@ import MobileSearchBotCollections from "./components/MobileSearchBotCollections.
 import MobileSettingsPage from "./components/MobileSettingsPage.vue"
 import MobileControlAlerts from "./components/MobileControlAlerts.vue"
 import NotificationPanel from "../../frontend-shared/NotificationPanel.vue"
+import GreetingEditor from "../../frontend-shared/GreetingEditor.vue"
+import { greetingDrafts, greetingPayload } from "../../frontend-shared/greetings.mjs"
 import MobileBotProfileEditor from "./components/MobileBotProfileEditor.vue"
 import MobileAccessOverview from "./components/MobileAccessOverview.vue"
 import MobileAccountInbox from "./components/MobileAccountInbox.vue"
@@ -439,6 +441,7 @@ import {
   testBot,
   testSupportBotItem,
   uploadSupportMedia,
+  uploadPhraseMedia,
   updateAccount,
   updateBot,
   updateCloneTask,
@@ -1017,6 +1020,7 @@ function openEdit(type, row) {
     editForm.bot_token = ""
   }
   if (type === "account") {
+    editForm.greeting_messages = greetingDrafts(editForm)
     editForm.session_path = ""
     editForm.proxy = ""
     editForm.clear_proxy = false
@@ -1138,7 +1142,7 @@ function defaultForm(type) {
       remark: "",
       enabled: true,
       greeting_enabled: false,
-      greeting_message: "",
+      greeting_messages: greetingDrafts(),
       away_enabled: false,
       away_message: "",
       business_start_time: "09:00",
@@ -1432,6 +1436,8 @@ function payloadFor(type) {
     delete data.bot_token
   }
   if (type === "account") {
+    data.greeting_messages = greetingPayload(data)
+    delete data.greeting_message
     for (const key of ["phone", "phone_masked", "has_phone", "has_session_path", "has_proxy"]) {
       delete data[key]
     }
@@ -1558,9 +1564,6 @@ async function saveEdit() {
     if (editType.value === "account") {
       if (!String(payload.name || "").trim() || (!editForm.id && !String(payload.session_path || "").trim())) {
         throw new Error(editForm.id ? "账号名称不能为空" : "账号名称和 Session 路径不能为空")
-      }
-      if (payload.greeting_enabled && !String(payload.greeting_message || "").trim()) {
-        throw new Error("启用问候消息后必须填写问候内容")
       }
       if (payload.away_enabled && !String(payload.away_message || "").trim()) {
         throw new Error("启用离线消息后必须填写离线内容")
@@ -1871,13 +1874,6 @@ function accountUpdatePayload(item, overrides = {}) {
     username: item.username || "",
     enabled: item.enabled !== false,
     remark: item.remark || "",
-    greeting_enabled: Boolean(item.greeting_enabled),
-    greeting_message: item.greeting_message || "",
-    away_enabled: Boolean(item.away_enabled),
-    away_message: item.away_message || "",
-    business_start_time: item.business_start_time || "09:00",
-    business_end_time: item.business_end_time || "18:00",
-    away_repeat_hours: Number(item.away_repeat_hours || 12),
     ...overrides,
   }
 }
@@ -2597,7 +2593,7 @@ function moreCard(type, item, emit, defaultAccountSettingId = null) {
       ["手机号", item.phone_masked || (item.has_phone ? "已配置" : "-")],
       ["启用状态", enabledLabel(item.enabled)],
       ["默认账号", item.is_default ? "全局默认" : "否"],
-      ["问候消息", item.greeting_enabled ? "已开启" : "未开启"],
+      ["问候消息", item.greeting_enabled ? `已开启 · ${item.greeting_messages?.length || 1} 条` : "未开启"],
       ["离线消息", item.away_enabled ? "已开启" : "未开启"],
       ["Session", item.has_session_path ? "已配置" : "未配置"],
       ["代理", item.has_proxy ? "已配置" : "未配置"],
@@ -2638,6 +2634,20 @@ const EditForm = defineComponent({
     const emit = useRequestEmit(rawEmit, props)
     const activeStep = ref(0)
     const activePanels = ref(["basic"])
+    const greetingBusy = computed(() => props.type === "account" && props.form.greeting_messages?.some(item => item.uploading))
+    function save() {
+      if (props.type === "account" && props.form.greeting_enabled) {
+        try {
+          greetingPayload(props.form)
+        } catch (error) {
+          activePanels.value = ["auto-reply"]
+          props.form.greeting_messages.forEach(item => { item.touched = true })
+          ElMessage.error(error.message)
+          return
+        }
+      }
+      return emit("save")
+    }
 
     return () => {
       const isCreate = !props.form?.id
@@ -2728,9 +2738,9 @@ const EditForm = defineComponent({
             )),
           ]),
         )),
-        h("div", { class: "form-actions" }, [
-          h(resolve("request-button"), { onClick: () => emit("cancel") }, () => "取消"),
-          h(resolve("request-button"), { type: "primary", loading: props.saving, onClick: () => emit("save") }, () => (
+        h("div", { class: ["form-actions", { "account-edit-actions": props.type === "account" }] }, [
+          h(resolve("request-button"), { disabled: props.saving, onClick: () => emit("cancel") }, () => "取消"),
+          h(resolve("request-button"), { type: "primary", loading: props.saving, disabled: greetingBusy.value, onClick: save }, () => (
             props.type === "channel" ? "保存并检测" : "保存"
           )),
         ]),
@@ -3313,7 +3323,7 @@ function formSections(type, isCreate, form) {
       tip: "仅处理其他用户发来的私聊；群组、频道和机器人消息不会触发。营业时间按服务器本地时间判断。",
       fields: [
         { key: "greeting_enabled", label: "问候消息", input: "switch" },
-        { key: "greeting_message", label: "问候内容", input: "textarea" },
+        ...(form.greeting_enabled ? [{ key: "greeting_messages", label: "", input: "greetings" }] : []),
         { key: "away_enabled", label: "离线消息", input: "switch" },
         { key: "away_message", label: "离线内容", input: "textarea" },
         { key: "business_start_time", label: "营业开始（HH:mm）", placeholder: "例如 09:00" },
@@ -3479,8 +3489,14 @@ function legacyFieldRender(props, emit, field) {
 function fieldRender(props, emit, field) {
   const form = props.form
   const placeholder = fieldPlaceholder(field)
+  if (field.input === "greetings") {
+    return h(GreetingEditor, {
+      items: form.greeting_messages, accountId: form.id, upload: uploadPhraseMedia, saving: props.saving,
+    })
+  }
   if (field.input === "switch") {
     return h(resolve("el-switch"), {
+      disabled: field.key === "greeting_enabled" && (props.saving || form.greeting_messages.some(item => item.uploading)),
       modelValue: Boolean(form[field.key]),
       "onUpdate:modelValue": (value) => { form[field.key] = value },
     })

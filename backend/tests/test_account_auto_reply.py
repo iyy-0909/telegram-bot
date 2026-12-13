@@ -1,4 +1,6 @@
 import unittest
+import tempfile
+from pathlib import Path
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -8,8 +10,10 @@ from sqlalchemy.orm import sessionmaker
 from telethon import types, utils
 
 from auto_reply.service import AccountAutoReplyService, is_outside_business_hours
+from auto_reply.greetings import account_greetings, validate_greetings
+from account_inbox.preferences import store_phrase_file
 from db.database import Base
-from db.models import Account, AccountAutoReplyState, UserAccount
+from db.models import Account, AccountAutoReplyState, AccountPrivateMessage, UserAccount
 
 
 class AccountAutoReplyTimeTests(unittest.TestCase):
@@ -59,9 +63,75 @@ class AccountAutoReplyServiceTests(unittest.IsolatedAsyncioTestCase):
         db.commit()
         db.close()
         self.service = AccountAutoReplyService()
+        self.enterContext(patch("db.crud_account_inbox.SessionLocal", self.Session))
+        self.enterContext(patch.object(self.service, "_record_sent_reply"))
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("account_inbox.media.PRIVATE_MEDIA_ROOT", Path(folder)))
 
     def tearDown(self):
         self.engine.dispose()
+
+    def test_legacy_config_and_validation(self):
+        with self.Session() as db:
+            account = db.get(Account, 1)
+            self.assertEqual(account_greetings(account), [{"text": "欢迎", "media": None}])
+            file = store_phrase_file(account, b"file", "file.pdf", "application/pdf")
+            validate_greetings([{"text": "", "media": file}], account)
+            with self.assertRaisesRegex(ValueError, "附件不存在"):
+                validate_greetings([{"media": file}], SimpleNamespace(owner_user_id=7, id=2))
+            with self.assertRaisesRegex(ValueError, "附件不存在"):
+                validate_greetings([{"media": file}], SimpleNamespace(owner_user_id=8, id=1))
+            with self.assertRaisesRegex(ValueError, "1024"):
+                validate_greetings([{"text": "文" * 1025, "media": file}], account)
+            with self.assertRaisesRegex(ValueError, "第 2 条"):
+                validate_greetings([{"text": "欢迎"}, {"text": "<b> </b>"}], account)
+
+    async def test_greeting_sequence_recovers_without_repeating_and_logs_media(self):
+        with self.Session.begin() as db:
+            account = db.get(Account, 1)
+            photo = store_phrase_file(account, b"photo", "photo.jpg", "image/jpeg")
+            video = store_phrase_file(account, b"video", "demo.mp4", "video/mp4")
+            account.away_enabled = False
+            account.greeting_messages = [
+                {"text": "欢迎"}, {"text": "", "media": photo},
+                {"text": "<b>视频</b>", "media": video}, {"text": "欢迎"},
+            ]
+        sent = []
+        failed = False
+
+        async def respond(text, parse_mode, file=None):
+            nonlocal failed
+            self.assertEqual(parse_mode, "html")
+            if file and not failed:
+                failed = True
+                raise RuntimeError("upload interrupted")
+            sent.append((text, file.name if file else None, file.read() if file else None))
+            return SimpleNamespace(id=len(sent), raw_text=text, date=datetime.now())
+
+        event = SimpleNamespace(respond=respond)
+        service = AccountAutoReplyService()
+        with patch("auto_reply.service.SessionLocal", self.Session):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                await service._reply(1, "123", event)
+            with self.Session() as db:
+                state = db.query(AccountAutoReplyState).one()
+                self.assertIsNone(state.greeting_sent_at)
+                self.assertEqual(len(state.greeting_progress), 1)
+            await AccountAutoReplyService()._reply(1, "123", event)
+            await self.service._reply(1, "123", event)
+        self.assertEqual(sent, [
+            ("欢迎", None, None), ("", "photo.jpg", b"photo"),
+            ("<b>视频</b>", "demo.mp4", b"video"), ("欢迎", None, None),
+        ])
+        with self.Session() as db:
+            state = db.query(AccountAutoReplyState).one()
+            self.assertTrue(state.greeting_sent_at)
+            self.assertFalse(state.greeting_progress)
+            messages = db.query(AccountPrivateMessage).order_by(AccountPrivateMessage.id).all()
+            self.assertEqual(len(messages), 4)
+            self.assertEqual(messages[1].media_type, "photo")
+            self.assertEqual(messages[2].media_name, "demo.mp4")
+            self.assertEqual(Path(messages[2].media_path).read_bytes(), b"video")
 
     async def test_greeting_once_and_away_rate_limit(self):
         event = SimpleNamespace(respond=AsyncMock())

@@ -762,7 +762,7 @@ const currentAccount = reactive({
   is_default: false,
   remark: "",
   greeting_enabled: false,
-  greeting_message: "",
+  greeting_messages: [],
   away_enabled: false,
   away_message: "",
   business_start_time: "09:00",
@@ -2147,7 +2147,7 @@ function resetCurrentAccount() {
   currentAccount.is_default = false
   currentAccount.remark = ""
   currentAccount.greeting_enabled = false
-  currentAccount.greeting_message = ""
+  currentAccount.greeting_messages = []
   currentAccount.away_enabled = false
   currentAccount.away_message = ""
   currentAccount.business_start_time = "09:00"
@@ -2186,7 +2186,7 @@ async function submitAccount(formData) {
 
   const autoReplyPayload = {
     greeting_enabled: currentAccount.greeting_enabled,
-    greeting_message: currentAccount.greeting_message,
+    greeting_messages: currentAccount.greeting_messages,
     away_enabled: currentAccount.away_enabled,
     away_message: currentAccount.away_message,
     business_start_time: currentAccount.business_start_time,
@@ -2231,13 +2231,6 @@ async function saveAccount(row) {
     username: row.username,
     enabled: row.enabled,
     remark: row.remark,
-    greeting_enabled: row.greeting_enabled,
-    greeting_message: row.greeting_message,
-    away_enabled: row.away_enabled,
-    away_message: row.away_message,
-    business_start_time: row.business_start_time,
-    business_end_time: row.business_end_time,
-    away_repeat_hours: row.away_repeat_hours,
   })
 
   ElMessage.success("账号状态已更新")

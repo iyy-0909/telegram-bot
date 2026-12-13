@@ -7,7 +7,7 @@ from sqlalchemy import DateTime
 from sqlalchemy import UniqueConstraint
 from datetime import datetime
 from db.database import Base
-from sqlalchemy import Column, Integer, String, Boolean, Text, DateTime
+from sqlalchemy import JSON
 
 class ChannelRule(Base):
     __tablename__ = "channel_rules"
@@ -53,6 +53,7 @@ class Account(Base):
     remark = Column(Text, default="")
     greeting_enabled = Column(Boolean, default=False)
     greeting_message = Column(Text, default="")
+    greeting_messages = Column(JSON, nullable=True)
     away_enabled = Column(Boolean, default=False)
     away_message = Column(Text, default="")
     business_start_time = Column(String, default="09:00")
@@ -72,6 +73,7 @@ class AccountAutoReplyState(Base):
     account_id = Column(Integer, nullable=False, index=True)
     telegram_user_id = Column(String, nullable=False, index=True)
     greeting_sent_at = Column(DateTime, nullable=True)
+    greeting_progress = Column(JSON, nullable=True)
     away_sent_at = Column(DateTime, nullable=True)
     last_incoming_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

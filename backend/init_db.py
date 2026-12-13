@@ -1,5 +1,6 @@
 import json
-import shutil
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote
@@ -108,9 +109,13 @@ def backup_database_if_needed(needs_migration, db_existed_before_check):
         return None
 
     backup_path = db_path.with_name(
-        f"{db_path.name}.bak_init_db_{datetime.now():%Y%m%d_%H%M%S}"
+        f"{db_path.name}.bak_init_db_{datetime.now():%Y%m%d_%H%M%S_%f}"
     )
-    shutil.copy2(db_path, backup_path)
+    # Include committed WAL pages before adding columns to existing accounts.
+    with closing(sqlite3.connect(str(db_path))) as source, closing(sqlite3.connect(str(backup_path))) as dest:
+        source.backup(dest)
+        if dest.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("数据库备份校验失败，已停止迁移")
     return backup_path
 
 

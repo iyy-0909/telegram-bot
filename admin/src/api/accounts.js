@@ -25,6 +25,12 @@ export function updateAccount(id, data) {
   return axios.put(`${API}/api/accounts/${id}`, data)
 }
 
+export function uploadPhraseMedia(accountId, file) {
+  const data = new FormData()
+  data.append("file", file)
+  return axios.post(`${API}/api/accounts/${accountId}/reply-settings/media`, data, { timeout: 120000 })
+}
+
 export function removeAccount(id) {
   return axios.delete(`${API}/api/accounts/${id}`)
 }

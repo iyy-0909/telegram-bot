@@ -70,7 +70,7 @@
       <el-table-column label="自动回复" width="145">
         <template #default="{ row }">
           <div class="reply-tags">
-            <el-tag v-if="row.greeting_enabled" type="success" size="small">问候</el-tag>
+            <el-tag v-if="row.greeting_enabled" type="success" size="small">问候 {{ row.greeting_messages?.length || 1 }} 条</el-tag>
             <el-tag v-if="row.away_enabled" type="warning" size="small">离线</el-tag>
             <span v-if="!row.greeting_enabled && !row.away_enabled">未开启</span>
           </div>

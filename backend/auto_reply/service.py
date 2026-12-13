@@ -1,10 +1,17 @@
 import asyncio
+import hashlib
+import io
+import json
+from collections import Counter
 from contextlib import suppress
 from datetime import datetime, timedelta
 
 from telethon import events
 
+from account_inbox.media import media_type_from_filename
+from account_inbox.preferences import phrase_file
 from auth.runtime_access import get_owner_runtime_access
+from auto_reply.greetings import account_greetings
 from bot.logger import logger
 from db.database import SessionLocal
 from db.models import Account, AccountAutoReplyState
@@ -125,10 +132,10 @@ class AccountAutoReplyService:
             if not access.allowed:
                 return
 
-            greeting_text = (account.greeting_message or "").strip()
+            greetings = account_greetings(account) if account.greeting_enabled else []
             away_text = (account.away_message or "").strip()
             if not (
-                (account.greeting_enabled and greeting_text)
+                greetings
                 or (account.away_enabled and away_text)
             ):
                 return
@@ -143,21 +150,21 @@ class AccountAutoReplyService:
             )
             if not state:
                 state = AccountAutoReplyState(
+                    owner_user_id=account.owner_user_id,
                     account_id=account_id,
                     telegram_user_id=telegram_user_id,
                 )
                 db.add(state)
 
             now = datetime.now()
-            if account.greeting_enabled and greeting_text and not state.greeting_sent_at:
-                sent = await event.respond(greeting_text, parse_mode="html")
-                state.greeting_sent_at = now
-                db.commit()
-                self._record_sent_reply(account, telegram_user_id, sent)
+            if greetings and not state.greeting_sent_at:
+                if not await self._send_greetings(db, account, state, event, greetings):
+                    return
                 logger.info(
-                    "已发送账号问候消息 | account_id=%s | telegram_user_id=%s",
+                    "已发送账号问候消息 | account_id=%s | telegram_user_id=%s | count=%s",
                     account_id,
                     telegram_user_id,
+                    len(greetings),
                 )
 
             repeat_hours = max(1, int(account.away_repeat_hours or 12))
@@ -189,8 +196,57 @@ class AccountAutoReplyService:
         finally:
             db.close()
 
+    async def _send_greetings(self, db, account, state, event, greetings):
+        # Track successful items, not just an offset: the list may be edited
+        # between a failed upload and the next incoming private message.
+        completed = Counter(state.greeting_progress or [])
+        progress = []
+        pending = []
+        for item in greetings:
+            key = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+            if completed[key]:
+                completed[key] -= 1
+                progress.append(key)
+            else:
+                pending.append((key, item))
+
+        for index, (key, item) in enumerate(pending):
+            if index and (not account.enabled or not account.greeting_enabled or account_greetings(account) != greetings):
+                return False
+            media = item.get("media")
+            text = item["text"].strip()
+            history = {}
+            if media:
+                path = phrase_file(account, media["ref"])
+                history = dict(
+                    media_type=media_type_from_filename(media["name"], media["mime"]),
+                    media_name=media["name"], media_mime_type=media["mime"],
+                    media_path=str(path), media_size=path.stat().st_size,
+                )
+                # Files are stored by digest; Telethon uses the stream name to detect photos/video.
+                with io.FileIO(path, "r") as stream:
+                    stream.name = media["name"]
+                    sent = await event.respond(text, file=stream, parse_mode="html")
+            else:
+                sent = await event.respond(text, parse_mode="html")
+            if not getattr(sent, "id", None):
+                raise RuntimeError("Telegram 未返回问候消息编号")
+            progress.append(key)
+            if index == len(pending) - 1:
+                state.greeting_sent_at = datetime.now()
+                state.greeting_progress = None
+            else:
+                state.greeting_progress = list(progress)
+            db.commit()
+            self._record_sent_reply(account, state.telegram_user_id, sent, **history)
+        if not pending:
+            state.greeting_sent_at = datetime.now()
+            state.greeting_progress = None
+            db.commit()
+        return True
+
     @staticmethod
-    def _record_sent_reply(account, peer_id, message):
+    def _record_sent_reply(account, peer_id, message, **media):
         from db.crud_account_inbox import upsert_private_message
 
         if message and message.id:
@@ -198,7 +254,7 @@ class AccountAutoReplyService:
                 upsert_private_message(account=account, telegram_user_id=peer_id,
                                        telegram_message_id=message.id, direction="outgoing",
                                        sender_name=account.name, text=message.raw_text or "",
-                                       sent_at=message.date)
+                                       sent_at=message.date, **media)
             except Exception as exc:
                 # Telegram accepted the reply. History reconciliation can recover it without resending.
                 logger.warning("private auto-reply sync deferred | account_id=%s | error=%s",

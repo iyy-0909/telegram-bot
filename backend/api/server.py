@@ -133,6 +133,7 @@ from db.models import Account, AiPromptTemplate, BotAccount, ContentTemplate, Us
 from accounts.manager import account_manager
 from account_inbox import account_inbox_service
 from account_inbox.preferences import get_preferences, save_preferences, phrase_file, store_phrase_file
+from auto_reply.greetings import account_greetings, validate_greetings
 from account_inbox.media import MAX_PRIVATE_MEDIA_BYTES, PrivateMediaError, resolve_media_path
 from init_db import ensure_defaults_for_owner
 from bot.channel_utils import normalize_channel_identifier, normalize_channel_list_json
@@ -1056,6 +1057,17 @@ class ContentTemplateRuleUpdate(BaseModel):
     items: Optional[List[ContentTemplateRuleItem]] = None
 
 
+class PhraseMedia(BaseModel):
+    ref: str = Field(pattern=r"^[0-9a-f]{64}$")
+    name: str = Field(min_length=1, max_length=180, pattern=r"^[^/\\:\x00-\x1f]+$")
+    mime: str = Field(max_length=160, pattern=r"^[\w.+-]+/[\w.+-]+$")
+
+
+class GreetingMessage(BaseModel):
+    text: str = Field(default="", max_length=4096)
+    media: Optional[PhraseMedia] = None
+
+
 class AccountCreate(BaseModel):
     name: str
     username: str = ""
@@ -1064,6 +1076,7 @@ class AccountCreate(BaseModel):
     is_default: bool = False
     greeting_enabled: bool = False
     greeting_message: str = ""
+    greeting_messages: Optional[List[GreetingMessage]] = Field(default=None, max_length=10)
     away_enabled: bool = False
     away_message: str = ""
     business_start_time: str = "09:00"
@@ -1081,6 +1094,7 @@ class AccountUpdate(BaseModel):
     is_default: Optional[bool] = None
     greeting_enabled: bool = False
     greeting_message: str = ""
+    greeting_messages: Optional[List[GreetingMessage]] = Field(default=None, max_length=10)
     away_enabled: bool = False
     away_message: str = ""
     business_start_time: str = "09:00"
@@ -1109,12 +1123,6 @@ class AccountLoginVerify(BaseModel):
     login_id: str
     code: str
     password: str = ""
-
-
-class PhraseMedia(BaseModel):
-    ref: str = Field(pattern=r"^[0-9a-f]{64}$")
-    name: str = Field(min_length=1, max_length=180, pattern=r"^[^/\\:\x00-\x1f]+$")
-    mime: str = Field(max_length=160, pattern=r"^[\w.+-]+/[\w.+-]+$")
 
 
 class AccountPrivateMessageCreate(BaseModel):
@@ -1834,6 +1842,7 @@ def account_to_dict(account):
         "remark": account.remark,
         "greeting_enabled": bool(getattr(account, "greeting_enabled", False)),
         "greeting_message": getattr(account, "greeting_message", "") or "",
+        "greeting_messages": account_greetings(account),
         "away_enabled": bool(getattr(account, "away_enabled", False)),
         "away_message": getattr(account, "away_message", "") or "",
         "business_start_time": getattr(account, "business_start_time", "09:00") or "09:00",
@@ -4261,6 +4270,32 @@ def accounts():
     ]
 
 
+def greeting_updates(data, account=None):
+    current = account_greetings(account)
+    enabled = (data.greeting_enabled if "greeting_enabled" in data.model_fields_set
+               else getattr(account, "greeting_enabled", False))
+    if data.greeting_messages is not None:
+        items = [item.model_dump() for item in data.greeting_messages]
+    elif "greeting_message" in data.model_fields_set:
+        # Legacy clients echo the first text even on a simple status change.
+        text = data.greeting_message.strip()
+        if current and text == current[0]["text"].strip():
+            items = current
+        else:
+            items = [{"text": text, "media": None}] if text else []
+    else:
+        items = current
+    if enabled and not items:
+        raise HTTPException(400, "启用问候消息后，请至少添加一条消息")
+    if items == current and (not enabled or getattr(account, "greeting_enabled", False)):
+        return {}
+    try:
+        validate_greetings(items, account)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"greeting_messages": items, "greeting_message": items[0]["text"] if items else ""}
+
+
 @app.post("/api/accounts")
 def add_account(data: AccountCreate):
     account = create_account(
@@ -4270,7 +4305,7 @@ def add_account(data: AccountCreate):
         remark=data.remark,
         is_default=data.is_default,
         greeting_enabled=data.greeting_enabled,
-        greeting_message=data.greeting_message,
+        **greeting_updates(data),
         away_enabled=data.away_enabled,
         away_message=data.away_message,
         business_start_time=data.business_start_time,
@@ -4511,7 +4546,9 @@ async def api_generate_account_private_ai_reply(account_id: int, peer_id: int):
 
 @app.put("/api/accounts/{account_id}")
 def edit_account(account_id: int, data: AccountUpdate):
-    updates = data.dict(exclude_unset=True)
+    updates = data.model_dump(exclude_unset=True, exclude={"greeting_message", "greeting_messages"})
+    if data.model_fields_set & {"greeting_enabled", "greeting_message", "greeting_messages"}:
+        updates.update(greeting_updates(data, require_visible_account(account_id)))
     for write_only_field in ("proxy",):
         value = updates.get(write_only_field)
         if value is None or (isinstance(value, str) and not value.strip()):
