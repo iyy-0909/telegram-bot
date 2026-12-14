@@ -279,7 +279,18 @@
       :show-close="!catchupSubmitting" destroy-on-close
     >
       <p>任务：{{ catchupPlan.task_name || '当前监听任务' }}</p>
-      <p>检测到可补齐 {{ catchupPlan.catchup_count }} 条内容，仅发送各目标缺少的内容。</p>
+      <p>可补齐 {{ catchupPlan.catchup_count }} 条 · 已选 {{ catchupForm.limit || 0 }} 条</p>
+      <el-table :data="catchupSelection" max-height="162" size="small" border>
+        <el-table-column label="源消息" prop="source_message_id" width="76" />
+        <el-table-column label="待补目标">
+          <template #default="{ row }">
+            <div v-for="target in row.targets" :key="target" style="overflow-wrap: anywhere">
+              {{ target }}
+              <el-tag v-if="row.failed_targets?.includes(target)" size="small" type="warning">失败重试</el-tag>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
       <el-form ref="catchupFormRef" :model="catchupForm" label-position="top" :disabled="catchupSubmitting">
         <el-form-item label="补齐条数" prop="limit" :rules="[{ required: true, type: 'integer', min: 1, max: catchupPlan.catchup_count, message: '请输入可补齐范围内的整数', trigger: 'change' }]">
           <el-input-number v-model="catchupForm.limit" :min="1" :max="catchupPlan.catchup_count" :precision="0" controls-position="right" aria-label="补齐条数" style="width: 100%" />
@@ -1957,6 +1968,12 @@ const catchupPlan = ref({ catchup_count: 1 })
 const catchupFormRef = ref(null)
 const catchupForm = reactive({ limit: 1, interval_seconds: 60 })
 const catchupError = ref("")
+const catchupSelection = computed(() => {
+  const { items, selection_order } = catchupPlan.value
+  const limit = catchupForm.limit
+  if (!items || !limit) return []
+  return selection_order === "latest" ? items.slice(-limit) : items.slice(0, limit)
+})
 
 async function checkListenerCatchupHandlerV2(id) {
   if (catchupCheckingId.value !== null || catchupVisible.value) return
@@ -1990,9 +2007,20 @@ async function submitListenerCatchup() {
   try {
     const res = await catchupLatestListenerMessage(catchupTaskId.value, {
       background: true,
+      plan_id: catchupPlan.value.plan_id,
       limit: catchupForm.limit,
       interval_seconds: catchupForm.interval_seconds,
     })
+    if (res.data?.plan) {
+      const plan = res.data.plan
+      if (!plan.catchup_count) {
+        catchupVisible.value = false
+        ElMessage.info(res.data.message)
+        return
+      }
+      catchupPlan.value = plan
+      catchupForm.limit = Math.min(catchupForm.limit, plan.catchup_count)
+    }
     if (!res.data?.ok) throw new Error(res.data?.message || "补齐任务提交失败")
     catchupVisible.value = false
     ElMessage.success(`补齐任务已加入队列，内容间隔 ${catchupForm.interval_seconds} 秒`)

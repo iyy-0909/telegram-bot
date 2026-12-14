@@ -1,0 +1,58 @@
+:is(.listener-table, .clone-table) .cell {
+  min-width: 0;
+}
+
+@media (max-width: 1280px) {
+  :is(.listener-table, .clone-table) :is(.el-table__header-wrapper, colgroup) {
+    display: none;
+  }
+  :is(.listener-table, .clone-table) .el-table__body,
+  :is(.listener-table, .clone-table) .el-table__body-wrapper .el-scrollbar__view {
+    width: 100% !important;
+  }
+  :is(.listener-table, .clone-table) .el-table__body tbody {
+    display: block;
+  }
+  :is(.listener-table, .clone-table) .el-table__row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: center;
+    border-bottom: 1px solid var(--el-border-color);
+    padding: 8px;
+  }
+  :is(.listener-table, .clone-table) .el-table__row td.el-table__cell {
+    display: block;
+    border: 0;
+    padding: 4px 0;
+    background: transparent;
+  }
+  :is(.listener-table, .clone-table) .el-table__row td:last-child {
+    grid-column: 1 / -1;
+  }
+  :is(.listener-table, .clone-table) td:not(:last-child) .cell::before {
+    display: block;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--el-text-color-secondary);
+  }
+  :is(.listener-table, .clone-table) td:nth-child(2) .cell::before { content: "源频道"; }
+  :is(.listener-table, .clone-table) td:nth-child(3) .cell::before { content: "目标频道"; }
+  .listener-table td:nth-child(4) .cell::before { content: "状态 / 最后监听"; }
+  .listener-table td:nth-child(5) .cell::before { content: "最近动作"; }
+  .listener-table td:nth-child(5) { grid-column: span 2; }
+  .clone-table td:nth-child(4) .cell::before { content: "状态"; }
+  .clone-table td:nth-child(5) .cell::before { content: "执行进程"; }
+  .clone-table td:nth-child(6) .cell::before { content: "克隆后监听"; }
+  :is(.listener-table, .clone-table) .el-table__row .action-buttons {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 540px) {
+  :is(.listener-table, .clone-table) .el-table__row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 6px 0;
+  }
+  :is(.listener-table, .clone-table) .el-table__row td:first-child,
+  .clone-table td:nth-child(6) { grid-column: 1 / -1; }
+  .listener-table td:nth-child(5) { grid-column: auto; }
+}

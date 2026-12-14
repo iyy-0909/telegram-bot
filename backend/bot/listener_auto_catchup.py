@@ -1,6 +1,4 @@
 import asyncio
-import copy
-import json
 import time
 
 from bot.listener_catchup import (
@@ -22,7 +20,7 @@ def is_listener_catchup_running(task_id):
     return bool(worker and not worker.done())
 
 
-def start_listener_catchup_background(task, *, force, limit, queue_item_id, interval_seconds=60):
+def start_listener_catchup_background(task, *, force, limit, queue_item_id, interval_seconds=60, selected_items=None):
     task_id = int(task.id)
     if is_listener_catchup_running(task_id):
         return None
@@ -30,6 +28,7 @@ def start_listener_catchup_background(task, *, force, limit, queue_item_id, inte
     worker = asyncio.create_task(
         run_listener_catchup_background(
             task,
+            selected_items=selected_items,
             force=force,
             limit=limit,
             queue_item_id=queue_item_id,
@@ -79,8 +78,12 @@ async def catchup_latest_listener_message(
     limit=MAX_AUTO_CATCHUP_ITEMS,
     queue_item_id=None,
     interval_seconds=60,
+    selected_items=None,
 ):
-    plan = await build_listener_catchup_plan(task, limit=limit or MAX_AUTO_CATCHUP_ITEMS)
+    if selected_items is None:
+        plan = await build_listener_catchup_plan(task, limit=limit or MAX_AUTO_CATCHUP_ITEMS)
+    else:
+        plan = {"ok": True, "_pending_items": selected_items}
 
     if not plan.get("ok"):
         safe_plan_message = redact_sensitive_text(
@@ -185,15 +188,12 @@ async def catchup_latest_listener_message(
             prepared["_raw_text"] = raw_text
             prepared["_source_payload"] = source_payload
 
-            catchup_task = copy.copy(task)
-            catchup_task.target_channels = json.dumps(
-                needed_targets,
-                ensure_ascii=False,
-            )
-
+            failures = []
             sent = await send_prepared_to_tasks(
                 prepared=prepared,
-                tasks=[catchup_task],
+                tasks=[task],
+                allowed_targets=needed_targets,
+                failed_targets=failures,
                 source_message_id=source_message_id,
                 grouped_id=grouped_id,
                 force=force_send,
@@ -202,8 +202,11 @@ async def catchup_latest_listener_message(
             )
 
             if sent:
-                sent_count += 1
                 next_content_at = time.monotonic() + interval_seconds
+            if failures:
+                failed_count += 1
+            elif sent:
+                sent_count += 1
             else:
                 skipped_count += 1
 
@@ -211,8 +214,11 @@ async def catchup_latest_listener_message(
                 "source_message_id": source_message_id,
                 "grouped_id": str(grouped_id) if grouped_id else None,
                 "targets": needed_targets,
-                "ok": bool(sent),
-                "message": "已补齐发送" if sent else "未发送，可能已去重、发送失败或内容被过滤",
+                "ok": bool(sent) and not failures,
+                "failed_targets": failures,
+                "message": "发送失败：" + "、".join(failures) if failures else (
+                    "已补齐发送" if sent else "已跳过，内容被过滤、目标停用或已发送"
+                ),
             })
 
         except Exception as e:
@@ -272,10 +278,11 @@ async def catchup_latest_listener_message(
     return result
 
 
-async def run_listener_catchup_background(task, *, force, limit, queue_item_id, interval_seconds=60):
+async def run_listener_catchup_background(task, *, force, limit, queue_item_id, interval_seconds=60, selected_items=None):
     try:
         return await catchup_latest_listener_message(
             task,
+            selected_items=selected_items,
             force=force,
             limit=limit,
             queue_item_id=queue_item_id,

@@ -52,6 +52,9 @@ const STATUS_MAP = {
   prepared: { label: "准备", type: "primary" },
   received: { label: "收到", type: "primary" },
   account_error: { label: "账号异常", type: "danger" },
+  unregistered: { label: "未注册", type: "danger" },
+  waiting_clone: { label: "等待克隆", type: "info" },
+  partial: { label: "部分失败", type: "warning" },
   bot_error: { label: "Bot 异常", type: "danger" },
   permission_error: { label: "权限异常", type: "danger" },
 }

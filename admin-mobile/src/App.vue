@@ -70,15 +70,16 @@
           <TaskCard
             :title="item.name || `监听任务 #${item.id}`"
             :subtitle="item.source_channel"
-            :status="item.status"
+            :status="item.runtime_status || item.status"
+            :status-label="item.runtime_label"
             :enabled="item.enabled"
             :meta="[
               ['任务 ID', item.id],
               ['目标频道', channelLine(item.target_channels)],
-              ['运行状态', compactText(item.status)],
+              ['运行状态', compactText(item.runtime_label || item.status)],
               ['启用状态', enabledLabel(item.enabled)],
-              ['最后监听', formatDate(item.last_received_at)],
-              ['最近动作', compactText(item.last_action || item.recent_action)],
+              ['最后监听', formatListenerTime(item.last_received_at)],
+              ['最近动作', compactText(item.latest_event?.message || item.last_action || item.recent_action)],
               ['账号 / Bot', `${compactText(item.account_name || item.account_id)} / ${compactText(item.bot_name || item.bot_id)}`],
               ['只监听内容', channelLine(item.listen_required_keywords)],
               ['过滤词', channelLine(item.blocked_keywords)],
@@ -88,10 +89,10 @@
             ]"
           >
             <request-button size="small" type="primary" plain @click="openEdit('listener', item)">编辑</request-button>
-            <request-button size="small" :type="item.enabled ? 'warning' : 'success'" plain @click="toggleListener(item)">
+            <request-button size="small" :type="item.enabled ? 'warning' : 'success'" plain :disabled="item.runtime_status === 'waiting_clone'" @click="toggleListener(item)">
               {{ item.enabled ? "停止" : "启动" }}
             </request-button>
-            <request-button size="small" plain :loading="catchupCheckingId === item.id" :disabled="catchupVisible || catchupCheckingId !== null" @click="catchupListener(item)">补齐</request-button>
+            <request-button size="small" plain :loading="catchupCheckingId === item.id" :disabled="!item.enabled || item.runtime_status === 'account_error' || catchupVisible || catchupCheckingId !== null" @click="catchupListener(item)">补齐</request-button>
             <request-button size="small" type="danger" plain @click="removeItem('listener', item)">删除</request-button>
           </TaskCard>
         </template>
@@ -342,7 +343,18 @@
       :show-close="!catchupSubmitting" destroy-on-close
     >
       <p>任务：{{ catchupPlan.task_name || '当前监听任务' }}</p>
-      <p>检测到可补齐 {{ catchupPlan.catchup_count }} 条内容，仅发送各目标缺少的内容。</p>
+      <p>可补齐 {{ catchupPlan.catchup_count }} 条 · 已选 {{ catchupForm.limit || 0 }} 条</p>
+      <el-table :data="catchupSelection" max-height="162" size="small" border>
+        <el-table-column label="源消息" prop="source_message_id" width="76" />
+        <el-table-column label="待补目标">
+          <template #default="{ row }">
+            <div v-for="target in row.targets" :key="target" style="overflow-wrap: anywhere">
+              {{ target }}
+              <el-tag v-if="row.failed_targets?.includes(target)" size="small" type="warning">失败重试</el-tag>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
       <el-form ref="catchupFormRef" :model="catchupForm" label-position="top" :disabled="catchupSubmitting">
         <el-form-item label="补齐条数" prop="limit" :rules="[{ required: true, type: 'integer', min: 1, max: catchupPlan.catchup_count, message: '请输入可补齐范围内的整数', trigger: 'change' }]">
           <el-input-number v-model="catchupForm.limit" :min="1" :max="catchupPlan.catchup_count" :precision="0" controls-position="right" aria-label="补齐条数" style="width: 100%" />
@@ -465,6 +477,7 @@ import {
   compactText,
   enabledLabel,
   formatDate,
+  formatListenerTime,
   sourceTypeLabel,
 } from "./utils/format"
 import { matchesRow, searchRows } from "./utils/search"
@@ -1682,6 +1695,12 @@ const catchupPlan = ref({ catchup_count: 1 })
 const catchupFormRef = ref(null)
 const catchupForm = reactive({ limit: 1, interval_seconds: 60 })
 const catchupError = ref("")
+const catchupSelection = computed(() => {
+  const { items, selection_order } = catchupPlan.value
+  const limit = catchupForm.limit
+  if (!items || !limit) return []
+  return selection_order === "latest" ? items.slice(-limit) : items.slice(0, limit)
+})
 
 async function catchupListener(item) {
   const id = item.id
@@ -1716,9 +1735,20 @@ async function submitListenerCatchup() {
   try {
     const res = await catchupListenerTask(catchupTaskId.value, {
       background: true,
+      plan_id: catchupPlan.value.plan_id,
       limit: catchupForm.limit,
       interval_seconds: catchupForm.interval_seconds,
     })
+    if (res.data?.plan) {
+      const plan = res.data.plan
+      if (!plan.catchup_count) {
+        catchupVisible.value = false
+        ElMessage.info(res.data.message)
+        return
+      }
+      catchupPlan.value = plan
+      catchupForm.limit = Math.min(catchupForm.limit, plan.catchup_count)
+    }
     if (!res.data?.ok) throw new Error(res.data?.message || "补齐任务提交失败")
     catchupVisible.value = false
     ElMessage.success(`补齐任务已加入队列，内容间隔 ${catchupForm.interval_seconds} 秒`)
@@ -2189,7 +2219,7 @@ const HomePage = defineComponent({
             metric("系统状态", props.status?.status || "unknown"),
             metric("排队任务", stats.waiting_count || 0),
             metric("克隆运行中", stats.clone_running_count || 0),
-            metric("启用监听", stats.listener_enabled_count || 0),
+            metric("运行中监听", stats.listener_active_count ?? stats.listener_enabled_count ?? 0),
           ]),
         ]),
         sectionList("排队任务", waiting, waitingKeyword.value.trim() ? "没有匹配的排队任务" : "暂无排队任务", (item) =>
@@ -2276,6 +2306,7 @@ const ListPage = defineComponent({
 
 const TaskCard = defineComponent({
   props: {
+    statusLabel: String,
     title: String,
     subtitle: String,
     status: [String, Boolean],
@@ -2298,7 +2329,7 @@ const TaskCard = defineComponent({
         h("div", { class: "card-side" }, [
           h(StatusPill, {
             status: props.status,
-            label: typeof props.enabled === "boolean" ? enabledLabel(props.enabled) : "",
+            label: props.statusLabel || (typeof props.enabled === "boolean" ? enabledLabel(props.enabled) : ""),
           }),
           h("span", {
             class: "card-toggle",

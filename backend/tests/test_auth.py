@@ -251,7 +251,8 @@ class AuthSecurityTests(unittest.TestCase):
 
         with (
             patch.object(server.runtime_queue_state, "snapshot", return_value=queue_snapshot),
-            patch.object(server, "get_all_listener_tasks", return_value=[SimpleNamespace(enabled=True)]),
+            patch.object(server, "get_all_listener_tasks", return_value=[SimpleNamespace(id=7, account_id=13, enabled=True)]),
+            patch.object(server, "listener_states", return_value={7: {"runtime_status": "unregistered"}}),
             patch.object(server, "get_all_clone_tasks", return_value=[]),
             patch.object(server, "get_all_accounts", return_value=[SimpleNamespace(id=13)]),
             patch.object(server.clone_manager, "snapshot", return_value=clone_snapshot),

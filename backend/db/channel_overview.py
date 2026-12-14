@@ -26,6 +26,30 @@ from utils.redaction import redact_sensitive_text
 TASK_MODELS = {"listener": ListenerTask, "clone": CloneTask}
 
 
+def disabled_target_keys(task_type, task, session_factory=SessionLocal):
+    """Match both current identifiers and the stable link for a renamed channel."""
+    owner = getattr(task, "owner_user_id", None)
+    if not owner:
+        return set()
+    with session_factory() as db:
+        disabled = db.query(MyChannel.id, MyChannel.username, MyChannel.chat_id).filter(
+            MyChannel.owner_user_id == owner,
+            MyChannel.status == "disabled",
+        ).all()
+        if not disabled:
+            return set()
+        keys = set(_channel_index(disabled))
+        links = db.query(TaskChannelLink.channel_value).filter(
+            TaskChannelLink.owner_user_id == owner,
+            TaskChannelLink.my_channel_id.in_([row.id for row in disabled]),
+            TaskChannelLink.task_type == task_type,
+            TaskChannelLink.task_id == task.id,
+            TaskChannelLink.role == "target",
+        )
+        keys.update(channel_identifier_key(value) for value, in links)
+        return keys
+
+
 def _channel_index(channels):
     index = defaultdict(set)
     for channel in channels:
@@ -174,7 +198,7 @@ def latest_submissions_by_channel(db, channel_ids):
             "review_status": row.review_status or "unknown",
             "collection_status": row.collection_status or "unknown",
             "block_status": row.block_status or "unknown",
-            "is_current": bool(row.is_current),
+            "is_current": row.collection_status == "collected" and row.block_status != "blocked",
             "last_error": redact_sensitive_text(row.last_error),
             "last_checked_at": str(row.last_checked_at or ""),
             "submitted_at": str(row.submitted_at or ""),

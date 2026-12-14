@@ -1,13 +1,20 @@
+import hashlib
+import json
+
 from sqlalchemy import func
 
 from accounts.manager import account_manager
+from bot.channel_utils import channel_identifier_key, is_same_channel_identifier
+from bot.clone_send_events import delivered_targets
+from bot.listener_delivery import HANDLED, delivery_evidence, delivery_state
+from db.channel_overview import disabled_target_keys
 from bot.content_processor import get_message_text, process_content_async
 from bot.logger import logger
 from bot.sender import cleanup_prepared, prepare_album, prepare_single_message
 from db.crud_bot import normalize_target_channel
 from db.crud_listener import parse_target_channels
 from db.database import SessionLocal
-from db.models import ListenerSendEvent
+from db.models import ListenerSendEvent, ListenerSentMessage
 from utils.redaction import redact_sensitive_text
 
 
@@ -73,8 +80,13 @@ async def get_recent_source_content_items(client, channel, limit=1):
     limit = max(min(int(limit or 1), 100), 1)
     fetch_limit = max(limit * 20, 20)
     recent_messages = []
+    groups = set()
 
     async for message in client.iter_messages(channel, limit=fetch_limit):
+        key = ("album", message.grouped_id) if getattr(message, "grouped_id", None) else ("single", message.id)
+        if key not in groups and len(groups) >= limit:
+            break
+        groups.add(key)
         recent_messages.append(message)
 
     items = []
@@ -118,6 +130,7 @@ async def get_source_content_items_after(client, channel, after_message_id=0, li
     after_message_id = max(int(after_message_id or 0), 0)
     limit = max(min(int(limit or MAX_AUTO_CATCHUP_ITEMS), MAX_AUTO_CATCHUP_ITEMS), 1)
     messages = []
+    groups = set()
 
     async for message in client.iter_messages(
         channel,
@@ -125,6 +138,10 @@ async def get_source_content_items_after(client, channel, after_message_id=0, li
         limit=limit * 20,
         reverse=True,
     ):
+        key = ("album", message.grouped_id) if getattr(message, "grouped_id", None) else ("single", message.id)
+        if key not in groups and len(groups) >= limit:
+            break
+        groups.add(key)
         messages.append(message)
 
     items = []
@@ -167,7 +184,7 @@ def target_lookup_keys(target):
     return [key for key in keys if key]
 
 
-def get_last_success_by_target(task_id, targets):
+def get_last_success_by_target(task_id, targets, task=None):
     db = SessionLocal()
     result = {}
 
@@ -178,7 +195,7 @@ def get_last_success_by_target(task_id, targets):
                 result[target] = None
                 continue
 
-            event = (
+            query = (
                 db.query(ListenerSendEvent)
                 .filter(
                     ListenerSendEvent.task_id == task_id,
@@ -186,12 +203,29 @@ def get_last_success_by_target(task_id, targets):
                     ListenerSendEvent.source_message_id.isnot(None),
                     func.lower(func.trim(ListenerSendEvent.target)).in_(keys),
                 )
-                .order_by(
+            )
+            if task is not None:
+                query = query.filter(
+                    ListenerSendEvent.source_channel == task.source_channel,
+                    ListenerSendEvent.owner_user_id == task.owner_user_id,
+                    ListenerSendEvent.created_at >= task.created_at,
+                )
+            event = (
+                query.order_by(
                     ListenerSendEvent.source_message_id.desc(),
                     ListenerSendEvent.id.desc(),
                 )
                 .first()
             )
+            if task is not None:
+                receipt = db.query(ListenerSentMessage).filter(
+                    ListenerSentMessage.listener_task_id == task_id,
+                    ListenerSentMessage.owner_user_id == task.owner_user_id,
+                    ListenerSentMessage.created_at >= task.created_at,
+                    func.lower(ListenerSentMessage.target_channel).in_(keys),
+                ).order_by(ListenerSentMessage.source_message_id.desc()).first()
+                if receipt and (not event or receipt.source_message_id > event.source_message_id):
+                    event = receipt
             result[target] = event
 
         return result
@@ -215,18 +249,25 @@ def build_target_states(task, targets, last_success_map):
     return states
 
 
-def targets_needing_item(target_states, source_message_id):
-    targets = []
-
+def targets_needing_item(target_states, item, evidence):
+    needed = []
     for state in target_states:
-        last_id = state.get("last_source_message_id") or 0
-        if int(source_message_id or 0) > int(last_id or 0):
-            targets.append(state["target"])
-
-    return targets
+        target = state["target"]
+        status, _ = delivery_state(evidence, target, item)
+        if status in HANDLED:
+            continue
+        # Do not turn a new task into a historical clone. Earlier gaps need
+        # evidence of a failed attempt or a prior successful delivery.
+        first = state.get("first_source_message_id")
+        if first and item["source_message_id"] < first and status == "missing":
+            continue
+        needed.append(target)
+    return needed
 
 
 async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
+    if not getattr(task, "enabled", True):
+        return {"ok": False, "message": "任务未启用，无法补齐", "items": [], "targets": []}
     client = account_manager.get_client(task.account_id)
 
     if not client:
@@ -237,20 +278,50 @@ async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
             "items": [],
         }
 
-    targets = parse_target_channels(task.target_channels)
+    disabled = disabled_target_keys("listener", task, SessionLocal)
+    targets = [t for t in parse_target_channels(task.target_channels)
+               if channel_identifier_key(t) not in disabled]
 
     if not targets:
         return {
             "ok": False,
-            "message": "目标频道为空",
+            "message": "没有可用目标频道，请检查频道是否已停用",
             "targets": [],
             "items": [],
         }
 
-    last_success_map = get_last_success_by_target(task.id, targets)
+    limit = max(1, min(int(limit), MAX_AUTO_CATCHUP_ITEMS))
+    last_success_map = get_last_success_by_target(task.id, targets, task)
     target_states = build_target_states(task, targets, last_success_map)
+    # Look behind the high-water mark for unresolved holes. Keep the window
+    # bounded even if the listener has been running for years.
+    with SessionLocal() as db:
+        for state in target_states:
+            keys = target_lookup_keys(state["target"])
+            if not state["last_source_message_id"]:
+                continue
+            recent = db.query(ListenerSentMessage.source_message_id).filter(
+                ListenerSentMessage.listener_task_id == task.id,
+                ListenerSentMessage.owner_user_id == task.owner_user_id,
+                ListenerSentMessage.created_at >= task.created_at,
+                func.lower(ListenerSentMessage.target_channel).in_(keys),
+            ).order_by(ListenerSentMessage.source_message_id.desc()).limit(100).all()
+            first = recent[-1][0] if recent else state["last_source_message_id"]
+            # Leave room for new posts even when successful receipts are sparse.
+            lower_bound = max(1, state["last_source_message_id"] - 250)
+            failed = db.query(func.min(ListenerSendEvent.source_message_id)).filter(
+                ListenerSendEvent.task_id == task.id,
+                ListenerSendEvent.owner_user_id == task.owner_user_id,
+                ListenerSendEvent.source_channel == task.source_channel,
+                ListenerSendEvent.created_at >= task.created_at,
+                ListenerSendEvent.event_type.in_(("failed", "error")),
+                func.lower(ListenerSendEvent.target).in_(keys),
+                ListenerSendEvent.source_message_id >= lower_bound,
+            ).scalar()
+            state["first_source_message_id"] = first
+            state["scan_after"] = max(lower_bound, min(first, failed or first)) - 1
     known_last_ids = [
-        int(state["last_source_message_id"])
+        int(state["scan_after"])
         for state in target_states
         if state.get("last_source_message_id")
     ]
@@ -261,18 +332,18 @@ async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
     )
 
     try:
-        if after_message_id:
+        if len(known_last_ids) == len(target_states):
             content_items = await get_source_content_items_after(
                 client,
                 task.source_channel,
                 after_message_id=after_message_id,
-                limit=limit,
+                limit=MAX_AUTO_CATCHUP_ITEMS,
             )
         else:
             content_items = await get_recent_source_content_items(
                 client,
                 task.source_channel,
-                limit=limit,
+                limit=100,
             )
     except Exception as e:
         safe_error = redact_sensitive_text(e)
@@ -288,10 +359,12 @@ async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
         }
 
     pending_items = []
+    with SessionLocal() as db:
+        evidence = delivery_evidence(db, task, content_items)
 
     for item in content_items:
         source_message_id = item["source_message_id"]
-        needed_targets = targets_needing_item(target_states, source_message_id)
+        needed_targets = targets_needing_item(target_states, item, evidence)
 
         if not needed_targets:
             continue
@@ -300,21 +373,34 @@ async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
             "source_message_id": source_message_id,
             "grouped_id": str(item["grouped_id"]) if item.get("grouped_id") else None,
             "targets": needed_targets,
+            "failed_targets": [t for t in needed_targets if delivery_state(evidence, t, item)[0] in {"failed", "error"}],
             "_messages": item["messages"],
             "_grouped_id": item.get("grouped_id"),
         })
 
+    latest_first = len(known_last_ids) != len(target_states)
+    pending_items = pending_items[-limit:] if latest_first else pending_items[:limit]
     public_items = [
         {
             "source_message_id": item["source_message_id"],
             "grouped_id": item["grouped_id"],
             "targets": item["targets"],
+            "failed_targets": item["failed_targets"],
         }
         for item in pending_items
     ]
 
+    # Preview and submit are separate requests. Detect changes before queueing
+    # rather than replacing the operator's selection with newly arrived posts.
+    snapshot = [task.id, task.account_id, task.source_channel, getattr(task, "bot_id", None),
+                latest_first, public_items, [
+                    [(getattr(m, "id", None), str(getattr(m, "edit_date", ""))) for m in item["_messages"]]
+                    for item in pending_items
+                ]]
     return {
         "ok": True,
+        "plan_id": hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest(),
+        "selection_order": "latest" if latest_first else "earliest",
         "message": (
             f"检测到可补齐 {len(pending_items)} 条内容"
             if pending_items
@@ -330,6 +416,12 @@ async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
         "items": public_items,
         "_pending_items": pending_items,
     }
+
+
+def select_catchup_items(plan, limit):
+    if plan["selection_order"] == "latest":
+        return plan["_pending_items"][-limit:]
+    return plan["_pending_items"][:limit]
 
 
 def compare_latest_content(source_text, source_has_media, target_text, target_has_media):
@@ -359,13 +451,18 @@ async def check_latest_content_consistency(task):
             "targets": [],
         }
 
-    targets = parse_target_channels(task.target_channels)
+    disabled = disabled_target_keys("clone", task, SessionLocal)
+    targets = [
+        target for target in parse_target_channels(task.target_channels)
+        if channel_identifier_key(target) not in disabled
+        and not is_same_channel_identifier(target, task.source_channel)
+    ]
 
     if not targets:
         return {
             "ok": False,
             "consistent": False,
-            "message": "目标频道为空",
+            "message": "无可用的监听目标，请检查是否停用或与源频道相同",
             "targets": [],
         }
 
@@ -392,6 +489,17 @@ async def check_latest_content_consistency(task):
             "targets": [],
         }
 
+    # A media album or randomized footer cannot be validated by comparing text.
+    handled = delivered_targets(
+        task, source_message.id, getattr(source_message, "grouped_id", None), include_filtered=True,
+    )
+    if all(channel_identifier_key(t) in handled for t in targets):
+        return {
+            "ok": True, "consistent": True, "message": "最新源内容已在全部可用目标处理",
+            "source_channel": task.source_channel, "source_message_id": source_message.id,
+            "targets": [{"target": t, "consistent": True} for t in targets],
+        }
+
     raw_source_text = get_message_text(source_message)
     processed = await process_content_async(raw_source_text, task)
     source_text = normalize_compare_text(processed.get("text") or "")
@@ -401,6 +509,9 @@ async def check_latest_content_consistency(task):
     all_consistent = True
 
     for target in targets:
+        if channel_identifier_key(target) in handled:
+            target_results.append({"target": target, "consistent": True, "message": "已有处理记录"})
+            continue
         try:
             target_message = await get_latest_message(client, target)
         except Exception as e:

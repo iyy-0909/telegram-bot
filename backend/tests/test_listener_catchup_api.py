@@ -15,6 +15,23 @@ class CatchupIntervalApiTests(unittest.IsolatedAsyncioTestCase):
         for value in (1, 30, 300, 86400):
             self.assertEqual(server.ListenerCatchupRequest(interval_seconds=value).interval_seconds, value)
 
+    async def test_expired_preview_never_enqueues_or_returns_telegram_objects(self):
+        task = SimpleNamespace(id=44)
+        plan = {"ok": True, "plan_id": "a" * 64, "items": [{"source_message_id": 10}],
+                "_pending_items": [object()], "catchup_count": 1}
+        with (
+            patch.object(server, "get_listener_task", return_value=task),
+            patch.object(server, "require_task_owner"),
+            patch.object(server, "build_listener_catchup_plan", return_value=plan),
+            patch.object(server.runtime_queue_state, "add_waiting") as queue,
+        ):
+            result = await server.api_listener_catchup_latest(
+                44, Mock(), server.ListenerCatchupRequest(background=True, limit=1, plan_id="b" * 64),
+            )
+        self.assertFalse(result["ok"])
+        self.assertNotIn("_pending_items", result["plan"])
+        queue.assert_not_called()
+
     async def test_interval_reaches_sync_and_background_workers(self):
         task = SimpleNamespace(id=44, name="test", source_channel="@source", target_channels='["@target"]')
         request = Mock()

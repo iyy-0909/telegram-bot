@@ -7,15 +7,15 @@
         <strong>{{ overview.running }}</strong>
       </div>
       <div class="overview-card success">
-        <span>成功发送</span>
+        <span>今日成功</span>
         <strong>{{ overview.success }}</strong>
       </div>
       <div class="overview-card warning">
-        <span>过滤 / 去重</span>
+        <span>今日跳过</span>
         <strong>{{ overview.skipped }}</strong>
       </div>
       <div class="overview-card danger">
-        <span>失败 / 异常</span>
+        <span>今日异常</span>
         <strong>{{ overview.failed }}</strong>
       </div>
     </div>
@@ -53,11 +53,14 @@
       class="clone-table"
       :empty-text="keyword.trim() ? '没有匹配的任务，请调整或清空搜索。' : '暂无克隆任务，请点击“新增任务”创建历史克隆任务。'"
     >
-      <el-table-column prop="id" label="ID" width="70" align="center" />
+      <el-table-column label="克隆任务" min-width="140">
+        <template #default="{ row }">
+          <div class="task-name" :title="row.name">{{ row.name }}</div>
+          <div class="card-subtitle">#{{ row.id }} · 进度 {{ row.last_message_id || 0 }}</div>
+        </template>
+      </el-table-column>
 
-      <el-table-column prop="name" label="任务名" min-width="150" />
-
-      <el-table-column prop="source_channel" label="源频道" min-width="170">
+      <el-table-column prop="source_channel" label="源频道" min-width="140">
         <template #default="{ row }">
           <CopyText
             :value="row.source_channel"
@@ -67,7 +70,7 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="目标频道" min-width="240">
+      <el-table-column label="目标频道" min-width="150">
         <template #default="{ row }">
           <el-tooltip
             effect="dark"
@@ -81,24 +84,17 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="状态" width="100" align="center">
+      <el-table-column label="状态" width="86" align="center">
         <template #default="{ row }">
           <StatusTag :status="row.status || 'idle'" />
         </template>
       </el-table-column>
 
-      <el-table-column label="Worker" width="110" align="center">
+      <el-table-column label="执行进程" width="90" align="center">
         <template #default="{ row }">
           <StatusTag :status="row.worker_running ? 'running' : 'stopped'" />
         </template>
       </el-table-column>
-
-      <el-table-column
-        prop="last_message_id"
-        label="进度"
-        width="100"
-        align="center"
-      />
 
       <el-table-column label="监听" width="100" align="center">
         <template #default="{ row }">
@@ -112,7 +108,7 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="操作" width="420" fixed="right">
+      <el-table-column label="操作" width="294">
         <template #default="{ row }">
           <div class="action-buttons">
             <el-tooltip content="查看该任务发送记录">
@@ -127,7 +123,7 @@
             <request-button
               size="small"
               type="success"
-              :disabled="row.worker_running"
+              v-if="!row.worker_running"
               @click="emit('start', row.id)"
             >
               开始
@@ -136,7 +132,7 @@
             <request-button
               size="small"
               type="warning"
-              :disabled="!row.worker_running"
+              v-if="row.worker_running"
               @click="emit('pause', row.id)"
             >
               暂停
@@ -145,7 +141,7 @@
             <request-button
               size="small"
               type="primary"
-              :disabled="row.worker_running"
+              v-if="!row.worker_running"
               @click="emit('resume', row.id)"
             >
               继续
@@ -155,7 +151,7 @@
               size="small"
               type="danger"
               plain
-              :disabled="!row.worker_running"
+              v-if="row.worker_running"
               @click="emit('stop', row.id)"
             >
               停止
@@ -267,6 +263,7 @@
 </template>
 
 <script setup>
+import { taskOverview } from "../utils/taskOverview"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, ref } from "vue"
@@ -358,18 +355,7 @@ const filteredTaskLogs = computed(() => {
   })
 })
 
-const overview = computed(() => {
-  const logs = props.taskLogs || []
-  const failedTypes = new Set(["failed", "error", "account_error", "bot_error", "permission_error"])
-  const skippedTypes = new Set(["filtered", "empty", "deduped", "skipped"])
-
-  return {
-    running: props.tasks.filter((task) => task.worker_running).length,
-    success: logs.filter((row) => (row.result || row.event_type || row.status) === "success").length,
-    skipped: logs.filter((row) => skippedTypes.has(row.result || row.event_type || row.status)).length,
-    failed: logs.filter((row) => failedTypes.has(row.result || row.event_type || row.status)).length,
-  }
-})
+const overview = computed(() => taskOverview(filteredTasks.value, (task) => task.worker_running))
 
 const rawEmit = defineEmits([
   "add",
@@ -513,9 +499,10 @@ const targetSummary = (value) => {
   width: 100%;
 }
 
+.task-name,
 .target-text {
   display: inline-block;
-  max-width: 220px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -595,14 +582,5 @@ const targetSummary = (value) => {
     width: 100%;
   }
 
-  .target-text {
-    max-width: 180px;
-  }
-}
-
-@media (max-width: 520px) {
-  .overview-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 </style>

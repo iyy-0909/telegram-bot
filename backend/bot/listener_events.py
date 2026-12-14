@@ -1,3 +1,8 @@
+from datetime import datetime
+
+from sqlalchemy import func
+
+from bot.channel_utils import channel_identifier_key
 from db.database import SessionLocal
 from db.models import ListenerSendEvent
 from db.crud_listener import get_listener_task
@@ -12,6 +17,10 @@ LISTENER_CONTROL_NOTIFY_SKIP_TYPES = {
     "received",
     "prepared",
     "sending",
+    "filtered",
+    "empty",
+    "deduped",
+    "disabled",
 }
 
 
@@ -137,8 +146,7 @@ async def notify_listener_event(event):
                 f"{event.get('task_id')}:"
                 f"{event.get('target')}:"
                 f"{event.get('source_message_id')}:"
-                f"{event.get('grouped_id')}:"
-                f"{event.get('time')}"
+                f"{event.get('grouped_id')}"
             ),
             "module": "listener",
             "task_id": event.get("task_id"),
@@ -170,11 +178,13 @@ def notify_listener_event_background(event):
 def listener_event_content_key(event):
     grouped_id = normalize_grouped_id(getattr(event, "grouped_id", None))
     source_channel = getattr(event, "source_channel", "") or ""
+    target = channel_identifier_key(getattr(event, "target", ""))
 
     if grouped_id:
         return (
             getattr(event, "task_id", None),
             source_channel,
+            target,
             "album",
             grouped_id,
         )
@@ -184,6 +194,7 @@ def listener_event_content_key(event):
         return (
             getattr(event, "task_id", None),
             source_channel,
+            target,
             "message",
             source_message_id,
         )
@@ -194,12 +205,23 @@ def listener_event_content_key(event):
     )
 
 
-def find_existing_content_event(db, *, task_id, source_channel, source_message_id, grouped_id):
+def find_existing_content_event(db, *, task, source_channel, source_message_id, grouped_id, target):
     grouped_id = normalize_grouped_id(grouped_id)
-    query = db.query(ListenerSendEvent).filter(ListenerSendEvent.task_id == task_id)
+    query = db.query(ListenerSendEvent).filter(
+        ListenerSendEvent.task_id == task.id,
+        ListenerSendEvent.owner_user_id == task.owner_user_id,
+    )
+    if task.created_at:
+        query = query.filter(ListenerSendEvent.created_at >= task.created_at)
 
     if source_channel:
         query = query.filter(ListenerSendEvent.source_channel == source_channel)
+
+    query = query.filter(
+        func.lower(func.trim(ListenerSendEvent.target)).in_(
+            {str(target or "").strip().lower(), channel_identifier_key(target)}
+        )
+    )
 
     if grouped_id:
         query = query.filter(ListenerSendEvent.grouped_id == grouped_id)
@@ -245,15 +267,20 @@ def add_listener_send_event(
 
     try:
         task = get_listener_task(task_id)
+        if not task:
+            return None
         owner_user_id = getattr(task, "owner_user_id", None) if task else None
         event = find_existing_content_event(
             db,
-            task_id=task_id,
+            task=task,
             source_channel=source_channel or "",
             source_message_id=source_message_id,
             grouped_id=grouped_id,
+            target=target,
         )
 
+        if event is not None and event.status == "success" and status != "success":
+            return event_to_dict(event)
         if event is None:
             event = ListenerSendEvent(
                 task_id=task_id,
@@ -263,6 +290,7 @@ def add_listener_send_event(
         elif event.owner_user_id is None:
             event.owner_user_id = owner_user_id
 
+        event.created_at = datetime.utcnow()
         apply_event_fields(
             event,
             task_id=task_id,
@@ -342,7 +370,7 @@ def get_listener_send_events(limit: int = MAX_EVENTS, task_id=None):
         query = db.query(ListenerSendEvent)
         if task_id is not None:
             query = query.filter(ListenerSendEvent.task_id == int(task_id))
-        rows = query.order_by(ListenerSendEvent.id.desc()).limit(limit).all()
+        rows = query.order_by(ListenerSendEvent.created_at.desc(), ListenerSendEvent.id.desc()).limit(limit).all()
         events = []
         seen_content_keys = set()
 

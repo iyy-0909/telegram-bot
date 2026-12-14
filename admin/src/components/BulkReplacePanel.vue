@@ -334,7 +334,11 @@ async function handleExecute(dryRun) {
       dry_run: dryRun,
     })
     jobResult.value = res.data
-    ElMessage.success(dryRun ? "Dry Run 完成" : "批量替换完成")
+    if (jobResult.value.failed_count) {
+      ElMessage.warning(`成功 ${jobResult.value.success_count} 项，失败 ${jobResult.value.failed_count} 项，请核对执行结果`)
+    } else {
+      ElMessage.success(dryRun ? "Dry Run 完成" : "批量替换完成")
+    }
     await handlePreview(false)
   } catch (e) {
     ElMessage.error(e?.response?.data?.detail || "执行失败")

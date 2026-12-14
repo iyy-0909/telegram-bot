@@ -3,10 +3,11 @@ import os
 import time
 from datetime import datetime, timedelta
 
-from sqlalchemy import func
-
 from accounts.manager import account_manager
 from bot.listener_catchup import get_recent_source_content_items
+from bot.channel_utils import channel_identifier_key
+from bot.listener_delivery import HANDLED, delivery_evidence, delivery_state
+from db.channel_overview import disabled_target_keys
 from bot.logger import logger
 from bot.message_links import build_message_url
 from bot.notifier import send_control_alert
@@ -64,7 +65,9 @@ def should_alert(key):
     return True
 
 
-def resolve_health_alerts(task_id, reason, alert_key_prefixes=None):
+def resolve_health_alerts(task_id, reason, alert_key_prefixes=None, *, stopped=False):
+    if stopped:
+        resolve_task_control_alerts(task_id, "listener", reason)
     prefixes = tuple(alert_key_prefixes or (
         f"listener-health:missing:{task_id}:",
         f"listener-health:stale-sent:{task_id}:",
@@ -156,29 +159,15 @@ def analyze_unsent_reason(db, task, target, source_message_id, grouped_id):
     return "\n".join(details)
 
 
-def find_success_event(db, task_id, target, source_message_id, grouped_id):
-    keys = target_lookup_keys(target)
-    query = db.query(ListenerSendEvent).filter(
-        ListenerSendEvent.task_id == task_id,
-        ListenerSendEvent.source_message_id == source_message_id,
-        ListenerSendEvent.status == "success",
-        func.lower(func.trim(ListenerSendEvent.target)).in_(keys),
-    )
-
-    if grouped_id:
-        query = query.filter(ListenerSendEvent.grouped_id == str(grouped_id))
-    else:
-        query = query.filter(ListenerSendEvent.grouped_id.is_(None))
-
-    return query.order_by(ListenerSendEvent.id.desc()).first()
-
-
 async def inspect_stale_task(task):
     if not is_running_listener_task(task):
         return
 
-    targets = parse_target_channels(task.target_channels)
+    disabled = disabled_target_keys("listener", task, SessionLocal)
+    targets = [t for t in parse_target_channels(task.target_channels)
+               if channel_identifier_key(t) not in disabled]
     if not targets:
+        resolve_health_alerts(task.id, "没有启用的目标频道")
         return
 
     client = account_manager.get_client(task.account_id)
@@ -233,17 +222,12 @@ async def inspect_stale_task(task):
     try:
         missing_targets = []
         sent_targets = []
+        evidence = delivery_evidence(db, task, [item])
 
         for target in targets:
-            success = find_success_event(
-                db,
-                task.id,
-                target,
-                source_message_id,
-                grouped_id,
-            )
-            if success:
-                sent_targets.append((target, success))
+            status, url = delivery_state(evidence, target, item)
+            if status in HANDLED:
+                sent_targets.append((target, status, url))
             else:
                 reason = analyze_unsent_reason(
                     db,
@@ -289,10 +273,10 @@ async def inspect_stale_task(task):
             "源频道最新内容已发送到所有目标",
             alert_key_prefixes=(f"listener-health:missing:{task.id}:",),
         )
-        target_lines = [
-            f"{target} -> {event.target_message_url or '-'}"
-            for target, event in sent_targets
-        ]
+        if any(status != "success" for _, status, _ in sent_targets):
+            resolve_health_alerts(task.id, "最新内容已处理，无需补发")
+            return
+        target_lines = [f"{target} -> {url or '-'}" for target, _, url in sent_targets]
         message = "\n".join([
             "监听任务最后监听超过 2 天，但源频道最新内容已发送到目标频道。",
             "请确认源频道是否长时间没有更新，或该任务是否需要继续保留。",
@@ -357,6 +341,7 @@ async def listener_health_worker():
                     resolve_health_alerts(
                         task.id,
                         "监听任务已停止",
+                        stopped=True,
                     )
                     continue
                 if is_stale(task):

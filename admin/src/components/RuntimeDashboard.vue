@@ -31,9 +31,9 @@
           <div class="stat-help">后台 clone worker</div>
         </div>
         <div class="stat-item">
-          <div class="stat-label">启用监听</div>
-          <div class="stat-value">{{ stats.listener_enabled_count || 0 }}</div>
-          <div class="stat-help">实时监听任务数量</div>
+          <div class="stat-label">运行中监听</div>
+          <div class="stat-value">{{ stats.listener_active_count ?? stats.listener_enabled_count ?? 0 }}</div>
+          <div class="stat-help">已启用 {{ stats.listener_enabled_count || 0 }} · 异常 {{ stats.listener_abnormal_count || 0 }}</div>
         </div>
         <div class="stat-item">
           <div class="stat-label">已加载账号</div>

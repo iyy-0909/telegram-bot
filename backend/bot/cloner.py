@@ -10,6 +10,9 @@ from bot.runtime_queue import runtime_queue_state
 from accounts.manager import account_manager
 from db.crud_clone import update_clone_progress, update_clone_task
 from db.crud_bot import normalize_target_channel
+from bot.channel_utils import channel_identifier_key
+from bot.clone_send_events import delivered_targets
+from db.channel_overview import disabled_target_keys
 from db.crud_sent import (
     is_message_sent,
     is_album_sent,
@@ -315,6 +318,15 @@ async def _ensure_qr_scan(prepared, task):
         )
 
 
+def _record_clone_content_filter(task, targets, mid, group, reason):
+    for target in targets:
+        add_clone_send_event(
+            task_id=task.id, target=target, source_message_id=mid, grouped_id=group,
+            source_message_url=build_message_url(task.source_channel, mid),
+            target_message_url="", event_type="filtered", status="filtered", message=reason,
+        )
+
+
 def _record_clone_qr_filter(task, target, payload, source_message_id, grouped_id):
     add_clone_send_event(
         task_id=task.id,
@@ -405,28 +417,42 @@ async def wait_clone_limit_for_next_item(task, targets, next_item, wait_seconds,
 
 
 async def enter_listener_after_clone(task):
+    if not getattr(task, "enable_listener", False):
+        return {"consistent": False, "message": "未启用克隆后监听"}
     check_result = await check_latest_content_consistency(task)
+    current = load_current_clone_runtime_task(task, persist_stop=True)
+    if current is None:
+        return {"consistent": False, "cancelled": True}
+    if not getattr(current, "enable_listener", False):
+        return {"consistent": False, "message": "已关闭克隆后监听"}
+    if set(get_targets(current)) != set(get_targets(task)):
+        check_result = {"consistent": False, "message": "核对期间目标频道发生变化，请重新核对"}
 
     if not check_result.get("consistent"):
         logger.warning(
             f"克隆完成但最新内容未确认一致，暂不进入监听 | "
             f"task_id={task.id} | result={check_result}"
         )
+        await notify_error(
+            title="克隆完成但未转入监听", task_id=task.id,
+            detail=check_result.get("message") or "未能确认所有目标已处理最新内容",
+        )
         return check_result
 
-    latest_task = update_clone_task(
-        task.id,
-        {
-            "status": "done",
-            "enable_listener": True,
-        },
-    )
-
+    latest_task = update_clone_task(task.id, {"status": "done"})
+    if not latest_task:
+        return {"consistent": False, "cancelled": True}
     sync_result = sync_clone_task_to_listener_tasks(latest_task)
+    if not sync_result.get("ok"):
+        await notify_error(
+            title="克隆后同步监听失败", task_id=task.id,
+            detail=sync_result.get("message") or "同步监听配置失败",
+        )
+        return {**check_result, "listener_sync": sync_result}
     reload_handlers()
 
     logger.info(
-        f"克隆完成并已进入监听 | task_id={task.id} | "
+        f"克隆完成并已同步监听配置 | task_id={task.id} | "
         f"listener_sync={sync_result}"
     )
 
@@ -593,6 +619,9 @@ async def _send_clone_prepared_with_runtime_guard(
         )
         return False
 
+    if channel_identifier_key(target) in disabled_target_keys("clone", current_task):
+        return {"filtered": True, "disabled": True, "message": "频道已停用，跳过发送"}
+
     actual_payload = _build_clone_target_payload(
         source_prepared,
         source_payload,
@@ -630,7 +659,7 @@ async def send_to_targets(
     发送到多个目标频道。
 
     每个目标独立发送，单个目标失败不影响其他目标。
-    任意目标发送成功后写入 sent_messages，finally 统一清理临时文件。
+    各目标分别记录结果，全部处理完成后才写入 sent_messages。
     """
     if isinstance(text, dict) and "_runtime_raw_text" in text:
         raw_text = text.get("_runtime_raw_text")
@@ -690,7 +719,6 @@ async def send_to_targets(
     sent_count = 0
     failed_count = 0
     filtered_count = 0
-    dedupe_written = False
     source_message_url = build_message_url(task.source_channel, source_message_id)
 
     try:
@@ -748,6 +776,7 @@ async def send_to_targets(
                 )
             return "filtered"
 
+        delivered = delivered_targets(task, source_message_id, grouped_id)
         scheduled_targets = set(targets)
         for index, target in enumerate(targets):
             target_label = "主目标" if index == 0 else "附加目标"
@@ -788,6 +817,9 @@ async def send_to_targets(
                     )
                     continue
 
+                if channel_identifier_key(target) in delivered:
+                    sent_count += 1
+                    continue
                 target_prepared = _build_clone_target_payload(
                     prepared,
                     source_payload,
@@ -842,6 +874,14 @@ async def send_to_targets(
 
                 if isinstance(send_result, dict) and send_result.get("filtered"):
                     filtered_count += 1
+                    if send_result.get("disabled"):
+                        add_clone_send_event(
+                            task_id=task.id, target=target, source_message_id=source_message_id,
+                            grouped_id=grouped_id, source_message_url=source_message_url,
+                            target_message_url="", event_type="disabled", status="disabled",
+                            message=send_result["message"],
+                        )
+                        continue
                     _record_clone_qr_filter(
                         task, target, target_prepared, source_message_id, grouped_id,
                     )
@@ -849,6 +889,7 @@ async def send_to_targets(
 
                 if send_result:
                     sent_count += 1
+                    delivered.add(channel_identifier_key(target))
                     target_message_url = None
                     target_message_urls = []
                     target_message_ids = []
@@ -890,32 +931,6 @@ async def send_to_targets(
                         ),
                     )
 
-                    if not dedupe_written:
-                        try:
-                            mark_message_sent(
-                                task_id=task.id,
-                                source_message_id=source_message_id,
-                                grouped_id=grouped_id if message_type == "album" else None,
-                            )
-
-                            dedupe_written = True
-
-                            logger.info(
-                                f"目标发送成功并写入去重 | task_id={task.id} | "
-                                f"target={target} | source_message_id={source_message_id} | "
-                                f"grouped_id={grouped_id} | "
-                                f"source_message_url={source_message_url or ''} | "
-                                f"target_message_url={target_message_url or ''}"
-                            )
-
-                        except Exception as e:
-                            safe_error = redact_sensitive_text(e)
-                            logger.exception(
-                                f"目标发送成功，但写入去重失败 | task_id={task.id} | "
-                                f"target={target} | source_message_id={source_message_id} | "
-                                f"grouped_id={grouped_id} | {safe_error}"
-                            )
-                            return False
 
                 else:
                     failed_count += 1
@@ -972,32 +987,18 @@ async def send_to_targets(
                     error=safe_error,
                 )
 
-        if sent_count > 0:
-            logger.info(
-                f"目标分发完成 | task_id={task.id} | "
-                f"success={sent_count} | failed={failed_count} | "
-                f"dedupe_written={dedupe_written} | "
-                f"source_message_id={source_message_id} | grouped_id={grouped_id}"
+        if should_stop(stop_event) or failed_count or not (sent_count or filtered_count):
+            logger.warning(
+                f"克隆未全部投递 | task_id={task.id} | source_message_id={source_message_id} | "
+                f"success={sent_count} | failed={failed_count}"
             )
-            return True
-
-        if filtered_count > 0 and failed_count == 0:
-            if not dedupe_written:
-                mark_message_sent(
-                    task_id=task.id,
-                    source_message_id=source_message_id,
-                    grouped_id=grouped_id if message_type == "album" else None,
-                )
-            return "filtered"
-
-        logger.warning(
-            f"所有目标发送失败 | task_id={task.id} | "
-            f"success={sent_count} | failed={failed_count} | "
-            f"dedupe_written={dedupe_written} | "
-            f"source_message_id={source_message_id} | "
-            f"grouped_id={grouped_id}"
+            return False
+        mark_message_sent(
+            task_id=task.id,
+            source_message_id=source_message_id,
+            grouped_id=grouped_id if message_type == "album" else None,
         )
-        return False
+        return True if sent_count else "filtered"
 
     except Exception as e:
         safe_error = redact_sensitive_text(e)
@@ -1171,6 +1172,8 @@ async def clone_task(task, stop_event=None):
 
             listener_result = await enter_listener_after_clone(task)
 
+            if listener_result.get("cancelled"):
+                return
             if not listener_result.get("consistent"):
                 update_clone_task(task.id, {"status": "done"})
 
@@ -1189,6 +1192,11 @@ async def clone_task(task, stop_event=None):
 
         groups = group_messages(messages)
         first_send_pending = True
+        failed_groups = []
+
+        def advance(message_id):
+            if not failed_groups:
+                update_clone_progress(task.id, message_id)
 
         logger.info(
             f"克隆扫描完成 | task_id={task.id} | "
@@ -1235,7 +1243,7 @@ async def clone_task(task, stop_event=None):
                             f"message_id={message_id}"
                         )
 
-                        update_clone_progress(task.id, message_id)
+                        advance(message_id)
                         continue
 
                     raw_text = get_message_text(message)
@@ -1252,11 +1260,11 @@ async def clone_task(task, stop_event=None):
                         return
 
                     if result.get("blocked"):
-                        update_clone_progress(task.id, message_id)
-                        mark_message_sent(task.id, message_id, None)
-
                         reason = result.get("reason") or "filtered"
                         skip_message = describe_clone_content_filter(result)
+                        _record_clone_content_filter(task, targets, message_id, None, skip_message)
+                        mark_message_sent(task.id, message_id, None)
+                        advance(message_id)
                         logger.warning(
                             f"{skip_message} | task_id={task.id} | "
                             f"message_id={message_id} | reason={reason} | "
@@ -1293,8 +1301,10 @@ async def clone_task(task, stop_event=None):
                         mark_stopped(task.id)
                         return
 
-                    if sent_ok:
-                        update_clone_progress(task.id, message_id)
+                    if not sent_ok:
+                        failed_groups.append(message_id)
+                    else:
+                        advance(message_id)
 
                         logger.info(
                             f"克隆单条处理完成 | task_id={task.id} | "
@@ -1331,7 +1341,7 @@ async def clone_task(task, stop_event=None):
                             f"grouped_id={grouped_id} | last_id={max_id}"
                         )
 
-                        update_clone_progress(task.id, max_id)
+                        advance(max_id)
                         continue
 
                     raw_text = get_album_text(album_messages)
@@ -1348,11 +1358,11 @@ async def clone_task(task, stop_event=None):
                         return
 
                     if result.get("blocked"):
-                        update_clone_progress(task.id, max_id)
-                        mark_message_sent(task.id, max_id, grouped_id)
-
                         reason = result.get("reason") or "filtered"
                         skip_message = describe_clone_content_filter(result, album=True)
+                        _record_clone_content_filter(task, targets, max_id, grouped_id, skip_message)
+                        mark_message_sent(task.id, max_id, grouped_id)
+                        advance(max_id)
                         logger.warning(
                             f"{skip_message} | task_id={task.id} | "
                             f"grouped_id={grouped_id} | last_id={max_id} | reason={reason} | "
@@ -1389,8 +1399,10 @@ async def clone_task(task, stop_event=None):
                         mark_stopped(task.id)
                         return
 
-                    if sent_ok:
-                        update_clone_progress(task.id, max_id)
+                    if not sent_ok:
+                        failed_groups.append(max_id)
+                    else:
+                        advance(max_id)
 
                         logger.info(
                             f"克隆相册处理完成 | task_id={task.id} | "
@@ -1411,6 +1423,7 @@ async def clone_task(task, stop_event=None):
                     continue
 
             except Exception as e:
+                failed_groups.append(max(m.id for m in item["messages"]))
                 safe_error = redact_sensitive_text(e)
                 logger.exception(
                     f"克隆单组失败，继续下一组 | task_id={task.id} | {safe_error}"
@@ -1439,8 +1452,18 @@ async def clone_task(task, stop_event=None):
         task = latest_task
         targets = get_targets(task)
 
+        if failed_groups:
+            update_clone_task(task.id, {"status": "error"})
+            await notify_error(
+                title="克隆任务存在未完成投递",
+                detail=f"共 {len(failed_groups)} 条未完成，首条源消息 ID：{failed_groups[0]}。重新启动可重试未完成目标。",
+                task_id=task.id,
+            )
+            return
         listener_result = await enter_listener_after_clone(task)
 
+        if listener_result.get("cancelled"):
+            return
         if not listener_result.get("consistent"):
             update_clone_task(task.id, {"status": "done"})
 

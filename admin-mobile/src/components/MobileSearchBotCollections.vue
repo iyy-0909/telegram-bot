@@ -133,7 +133,6 @@ const rows = computed(() => bots.value.map((bot) => {
     (record) => Number(record.search_bot_id) === Number(bot.id),
   )
   const submitted = records.filter((record) => ["success", "manual"].includes(record.submit_status))
-  const collected = records.filter((record) => record.collection_status === "collected")
   const current = records.filter((record) => record.is_current)
   return {
     ...bot,
@@ -142,7 +141,7 @@ const rows = computed(() => bots.value.map((bot) => {
     blockedCount: records.filter((record) => record.block_status === "blocked").length,
     failedCount: records.filter((record) => record.submit_status === "failed").length,
     pendingCount: records.filter((record) => ["queued", "submitting"].includes(record.submit_status)).length,
-    collectedLinks: Array.from(new Set(collected.map(channelLink).filter(Boolean))),
+    collectedLinks: Array.from(new Set(current.map(channelLink).filter(Boolean))),
   }
 }).sort((a, b) => {
   if (a.submittedCount !== b.submittedCount) return b.submittedCount - a.submittedCount
@@ -154,7 +153,7 @@ const summary = computed(() => ({
   submittedBots: rows.value.filter((row) => row.submittedCount > 0).length,
   collectedChannels: new Set(
     latestRecords.value
-      .filter((record) => record.collection_status === "collected")
+      .filter((record) => record.is_current)
       .map((record) => record.my_channel_id),
   ).size,
   blockedChannels: new Set(

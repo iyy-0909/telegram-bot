@@ -10,6 +10,8 @@ from telethon import events
 
 from accounts.manager import account_manager
 from bot.bot_distributor import send_prepared_by_bot
+from bot.channel_utils import channel_identifier_key
+from db.channel_overview import disabled_target_keys
 from bot.content_processor import (
     compose_content_templates_html,
     get_message_text,
@@ -496,6 +498,11 @@ async def _send_listener_prepared_with_runtime_guard(
         )
         return False
 
+    if channel_identifier_key(target) in disabled_target_keys("listener", current_task, SessionLocal):
+        return {"filtered": True, "skip": "disabled", "message": "频道已停用，跳过发送"}
+    if state.get("dedup") and target_already_sent(current_task.id, target, *state["dedup"]):
+        return {"filtered": True, "skip": "deduped", "message": "该目标已发送"}
+
     actual_payload = _build_listener_target_payload(
         prepared,
         result,
@@ -586,13 +593,23 @@ async def send_prepared_to_tasks(
     force=False,
     queue_source_type="listener",
     queue_reason=None,
+    allowed_targets=None,
+    failed_targets=None,
 ):
     success_count = 0
+
+    def selected_targets(task):
+        targets = parse_target_channels(task.target_channels)
+        if allowed_targets is not None:
+            targets = [target for target in targets if target in allowed_targets]
+        return targets
 
     tasks = filter_runtime_allowed_listener_tasks(tasks, persist_stop=True)
 
     for task in tasks:
-        targets = parse_target_channels(task.target_channels)
+        targets = selected_targets(task)
+        if not targets and allowed_targets is not None:
+            continue
 
         if not targets:
             update_listener_status(
@@ -606,7 +623,7 @@ async def send_prepared_to_tasks(
         if not refreshed:
             continue
         task = refreshed[0]
-        targets = parse_target_channels(task.target_channels)
+        targets = selected_targets(task)
         qr_payload = filter_qr_media(prepared, enabled=should_filter_qr_code(task))
         if qr_payload.get("_qr_filter_blocked"):
             for target in targets:
@@ -619,7 +636,9 @@ async def send_prepared_to_tasks(
         task, result = await process_current_listener_content(raw_text, task)
         if task is None:
             continue
-        targets = parse_target_channels(task.target_channels)
+        targets = selected_targets(task)
+        if not targets and allowed_targets is not None:
+            continue
         if not targets:
             update_listener_status(
                 task.id,
@@ -655,7 +674,9 @@ async def send_prepared_to_tasks(
             )
             continue
 
+        failed_in_batch = False
         send_state = {
+            "dedup": None if force else (source_message_id, grouped_id),
             "policy_signature": _content_policy_signature(task),
             "route_signature": _listener_route_signature(task),
             "passthrough": not bool(
@@ -742,6 +763,15 @@ async def send_prepared_to_tasks(
                 )
 
                 if isinstance(send_result, dict) and send_result.get("filtered"):
+                    if send_result.get("skip"):
+                        add_listener_send_event(
+                            task_id=task.id, task_name=task.name, target=target,
+                            account_id=task.account_id, source_channel=task.source_channel,
+                            source_message_id=source_message_id, grouped_id=grouped_id,
+                            event_type=send_result["skip"], status=send_result["skip"],
+                            message=send_result["message"],
+                        )
+                        continue
                     _record_listener_qr_filter(
                         send_state.get("task") or task,
                         target,
@@ -759,11 +789,8 @@ async def send_prepared_to_tasks(
                         source_message_id,
                         grouped_id,
                     )
-                    update_listener_status(
-                        task.id,
-                        status="running",
-                        last_error="",
-                    )
+                    if not failed_in_batch:
+                        update_listener_status(task.id, last_error="")
 
                     target_url = ""
                     bot_id = None
@@ -812,6 +839,9 @@ async def send_prepared_to_tasks(
                         f"target_message_url={target_url}"
                     )
                 else:
+                    failed_in_batch = True
+                    if failed_targets is not None:
+                        failed_targets.append(target)
                     safe_error = redact_sensitive_text(
                         send_payload.get("_last_error") or "Bot API 发送失败"
                     )
@@ -837,6 +867,9 @@ async def send_prepared_to_tasks(
                     )
 
             except Exception as e:
+                failed_in_batch = True
+                if failed_targets is not None:
+                    failed_targets.append(target)
                 safe_error = redact_sensitive_text(e)
                 update_listener_status(task.id, last_error=safe_error)
                 add_listener_send_event(
@@ -925,16 +958,16 @@ async def flush_album(album_key):
             )
 
         prepared = await prepare_album(messages, raw_text)
-        prepared["_raw_text"] = raw_text
-        prepared["_source_payload"] = messages
-
         if not prepared or not prepared.get("ok"):
+            record_preparation_failure(tasks, max_message_id, grouped_id, "相册准备失败")
             logger.warning(
                 f"监听相册准备失败 | grouped_id={grouped_id} | "
                 f"message_ids={[msg.id for msg in messages]}"
             )
             return
 
+        prepared["_raw_text"] = raw_text
+        prepared["_source_payload"] = messages
         for task in tasks:
             add_listener_send_event(
                 task_id=task.id,
@@ -978,6 +1011,17 @@ async def album_timeout(album_key, wait_seconds):
 
     if album_key in _album_cache:
         await flush_album(album_key)
+
+
+def record_preparation_failure(tasks, message_id, grouped_id, reason):
+    for task in tasks:
+        for target in parse_target_channels(task.target_channels):
+            add_listener_send_event(
+                task_id=task.id, task_name=task.name, source_channel=task.source_channel,
+                account_id=task.account_id, target=target, source_message_id=message_id,
+                grouped_id=grouped_id, event_type="failed", status="error",
+                message=reason, error=reason, source_message_url=task_source_url(task, message_id),
+            )
 
 
 async def process_message(message, tasks, source):
@@ -1049,6 +1093,7 @@ async def process_message(message, tasks, source):
                 safe_error = redact_sensitive_text(
                     prepared.get("error_message") or prepared.get("error") or ""
                 )
+            record_preparation_failure(tasks, message.id, None, safe_error or "消息准备失败")
             logger.warning(
                 f"监听单条准备失败 | message_id={message.id} | reason={safe_error or '-'}"
             )
@@ -1109,6 +1154,12 @@ def clear_handlers():
 
 
 def register_handlers():
+    # This registry belongs to the whole process, not to the API caller.
+    with tenant_scope():
+        _register_all_handlers()
+
+
+def _register_all_handlers():
     global _handler_event_loop
 
     try:
@@ -1118,13 +1169,13 @@ def register_handlers():
         # Keep the last live application loop if one was already captured.
         pass
 
-    clear_handlers()
-
     tasks = filter_runtime_allowed_listener_tasks(
         get_enabled_listener_tasks(),
         persist_stop=True,
     )
     task_groups = build_task_groups(tasks)
+    new_handlers = []
+    new_groups = []
 
     for (account_id, source), group_tasks in task_groups.items():
         listen_client = account_manager.get_client(account_id)
@@ -1165,11 +1216,10 @@ def register_handlers():
                 current_source,
             )
 
-        listen_client.add_event_handler(handler, builder)
-        _registered_handlers.append((listen_client, handler, builder))
+        new_handlers.append((listen_client, handler, builder))
 
         targets = get_targets_from_tasks(group_tasks)
-        _registered_listener_groups.append({
+        new_groups.append({
             "account_id": account_id,
             "source": source,
             "task_ids": [task.id for task in group_tasks],
@@ -1180,6 +1230,18 @@ def register_handlers():
             f"source={source} | targets={targets}"
         )
 
+    installed = []
+    try:
+        for client, handler, builder in new_handlers:
+            client.add_event_handler(handler, builder)
+            installed.append((client, handler, builder))
+    except Exception:
+        for client, handler, builder in installed:
+            client.remove_event_handler(handler, builder)
+        raise
+    clear_handlers()
+    _registered_handlers.extend(installed)
+    _registered_listener_groups.extend(new_groups)
     logger.info(f"已注册 {len(_registered_handlers)} 条聚合监听")
 
 

@@ -580,7 +580,7 @@ async def execute_bulk_replace(
                     f"source={current_source_type}:{source_record_id} | {safe_error}"
                 )
 
-        job.status = "done"
+        job.status = ("partial" if job.success_count else "failed") if job.failed_count else "done"
         job.updated_at = datetime.utcnow()
         db.commit()
         db.refresh(job)
@@ -610,6 +610,9 @@ def job_item_to_dict(item):
 
 
 def job_to_dict(job, include_items=False, db=None):
+    status = job.status
+    if status == "done" and job.failed_count:
+        status = "partial" if job.success_count else "failed"
     data = {
         "id": job.id,
         "old_text": job.old_text,
@@ -617,7 +620,7 @@ def job_to_dict(job, include_items=False, db=None):
         "channel_ids": job.channel_ids,
         "message_type": job.message_type,
         "source_type": job.source_type,
-        "status": job.status,
+        "status": status,
         "total_count": job.total_count,
         "success_count": job.success_count,
         "failed_count": job.failed_count,

@@ -330,12 +330,16 @@ def sync_clone_task_to_listener_tasks(clone_task):
     try:
         listener_requested = bool(getattr(clone_task, "enable_listener", False))
         clone_status = str(getattr(clone_task, "status", "") or "").strip().lower()
+        linked_query = db.query(ListenerTask).filter(
+            ListenerTask.clone_task_id == clone_task.id,
+            ListenerTask.owner_user_id == getattr(clone_task, "owner_user_id", None),
+        )
 
         if listener_requested and clone_status != "done":
             now = datetime.utcnow()
             suspended = (
-                db.query(ListenerTask)
-                .filter(ListenerTask.clone_task_id == clone_task.id)
+                linked_query
+                .filter(ListenerTask.enabled.is_(True))
                 .update(
                     {
                         ListenerTask.enabled: False,
@@ -353,27 +357,25 @@ def sync_clone_task_to_listener_tasks(clone_task):
                 "suspended": suspended,
             }
 
-        old_task_ids = [
-            row.id
-            for row in db.query(ListenerTask.id)
-            .filter(ListenerTask.clone_task_id == clone_task.id)
-            .all()
-        ]
-
-        if old_task_ids:
-            db.query(ListenerSentMessage).filter(
-                ListenerSentMessage.listener_task_id.in_(old_task_ids)
-            ).delete(synchronize_session=False)
-
-        db.query(ListenerTask).filter(
-            ListenerTask.clone_task_id == clone_task.id
-        ).delete(synchronize_session=False)
+        linked = linked_query.order_by(ListenerTask.id.desc()).all()
+        existing = None
+        for row in linked:
+            if existing is None and is_same_channel_identifier(row.source_channel, clone_task.source_channel):
+                existing = row
+                continue
+            # A different source has its own message IDs. Retain the old history.
+            row.enabled = False
+            row.status = "stopped"
+            row.clone_task_id = None
 
         if not listener_requested:
+            if existing and (existing.enabled or existing.status == "waiting_clone"):
+                existing.enabled = False
+                existing.status = "clone_disabled"
             db.commit()
             return {
                 "ok": True,
-                "message": "listener disabled, old listener tasks removed",
+                "message": "listener disabled, history retained",
                 "created": 0,
             }
 
@@ -386,6 +388,9 @@ def sync_clone_task_to_listener_tasks(clone_task):
         targets = [target for target in targets if target not in skipped_targets]
 
         if not targets:
+            if existing and (existing.enabled or existing.status == "waiting_clone"):
+                existing.enabled = False
+                existing.status = "clone_disabled"
             db.commit()
             return {
                 "ok": False,
@@ -398,7 +403,7 @@ def sync_clone_task_to_listener_tasks(clone_task):
                 "skipped_same_channel_targets": skipped_targets,
             }
 
-        task = ListenerTask(
+        values = dict(
             owner_user_id=getattr(clone_task, "owner_user_id", None),
             name=f"{clone_task.name} 实时监听",
             source_channel=clone_task.source_channel,
@@ -441,7 +446,25 @@ def sync_clone_task_to_listener_tasks(clone_task):
             last_error="",
             clone_task_id=clone_task.id,
         )
-        db.add(task)
+        if existing:
+            # Keep listener-only settings, manual stops, timestamps and delivery receipts.
+            for field, value in values.items():
+                if field in {
+                    "owner_user_id", "clone_task_id", "enabled", "status",
+                    "listen_required_keywords", "album_wait_seconds", "last_error",
+                }:
+                    continue
+                setattr(existing, field, value)
+            if existing.status in {"waiting_clone", "clone_disabled"}:
+                existing.enabled = True
+                existing.status = "running"
+            existing.updated_at = datetime.utcnow()
+            task = existing
+        else:
+            task = ListenerTask(**values)
+            db.add(task)
+        db.flush()
+        reconcile_task_links(db, "listener", task)
         db.commit()
 
         return {
@@ -451,7 +474,8 @@ def sync_clone_task_to_listener_tasks(clone_task):
                 if skipped_targets
                 else "listener task synced"
             ),
-            "created": 1,
+            "created": 0 if existing else 1,
+            "updated": 1 if existing else 0,
             "skipped_same_channel_targets": skipped_targets,
         }
 

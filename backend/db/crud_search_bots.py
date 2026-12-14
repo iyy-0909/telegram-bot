@@ -2,7 +2,7 @@ from datetime import datetime
 import json
 import re
 
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 
 from db.database import SessionLocal
 from db.models import (
@@ -194,10 +194,27 @@ def _normalize_bot_data(data, existing=None):
     }
 
 
+def _current_submission_ids(db):
+    sub = SearchBotChannelSubmission
+    latest = db.query(func.max(sub.id)).group_by(
+        sub.owner_user_id, sub.my_channel_id, sub.search_bot_id,
+    ).scalar_subquery()
+    return db.query(sub.id).join(MyChannel, MyChannel.id == sub.my_channel_id).filter(
+        sub.id.in_(latest), sub.collection_status == "collected",
+        func.coalesce(sub.block_status, "") != "blocked", MyChannel.status != "disabled",
+    ).scalar_subquery()
+
+
+def _submission_detail(db, row, bot, channel, account):
+    sub = SearchBotChannelSubmission
+    current = db.query(sub.id).filter(sub.id == row.id, sub.id.in_(_current_submission_ids(db))).first()
+    return {**submission_to_dict(row, bot, channel, account), "is_current": current is not None}
+
+
 def list_search_bots(keyword="", group_name="", status=""):
     db = SessionLocal()
     try:
-        query = db.query(SearchBot)
+        query = db.query(SearchBot, Account.name).outerjoin(Account, Account.id == SearchBot.account_id)
         text = str(keyword or "").strip()
         if text:
             terms = build_channel_search_terms(text) or [text]
@@ -209,22 +226,18 @@ def list_search_bots(keyword="", group_name="", status=""):
         if status:
             query = query.filter(SearchBot.status == status)
         bots = query.order_by(SearchBot.id.desc()).all()
+        sub = SearchBotChannelSubmission
+        counts = db.query(
+            sub.search_bot_id, func.count(sub.id),
+            func.count(case((sub.id.in_(_current_submission_ids(db)), 1))),
+            func.count(case((sub.block_status == "blocked", 1))),
+        ).group_by(sub.search_bot_id)
+        by_bot = {key: (total, current, blocked) for key, total, current, blocked in counts}
         result = []
-        for bot in bots:
-            account = db.query(Account).filter(Account.id == bot.account_id).first() if bot.account_id else None
-            submission_count = db.query(func.count(SearchBotChannelSubmission.id)).filter(
-                SearchBotChannelSubmission.search_bot_id == bot.id
-            ).scalar()
-            current_count = db.query(func.count(SearchBotChannelSubmission.id)).filter(
-                SearchBotChannelSubmission.search_bot_id == bot.id,
-                SearchBotChannelSubmission.is_current.is_(True),
-            ).scalar()
-            blocked_count = db.query(func.count(SearchBotChannelSubmission.id)).filter(
-                SearchBotChannelSubmission.search_bot_id == bot.id,
-                SearchBotChannelSubmission.block_status == "blocked",
-            ).scalar()
+        for bot, account_name in bots:
+            submission_count, current_count, blocked_count = by_bot.get(bot.id, (0, 0, 0))
             result.append(search_bot_to_dict(bot, {
-                "account_name": account.name if account else "",
+                "account_name": account_name or "",
                 "submission_count": submission_count,
                 "current_channel_count": current_count,
                 "blocked_channel_count": blocked_count,
@@ -410,7 +423,7 @@ def update_submission_runtime(submission_id, **fields):
         bot = db.query(SearchBot).filter(SearchBot.id == row.search_bot_id).first()
         channel = db.query(MyChannel).filter(MyChannel.id == row.my_channel_id).first()
         account = db.query(Account).filter(Account.id == row.account_id).first() if row.account_id else None
-        return submission_to_dict(row, bot, channel, account)
+        return _submission_detail(db, row, bot, channel, account)
     finally:
         db.close()
 
@@ -435,7 +448,7 @@ def get_submission(submission_id):
         if not result:
             return None
         row, bot, channel, account = result
-        return submission_to_dict(row, bot, channel, account)
+        return _submission_detail(db, row, bot, channel, account)
     finally:
         db.close()
 
@@ -448,11 +461,19 @@ def update_submission_status(submission_id, data):
         row = db.query(SearchBotChannelSubmission).filter(SearchBotChannelSubmission.id == submission_id).first()
         if not row:
             return None
-        if fields.get("block_status") == "blocked":
-            fields["is_current"] = False
+        fields["is_current"] = (
+            fields.get("collection_status", row.collection_status) == "collected"
+            and fields.get("block_status", row.block_status) != "blocked"
+            and not db.query(SearchBotChannelSubmission.id).filter(
+                SearchBotChannelSubmission.my_channel_id == row.my_channel_id,
+                SearchBotChannelSubmission.search_bot_id == row.search_bot_id,
+                SearchBotChannelSubmission.id > row.id,
+            ).first()
+        )
         if fields.get("is_current"):
             replaced_rows = db.query(SearchBotChannelSubmission).filter(
                 SearchBotChannelSubmission.my_channel_id == row.my_channel_id,
+                SearchBotChannelSubmission.search_bot_id == row.search_bot_id,
                 SearchBotChannelSubmission.id != row.id,
                 SearchBotChannelSubmission.is_current.is_(True),
             ).all()
@@ -482,7 +503,7 @@ def update_submission_status(submission_id, data):
         bot = db.query(SearchBot).filter(SearchBot.id == row.search_bot_id).first()
         channel = db.query(MyChannel).filter(MyChannel.id == row.my_channel_id).first()
         account = db.query(Account).filter(Account.id == row.account_id).first() if row.account_id else None
-        return submission_to_dict(row, bot, channel, account)
+        return _submission_detail(db, row, bot, channel, account)
     finally:
         db.close()
 
@@ -512,7 +533,13 @@ def list_submissions(keyword="", group_name="", search_bot_id=None, my_channel_i
         if block_status:
             query = query.filter(SearchBotChannelSubmission.block_status == block_status)
         rows = query.order_by(SearchBotChannelSubmission.id.desc()).all()
-        return [submission_to_dict(row, bot, channel, account) for row, bot, channel, account in rows]
+        current_ids = {item_id for item_id, in db.query(SearchBotChannelSubmission.id).filter(
+            SearchBotChannelSubmission.id.in_(_current_submission_ids(db))
+        )}
+        return [
+            {**submission_to_dict(row, bot, channel, account), "is_current": row.id in current_ids}
+            for row, bot, channel, account in rows
+        ]
     finally:
         db.close()
 

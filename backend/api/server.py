@@ -54,7 +54,6 @@ from utils.redaction import (
 
 from bot.handlers import (
     get_registered_listener_snapshot,
-    reload_handlers,
     request_reload_handlers,
 )
 from bot.clone_manager import clone_manager
@@ -95,6 +94,7 @@ from bot.notifier import send_control_alert
 from bot.message_links import parse_message_url
 from bot.clone_send_events import get_clone_send_events
 from bot.listener_events import get_listener_send_events
+from db.task_overview import event_overview, listener_states
 from bot.bulk_replace import execute_bulk_replace, preview_bulk_replace
 from bot.account_login import account_login_manager
 from bot.runtime_queue import runtime_queue_state
@@ -108,7 +108,7 @@ from bot.listener_auto_catchup import (
     is_listener_catchup_running,
     start_listener_catchup_background,
 )
-from bot.listener_catchup import build_listener_catchup_plan
+from bot.listener_catchup import build_listener_catchup_plan, select_catchup_items
 from db.crud_control_alerts import (
     acknowledge_ack_alert,
     acknowledge_all_control_alerts,
@@ -1523,8 +1523,9 @@ class BulkReplaceExecuteRequest(BaseModel):
 
 
 class ListenerCatchupRequest(BaseModel):
+    plan_id: Optional[str] = Field(default=None, min_length=64, max_length=64)
     force: bool = True
-    limit: int = 500
+    limit: int = Field(default=500, ge=1, le=500, strict=True)
     background: bool = False
     interval_seconds: int = Field(default=60, ge=1, le=86400, strict=True)
 
@@ -2857,6 +2858,8 @@ def api_runtime_dashboard(request: Request):
         task for task in listener_tasks
         if getattr(task, "enabled", False)
     ])
+    runtime_states = listener_states(listener_tasks, get_registered_listener_snapshot(), visible_account_clients())
+    active_count = sum(row["runtime_status"] in {"running", "waiting"} for row in runtime_states.values())
 
     current_user = getattr(request.state, "current_user", None)
     admin_view = is_admin_user(current_user)
@@ -2874,6 +2877,8 @@ def api_runtime_dashboard(request: Request):
         **queue_stats,
         "clone_running_count": len(visible_running_clone_ids),
         "listener_enabled_count": enabled_listener_count,
+        "listener_active_count": active_count,
+        "listener_abnormal_count": enabled_listener_count - active_count,
         "loaded_account_count": len(loaded_account_ids),
     }
 
@@ -3513,7 +3518,7 @@ def add_rule(rule: RuleCreate, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    reload_handlers()
+    request_reload_handlers()
 
     return rule_to_dict(new_rule)
 
@@ -3521,7 +3526,7 @@ def add_rule(rule: RuleCreate, request: Request):
 @app.delete("/api/rules/{rule_id}")
 def remove_rule(rule_id: int):
     delete_rule(rule_id)
-    reload_handlers()
+    request_reload_handlers()
 
     return {
         "message": "ok",
@@ -3543,7 +3548,7 @@ def edit_rule(rule_id: int, data: RuleUpdate):
             "message": "rule not found",
         }
 
-    reload_handlers()
+    request_reload_handlers()
 
     return rule_to_dict(updated)
 
@@ -3975,9 +3980,13 @@ def api_delete_content_template(template_id: int):
 
 @app.get("/api/listener-tasks")
 def api_get_listener_tasks(request: Request):
+    tasks = visible_tasks(get_all_listener_tasks(), request)
+    stats, latest = event_overview(tasks, listener=True)
+    states = listener_states(tasks, get_registered_listener_snapshot(), visible_account_clients())
     return [
-        listener_task_to_dict(task)
-        for task in visible_tasks(get_all_listener_tasks(), request)
+        {**listener_task_to_dict(task), **states[task.id], "today": stats[task.id],
+         "latest_event": latest.get(task.id)}
+        for task in tasks
     ]
 
 
@@ -4019,7 +4028,7 @@ def api_create_listener_task(data: ListenerTaskCreate, request: Request):
         task = create_listener_task(task_data)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    reload_handlers()
+    request_reload_handlers()
     return listener_task_to_dict(task)
 
 
@@ -4053,9 +4062,9 @@ def api_update_listener_task(task_id: int, data: ListenerTaskUpdate, request: Re
     if not task.enabled or str(task.status or "").strip().lower() != "running":
         from bot.listener_health import resolve_health_alerts
 
-        resolve_health_alerts(task_id, "监听任务已停用或停止")
+        resolve_health_alerts(task_id, "监听任务已停用或停止", stopped=True)
 
-    reload_handlers()
+    request_reload_handlers()
     return listener_task_to_dict(task)
 
 
@@ -4063,7 +4072,7 @@ def api_update_listener_task(task_id: int, data: ListenerTaskUpdate, request: Re
 def api_delete_listener_task(task_id: int, request: Request):
     require_task_owner(get_listener_task(task_id), request)
     ok = delete_listener_task(task_id)
-    reload_handlers()
+    request_reload_handlers()
 
     return {
         "ok": ok,
@@ -4100,15 +4109,15 @@ async def api_start_listener_task(task_id: int, request: Request):
         )
         from bot.listener_health import resolve_health_alerts
 
-        resolve_health_alerts(task_id, "监听任务因账号未加载而停止")
-        reload_handlers()
+        resolve_health_alerts(task_id, "监听任务因账号未加载而停止", stopped=True)
+        request_reload_handlers()
         return {
             "ok": False,
             "message": error,
             "task": listener_task_to_dict(task) if task else None,
         }
 
-    reload_handlers()
+    request_reload_handlers()
 
     return {
         "ok": True,
@@ -4134,9 +4143,9 @@ def api_stop_listener_task(task_id: int, request: Request):
 
     from bot.listener_health import resolve_health_alerts
 
-    resolve_health_alerts(task_id, "监听任务已停止")
+    resolve_health_alerts(task_id, "监听任务已停止", stopped=True)
 
-    reload_handlers()
+    request_reload_handlers()
 
     return {
         "ok": True,
@@ -4182,6 +4191,19 @@ async def api_listener_catchup_latest(
     background = bool(payload.background) if payload else False
     interval_seconds = payload.interval_seconds if payload else 60
 
+    selected_items = None
+    if payload and payload.plan_id:
+        plan = await build_listener_catchup_plan(task)
+        if not plan.get("ok"):
+            return {"ok": False, "message": plan.get("message") or "补齐检查失败"}
+        if plan["plan_id"] != payload.plan_id or plan["catchup_count"] < limit:
+            plan.pop("_pending_items", None)
+            return {
+                "ok": False, "plan": plan,
+                "message": "补齐清单已更新，请重新确认" if plan["items"] else "当前已无待补内容",
+            }
+        selected_items = select_catchup_items(plan, limit)
+
     if background:
         if is_listener_catchup_running(task.id):
             return {
@@ -4211,6 +4233,7 @@ async def api_listener_catchup_latest(
         })
         worker = start_listener_catchup_background(
             task,
+            selected_items=selected_items,
             force=force,
             limit=limit,
             queue_item_id=queue_item_id,
@@ -4232,7 +4255,7 @@ async def api_listener_catchup_latest(
         }
 
     return await catchup_latest_listener_message(
-        task, force=force, limit=limit, interval_seconds=interval_seconds,
+        task, force=force, limit=limit, interval_seconds=interval_seconds, selected_items=selected_items,
     )
 
 
@@ -4671,11 +4694,11 @@ async def api_test_notification_setting(account_id: int):
 @app.get("/api/clone-tasks")
 def api_get_clone_tasks(request: Request):
     """获取克隆任务列表"""
-    tasks = get_all_clone_tasks()
+    tasks = visible_tasks(get_all_clone_tasks(), request)
+    stats, _ = event_overview(tasks, listener=False)
 
     return [
-        clone_task_to_dict(task)
-        for task in visible_tasks(tasks, request)
+        {**clone_task_to_dict(task), "today": stats[task.id]} for task in tasks
     ]
 
 
@@ -4696,7 +4719,7 @@ def api_create_clone_task(data: CloneTaskCreate, request: Request):
     sync_result = sync_clone_task_to_listener_tasks(task)
     legacy_sync_result = sync_clone_task_to_channel_rules(task)
 
-    reload_handlers()
+    request_reload_handlers()
 
     result = clone_task_to_dict(task)
     result["listener_sync"] = sync_result
@@ -4737,7 +4760,7 @@ def api_update_clone_task(task_id: int, data: CloneTaskUpdate, request: Request)
     sync_result = sync_clone_task_to_listener_tasks(task)
     legacy_sync_result = sync_clone_task_to_channel_rules(task)
 
-    reload_handlers()
+    request_reload_handlers()
 
     result = clone_task_to_dict(task)
     result["listener_sync"] = sync_result
@@ -4761,7 +4784,7 @@ def api_delete_clone_task(task_id: int, request: Request):
 
     ok = delete_clone_task(task_id)
 
-    reload_handlers()
+    request_reload_handlers()
 
     return {
         "ok": ok,
@@ -4820,7 +4843,7 @@ def api_reset_clone_task(task_id: int, request: Request):
     sync_result = sync_clone_task_to_listener_tasks(task)
     legacy_sync_result = sync_clone_task_to_channel_rules(task)
 
-    reload_handlers()
+    request_reload_handlers()
 
     return {
         "ok": True,

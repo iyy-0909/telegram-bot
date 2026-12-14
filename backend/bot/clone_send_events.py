@@ -1,3 +1,9 @@
+from datetime import datetime
+
+from sqlalchemy import func
+
+from bot.channel_utils import channel_identifier_key
+from bot.message_links import build_message_url
 from db.database import SessionLocal
 from db.models import CloneSendEvent, CloneTask
 from bot.logger import logger
@@ -5,6 +11,28 @@ from utils.time_utils import format_app_time
 
 
 MAX_EVENTS = 50
+
+
+def delivered_targets(task, source_message_id, grouped_id, *, include_filtered=False):
+    """A partial batch has target receipts, but no whole-message marker yet."""
+    with SessionLocal() as db:
+        query = db.query(CloneSendEvent.target).filter(
+            CloneSendEvent.task_id == task.id,
+            CloneSendEvent.status.in_(("success", "filtered") if include_filtered else ("success",)),
+        )
+        if getattr(task, "owner_user_id", None):
+            query = query.filter(CloneSendEvent.owner_user_id == task.owner_user_id)
+        url = build_message_url(task.source_channel, source_message_id)
+        if url:
+            query = query.filter(func.lower(CloneSendEvent.source_message_url) == url.lower())
+        if grouped_id:
+            query = query.filter(CloneSendEvent.grouped_id == str(grouped_id))
+        else:
+            query = query.filter(
+                CloneSendEvent.source_message_id == source_message_id,
+                CloneSendEvent.grouped_id.is_(None),
+            )
+        return {channel_identifier_key(target) for target, in query}
 
 
 def event_to_dict(event):
@@ -39,11 +67,14 @@ def normalize_grouped_id(grouped_id):
     return str(grouped_id) if grouped_id else None
 
 
-def find_existing_event(db, *, task_id, target, source_message_id, grouped_id):
+def find_existing_event(db, *, task_id, owner_user_id, target, source_message_id, grouped_id, source_message_url):
     query = db.query(CloneSendEvent).filter(
         CloneSendEvent.task_id == task_id,
+        CloneSendEvent.owner_user_id == owner_user_id,
         CloneSendEvent.target == (target or ""),
     )
+    if source_message_url:
+        query = query.filter(func.lower(CloneSendEvent.source_message_url) == source_message_url.lower())
 
     grouped_id = normalize_grouped_id(grouped_id)
 
@@ -133,6 +164,8 @@ def add_clone_send_event(
         event = find_existing_event(
             db,
             task_id=task_id,
+            owner_user_id=owner_user_id,
+            source_message_url=source_message_url,
             target=target,
             source_message_id=source_message_id,
             grouped_id=grouped_id,
@@ -147,6 +180,9 @@ def add_clone_send_event(
         elif event.owner_user_id is None:
             event.owner_user_id = owner_user_id
 
+        if event.status == "success" and status != "success":
+            return event_to_dict(event)
+        event.created_at = datetime.utcnow()
         apply_event_fields(
             event,
             task_id=task_id,
@@ -217,7 +253,7 @@ def get_clone_send_events(limit: int = MAX_EVENTS, task_id=None):
         query = db.query(CloneSendEvent)
         if task_id is not None:
             query = query.filter(CloneSendEvent.task_id == int(task_id))
-        rows = query.order_by(CloneSendEvent.id.desc()).limit(limit * 3).all()
+        rows = query.order_by(CloneSendEvent.created_at.desc(), CloneSendEvent.id.desc()).limit(limit * 3).all()
         events = []
         seen = set()
 

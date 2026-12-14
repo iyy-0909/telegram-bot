@@ -12,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 from api import server
 from bot import handlers
 from db import crud_users
-from db.models import CloneTask, ListenerTask, UserAccount
+from db.models import CloneTask, ListenerTask, MyChannel, UserAccount
 
 
 class ListenerDowngradeRuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -32,6 +32,7 @@ class ListenerDowngradeRuntimeTests(unittest.IsolatedAsyncioTestCase):
         UserAccount.__table__.create(bind=self.engine)
         CloneTask.__table__.create(bind=self.engine)
         ListenerTask.__table__.create(bind=self.engine)
+        MyChannel.__table__.create(bind=self.engine)
         self.session_patches = [
             patch.object(crud_users, "SessionLocal", self.session_local),
             patch.object(handlers, "SessionLocal", self.session_local),

@@ -6,15 +6,15 @@
         <strong>{{ overview.running }}</strong>
       </div>
       <div class="overview-card success">
-        <span>成功发送</span>
+        <span>今日成功</span>
         <strong>{{ overview.success }}</strong>
       </div>
       <div class="overview-card warning">
-        <span>过滤 / 去重</span>
+        <span>今日跳过</span>
         <strong>{{ overview.skipped }}</strong>
       </div>
       <div class="overview-card danger">
-        <span>失败 / 异常</span>
+        <span>今日异常</span>
         <strong>{{ overview.failed }}</strong>
       </div>
     </div>
@@ -52,10 +52,14 @@
         class="listener-table"
         :empty-text="keyword.trim() ? '没有匹配的任务，请调整或清空搜索。' : '暂无监听任务，请点击“新增任务”创建实时监听任务。'"
       >
-        <el-table-column prop="id" label="ID" width="70" align="center" />
-        <el-table-column prop="name" label="任务名" min-width="150" show-overflow-tooltip />
+        <el-table-column label="监听任务" min-width="150">
+          <template #default="{ row }">
+            <div class="task-name" :title="row.name">{{ row.name }}</div>
+            <div class="muted-line">#{{ row.id }} · 账号 {{ row.account_id || "-" }} / Bot {{ row.bot_id || "默认" }}</div>
+          </template>
+        </el-table-column>
 
-        <el-table-column label="源频道" min-width="150" show-overflow-tooltip>
+        <el-table-column label="源频道" min-width="140">
           <template #default="{ row }">
             <CopyText
               v-if="row.source_channel"
@@ -67,7 +71,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="目标频道" min-width="220" show-overflow-tooltip>
+        <el-table-column label="目标频道" min-width="150">
           <template #default="{ row }">
             <CopyText
               :value="formatTargets(row.target_channels)"
@@ -77,20 +81,22 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="运行状态" width="110" align="center">
+        <el-table-column label="状态 / 最后监听" width="130" align="center">
           <template #default="{ row }">
-            <StatusTag :status="row.enabled ? 'running' : 'stopped'" />
+            <StatusTag :status="row.runtime_status || (row.enabled ? 'running' : 'stopped')"
+                       :labels="row.runtime_label ? { [row.runtime_status]: row.runtime_label } : {}" />
+            <div class="muted-line" :title="row.last_received_at || ''">{{ formatLastReceived(row.last_received_at) }}</div>
           </template>
         </el-table-column>
 
-        <el-table-column label="最近动作" min-width="210" show-overflow-tooltip>
+        <el-table-column label="最近动作" min-width="150">
           <template #default="{ row }">
             <div class="recent-action">
               <StatusTag
                 v-if="latestEvent(row.id)"
                 :status="latestEvent(row.id).event_type || latestEvent(row.id).status"
               />
-              <span v-if="latestEvent(row.id)" class="recent-message">
+              <span v-if="latestEvent(row.id)" class="recent-message" :title="latestEvent(row.id).message || latestEvent(row.id).error">
                 {{ latestEvent(row.id).message || latestEvent(row.id).error || "-" }}
               </span>
               <span v-else>-</span>
@@ -98,19 +104,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="最后监听" min-width="140" show-overflow-tooltip>
-          <template #default="{ row }">
-            {{ formatLastReceived(row.last_received_at) }}
-          </template>
-        </el-table-column>
-
-        <el-table-column label="账号 / Bot" min-width="140" show-overflow-tooltip>
-          <template #default="{ row }">
-            <div class="muted-line">账号 {{ row.account_id || "-" }} / Bot {{ row.bot_id || "默认" }}</div>
-          </template>
-        </el-table-column>
-
-        <el-table-column label="操作" width="400" fixed="right">
+        <el-table-column label="操作" width="296">
           <template #default="{ row }">
             <div class="action-buttons">
               <el-tooltip content="查看该任务执行记录">
@@ -125,7 +119,8 @@
               <request-button
                 size="small"
                 type="success"
-                :disabled="row.enabled"
+                v-if="!row.enabled"
+                :disabled="row.runtime_status === 'waiting_clone'"
                 @click="emit('start', row.id)"
               >
                 启动
@@ -133,7 +128,7 @@
               <request-button
                 size="small"
                 type="warning"
-                :disabled="!row.enabled"
+                v-else
                 @click="emit('stop', row.id)"
               >
                 停止
@@ -146,7 +141,7 @@
                 type="primary"
                 plain
                 :loading="catchupCheckingId === row.id"
-                :disabled="catchupBusy"
+                :disabled="catchupBusy || !row.enabled || row.runtime_status === 'account_error'"
                 @click="emit('catchup', row.id)"
               >
                 一键补齐
@@ -260,6 +255,7 @@
 </template>
 
 <script setup>
+import { taskOverview } from "../utils/taskOverview"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, ref } from "vue"
@@ -324,7 +320,8 @@ const filteredTasks = computed(() => {
       task.source_channel,
       formatTargets(task.target_channels),
       task.status,
-      task.enabled ? "running" : "stopped",
+      task.runtime_label,
+      task.runtime_status,
       task.account_id,
       task.bot_id,
       latest?.message,
@@ -368,21 +365,15 @@ const runtimeEvents = computed(() => {
   })
 })
 
-const overview = computed(() => {
-  const events = props.events || []
-  const failedTypes = new Set(["failed", "error", "account_error", "bot_error", "permission_error"])
-  const skippedTypes = new Set(["filtered", "empty", "deduped"])
-
-  return {
-    running: filteredTasks.value.filter((task) => task.enabled).length,
-    success: events.filter((event) => (event.event_type || event.status) === "success").length,
-    skipped: events.filter((event) => skippedTypes.has(event.event_type || event.status)).length,
-    failed: events.filter((event) => failedTypes.has(event.event_type || event.status)).length,
-  }
-})
+const overview = computed(() => taskOverview(filteredTasks.value, (task) =>
+  task.runtime_status ? ["running", "waiting"].includes(task.runtime_status) : task.enabled,
+))
 
 const latestEventMap = computed(() => {
   const map = new Map()
+  for (const task of props.tasks) {
+    if ("latest_event" in task) map.set(task.id, task.latest_event)
+  }
 
   for (const event of props.events || []) {
     if (!map.has(event.task_id)) {
@@ -558,6 +549,7 @@ function formatTargets(value) {
   font-size: 12px;
 }
 
+.task-name,
 .recent-message {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -595,9 +587,4 @@ function formatTargets(value) {
   }
 }
 
-@media (max-width: 520px) {
-  .overview-grid {
-    grid-template-columns: 1fr;
-  }
-}
 </style>
