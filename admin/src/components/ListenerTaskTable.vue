@@ -55,7 +55,7 @@
         <el-table-column label="监听任务" min-width="150">
           <template #default="{ row }">
             <div class="task-name" :title="row.name">{{ row.name }}</div>
-            <div class="muted-line">#{{ row.id }} · 账号 {{ row.account_id || "-" }} / Bot {{ row.bot_id || "默认" }}</div>
+            <div class="muted-line">#{{ row.id }} · 账号 {{ row.account_id || "-" }} / Bot {{ row.bot_id || "按频道绑定" }}</div>
           </template>
         </el-table-column>
 

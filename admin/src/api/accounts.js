@@ -1,6 +1,10 @@
 import axios from "axios"
 import { API } from "./base"
 
+export function getAccountImpact(id) {
+  return axios.get(`${API}/api/accounts/${id}/impact`)
+}
+
 export function getAccounts() {
   return axios.get(`${API}/api/accounts`)
 }

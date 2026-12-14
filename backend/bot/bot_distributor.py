@@ -101,7 +101,7 @@ async def send_prepared_by_bot(target_channel: str, prepared: dict, bot_id=None)
 
     if not bot:
         message = (
-            "Bot 分发失败：没有可用 Bot | "
+            "Bot 分发失败：请为任务指定可用 Bot 或检查频道绑定 | "
             f"raw_target={raw_target_channel} | target={target_channel}"
         )
         logger.error(message)

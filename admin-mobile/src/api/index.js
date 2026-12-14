@@ -27,6 +27,14 @@ export function getStatus() {
   return http.get("/api/status")
 }
 
+export function getOperations() {
+  return http.get("/api/runtime/operations")
+}
+
+export function checkTaskDelivery({ kind, id, target, bot_id }) {
+  return http.post(`/api/${kind}-tasks/${id}/check-delivery`, { target, bot_id })
+}
+
 export function getRuntimeDashboard() {
   return http.get("/api/runtime/dashboard")
 }
@@ -39,8 +47,8 @@ export function acknowledgeControlAlert(id) {
   return http.post(`/api/control-alerts/${id}/acknowledge`)
 }
 
-export function acknowledgeAllControlAlerts() {
-  return http.post("/api/control-alerts/acknowledge-all")
+export function acknowledgeSelectedControlAlerts(ids) {
+  return http.post("/api/control-alerts/acknowledge-selected", ids)
 }
 
 export function getSendSettings() {
@@ -231,8 +239,8 @@ export function checkMyChannel(id) {
   return http.post(`/api/my-channels/${id}/check`)
 }
 
-export function batchCheckMyChannels() {
-  return http.post("/api/my-channels/batch-check")
+export function batchCheckMyChannels(ids) {
+  return http.post("/api/my-channels/batch-check", ids)
 }
 
 export function getSearchBots(params = {}) {
@@ -331,6 +339,10 @@ export function updateContentTemplate(id, data) {
 
 export function deleteContentTemplate(id) {
   return http.delete(`/api/content-templates/${id}`)
+}
+
+export function getAccountImpact(id) {
+  return http.get(`/api/accounts/${id}/impact`)
 }
 
 export function getAccounts() {

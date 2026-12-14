@@ -7,80 +7,41 @@
     class="task-dialog"
   >
     <el-form class="task-form" label-position="top">
-      <div class="section-row">
-        <section class="form-section">
-          <div class="section-title">基础信息</div>
-          <div class="form-grid two">
-            <el-form-item label="任务名称">
-              <el-input v-model="localForm.name" placeholder="例如：杭州频道克隆" />
-            </el-form-item>
-
-            <el-form-item label="采集账号（可选）">
-              <div class="account-field">
-                <AccountSelect
-                  v-model="localForm.account_id"
-                  :accounts="props.accounts"
-                  :placeholder="accountPlaceholder"
-                />
-                <div class="field-help">
-                  {{ accountHelp }}
-                </div>
-              </div>
-            </el-form-item>
-
-            <el-form-item label="开始内容链接">
-              <el-input
-                v-model="localForm.start_message_url"
-                placeholder="为空则从第一条开始"
-              />
-            </el-form-item>
-
-            <el-form-item label="结束内容链接">
-              <el-input
-                v-model="localForm.end_message_url"
-                placeholder="为空则克隆到当前最新"
-              />
-            </el-form-item>
-          </div>
-        </section>
-
-        <section class="form-section">
-          <div class="section-title">频道与分发</div>
-          <div class="form-grid two">
-            <el-form-item label="源频道">
-              <el-input
-                v-model="localForm.source_channel"
-                placeholder="@channel / chat_id / t.me"
-              />
-            </el-form-item>
-
-            <el-form-item label="分发 Bot">
-              <BotSelect
-                v-model="localForm.bot_id"
-                :bots="props.bots"
-                placeholder="请选择 Bot"
-              />
-            </el-form-item>
-          </div>
-
-          <el-form-item label="目标频道">
-            <ChannelSelect
-              v-model="targetChannelValues"
-              multiple
-              include-disabled
-              allow-create
-              :bot-id="localForm.bot_id"
-              :load-options="channelOptionsEnabled"
-              placeholder="选择或输入目标频道"
-            />
-          </el-form-item>
-        </section>
-      </div>
+      <TaskDeliveryFields
+        ref="delivery"
+        kind="clone"
+        v-model:name="localForm.name"
+        v-model:account="localForm.account_id"
+        v-model:bot="localForm.bot_id"
+        v-model:targets="targetChannelValues"
+        :sources="localForm.source_channel"
+        :accounts="accounts"
+        :bots="bots"
+        :channel-options-enabled="channelOptionsEnabled"
+      >
+        <el-input
+          v-model="localForm.source_channel"
+          placeholder="@channel / chat_id / t.me"
+        />
+      </TaskDeliveryFields>
 
       <section class="form-section dense">
-        <div class="section-title">发送节奏</div>
+        <div class="section-title">范围与发送节奏</div>
 
         <div class="form-grid four">
+          <el-form-item label="开始内容链接">
+            <el-input
+              v-model="localForm.start_message_url"
+              placeholder="为空则从第一条开始"
+            />
+          </el-form-item>
+
+          <el-form-item label="结束内容链接">
+            <el-input
+              v-model="localForm.end_message_url"
+              placeholder="为空则克隆到当前最新"
+            />
+          </el-form-item>
           <el-form-item label="内容间隔分钟">
             <el-input-number v-model="localForm.single_delay" :min="1" :step="1" />
           </el-form-item>
@@ -234,7 +195,8 @@
 
     <template #footer>
       <request-button @click="emit('update:visible', false)">取消</request-button>
-      <request-button type="primary" @click="submit">保存</request-button>
+      <request-button @click="submit(false)">{{ isEdit ? "保存" : "仅保存" }}</request-button>
+      <request-button v-if="!isEdit" type="primary" :disabled="!localForm.enabled" @click="submit(true)">保存并启动</request-button>
     </template>
   </el-dialog>
 </template>
@@ -242,12 +204,11 @@
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
-import { computed, reactive, watch } from "vue"
-import AccountSelect from "./AccountSelect.vue"
+import { computed, reactive, ref, watch } from "vue"
+import TaskDeliveryFields from "./TaskDeliveryFields.vue"
+import { taskChannels, uniqueChannels, normalizeChannelInput } from "../../../frontend-shared/taskSetup.mjs"
 import AiPromptSelect from "./AiPromptSelect.vue"
 import AiRewriteRatioField from "./AiRewriteRatioField.vue"
-import BotSelect from "./BotSelect.vue"
-import ChannelSelect from "./ChannelSelect.vue"
 import ReplaceRulesEditor from "./ReplaceRulesEditor.vue"
 import TemplateRulePanel from "./TemplateRulePanel.vue"
 
@@ -285,6 +246,7 @@ const props = defineProps({
 const rawEmit = defineEmits(["update:visible", "submit"])
 const emit = useRequestEmit(rawEmit, props)
 
+const delivery = ref(null)
 const localForm = reactive({
   id: null,
   name: "",
@@ -331,7 +293,7 @@ const localForm = reactive({
 
 const targetChannelValues = computed({
   get() {
-    return parseChannels(localForm.target_channels)
+    return taskChannels(localForm.target_channels)
   },
   set(value) {
     localForm.target_channels = JSON.stringify(uniqueChannels(value))
@@ -347,25 +309,6 @@ const blockedKeywordList = computed({
   },
 })
 
-const defaultAccount = computed(() => (
-  props.accounts.find((account) => account.enabled && account.is_default)
-  || null
-))
-
-const accountPlaceholder = computed(() => {
-  if (!defaultAccount.value) {
-    return "可留空，请先在账号管理设置默认账号"
-  }
-  return `可留空，默认使用：${defaultAccount.value.name || `账号 #${defaultAccount.value.id}`}`
-})
-
-const accountHelp = computed(() => {
-  if (!defaultAccount.value) {
-    return "当前没有可用的全局默认账号，留空将无法创建任务。"
-  }
-  return `留空将使用全局默认账号：${defaultAccount.value.name || `账号 #${defaultAccount.value.id}`}（#${defaultAccount.value.id}）。`
-})
-
 watch(
   () => props.form,
   (val) => {
@@ -373,7 +316,7 @@ watch(
     Object.assign(localForm, {
       ...val,
       source_channel: val.source_channel || "",
-      target_channels: JSON.stringify(uniqueChannels(parseChannels(val.target_channels || "[]"))),
+      target_channels: JSON.stringify(taskChannels(val.target_channels)),
       blocked_keywords: normalizeJsonArrayString(val.blocked_keywords || "[]"),
       use_random_head: val.use_random_head ?? false,
       use_random_body: val.use_random_body ?? false,
@@ -403,11 +346,12 @@ watch(
   { immediate: true, deep: true },
 )
 
-function submit() {
+function submit(startAfterSave) {
+  if (!delivery.value?.validate()) return
   const payload = {
     ...localForm,
     source_channel: normalizeChannelInput(localForm.source_channel),
-    target_channels: JSON.stringify(uniqueChannels(parseChannels(localForm.target_channels))),
+    target_channels: JSON.stringify(taskChannels(localForm.target_channels)),
     start_message_url: (localForm.start_message_url || "").trim(),
     end_message_url: (localForm.end_message_url || "").trim(),
     account_id: normalizeTemplateId(localForm.account_id),
@@ -477,7 +421,7 @@ function submit() {
       selected_footer_template_id: null,
     })
   }
-  return emit("submit", payload)
+  return emit("submit", { ...payload, startAfterSave })
 }
 
 function enabledTemplateGroupsByType(type) {
@@ -490,75 +434,12 @@ function templateLabel(template) {
   return template.name || `模板 ${template.id}`
 }
 
-function parseChannels(value) {
-  if (Array.isArray(value)) {
-    return uniqueChannels(value)
-  }
-
-  const text = String(value || "").trim()
-  if (!text) return []
-
-  try {
-    const parsed = JSON.parse(text)
-    if (Array.isArray(parsed)) return uniqueChannels(parsed)
-  } catch {
-    // fall through
-  }
-
-  return uniqueChannels(text.split(/[\n,锛孿s]+/))
-}
-
-function uniqueChannels(items) {
-  const seen = new Set()
-  const result = []
-
-  for (const item of items || []) {
-    const channel = normalizeChannelInput(item)
-    const key = channel.toLowerCase()
-
-    if (!channel || seen.has(key)) {
-      continue
-    }
-
-    seen.add(key)
-    result.push(channel)
-  }
-
-  return result
-}
-
-function normalizeChannelInput(value) {
-  let text = String(value || "").trim()
-  if (!text) return ""
-
-  if (/^-?\d+$/.test(text)) return text
-
-  text = text.replace(/^https?:\/\//i, "")
-  text = text.replace(/^telegram\.me\//i, "t.me/")
-
-  if (/^t\.me\//i.test(text)) {
-    const parts = text.replace(/^t\.me\//i, "").split(/[/?#]/).filter(Boolean)
-    if (parts[0] === "c" && parts[1] && /^\d+$/.test(parts[1])) {
-      return `-100${parts[1]}`
-    }
-    text = parts[0] || ""
-  }
-
-  if (text.startsWith("@")) text = text.slice(1)
-  if (text.includes("/")) text = text.split("/")[0]
-  text = text.trim()
-
-  if (!text) return ""
-  if (/^-?\d+$/.test(text)) return text
-  return `@${text}`
-}
-
 function parseJsonArray(value) {
   try {
     const parsed = JSON.parse(value || "[]")
     return Array.isArray(parsed) ? uniqueStrings(parsed) : []
   } catch {
-    return uniqueStrings(String(value || "").split(/[\n,锛孿s]+/))
+    return uniqueStrings(String(value || "").split(/[\n,，\s]+/))
   }
 }
 
@@ -623,21 +504,11 @@ function updateTemplateField({ key, value }) {
   gap: 10px;
 }
 
-.account-field {
-  width: 100%;
-}
-
 .field-help {
   margin-top: 6px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.45;
-}
-
-.section-row {
-  display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  gap: 10px;
 }
 
 .form-section {
@@ -726,7 +597,6 @@ function updateTemplateField({ key, value }) {
     padding-right: 14px;
   }
 
-  .section-row,
   .form-grid.two,
   .form-grid.four {
     grid-template-columns: 1fr;

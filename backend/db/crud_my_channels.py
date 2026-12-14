@@ -5,7 +5,7 @@ from sqlalchemy import or_
 from db.crud_bot import normalize_target_channel
 from db.database import SessionLocal
 from db.channel_overview import (
-    collection_label, delete_channel_links, is_collected, latest_submissions_by_channel, reconcile_owner_tasks,
+    channel_task_references, collection_label, delete_channel_links, is_collected, latest_submissions_by_channel, reconcile_owner_tasks,
 )
 from db.channel_activity import activity_fields
 from db.models import BotAccount, MyChannel
@@ -277,6 +277,10 @@ def delete_my_channel(channel_id):
         if not channel:
             return False
 
+        references = channel_task_references(db, channel)
+        if references:
+            summary = "、".join(references[:5])
+            raise ValueError(f"该频道仍关联 {len(references)} 个任务（{summary}），请先解除关联，或改为停用频道")
         delete_channel_links(db, channel)
         db.delete(channel)
         db.commit()

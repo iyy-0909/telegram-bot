@@ -1,8 +1,10 @@
 import asyncio
 import ast
+import hashlib
 import json
 from datetime import datetime
 
+from bot.channel_utils import channel_identifier_key
 from db.database import SessionLocal
 from db.models import (
     BotAccount,
@@ -36,7 +38,7 @@ def normalize_action_type(value):
 
 
 def normalize_key(value):
-    return str(value or "").strip().lower()
+    return channel_identifier_key(str(value or ""))
 
 
 def channel_keys(channel):
@@ -108,7 +110,13 @@ def build_preview_item(record, source_type, channel, old_text, new_text, action_
     can_edit = True
     reason = ""
 
-    if not target_chat_id:
+    if not channel or channel.status == "disabled":
+        can_edit = False
+        reason = "频道不存在或已停用"
+    elif normalize_key(target_chat_id) not in channel_keys(channel):
+        can_edit = False
+        reason = "消息目标与所选频道不一致"
+    elif not target_chat_id:
         can_edit = False
         reason = "缺少 target_chat_id"
     elif not target_message_id:
@@ -124,7 +132,12 @@ def build_preview_item(record, source_type, channel, old_text, new_text, action_
         can_edit = False
         reason = "缺少发送 Bot"
 
+    snapshot = [
+        source_type, record.id, getattr(channel, "id", None), target_chat_id,
+        target_message_id, bot_id, content_type, original_text, action_type, old_text, new_text,
+    ]
     return {
+        "preview_id": hashlib.sha256(json.dumps(snapshot).encode()).hexdigest(),
         "record_id": record.id,
         "source_type": source_type,
         "action_type": action_type,
@@ -218,7 +231,8 @@ def preview_bulk_replace(
                 if not matching_keys:
                     continue
 
-                channel = channel_by_key.get(next(iter(matching_keys)))
+                destination = getattr(record, "target_chat_id", "") or getattr(record, "target", "")
+                channel = channel_by_key.get(normalize_key(destination)) or channel_by_key[sorted(matching_keys)[0]]
                 content_type, original_text = extract_edit_text(record)
 
                 if message_type in ["text", "caption"] and content_type != message_type:
@@ -385,6 +399,7 @@ async def execute_bulk_replace(
             for channel in get_selected_channels(db, channel_ids or [])
         }
         permission_cache = {}
+        destinations = set()
 
         for record_ref in records or []:
             current_source_type = record_ref.get("source_type")
@@ -441,6 +456,25 @@ async def execute_bulk_replace(
             db.refresh(item)
 
             try:
+                if not channel or current_source_type not in source_types_for_filter(source_type):
+                    raise ValueError("记录不属于所选范围，请重新扫描")
+                db.refresh(channel)
+                db.refresh(record)
+                current = build_preview_item(
+                    record, current_source_type, channel, old_text, new_text, action_type,
+                )
+                if not current["can_edit"]:
+                    raise ValueError(current["reason"])
+                if (record_ref.get("preview_id") != current["preview_id"]
+                        or original_text != current["original_text"]
+                        or target_chat_id != current["target_chat_id"]
+                        or target_message_id != current["target_message_id"]
+                        or (message_type in ("text", "caption") and message_type != content_type)):
+                    raise ValueError("预览已失效，请重新扫描")
+                destination = (channel.id, target_message_id)
+                if destination in destinations:
+                    raise ValueError("重复选择同一条消息")
+                destinations.add(destination)
                 if not target_chat_id or not target_message_id:
                     raise ValueError("缺少 target_chat_id 或 target_message_id")
 
@@ -455,7 +489,7 @@ async def execute_bulk_replace(
                     continue
 
                 bot = get_bot_for_record(db, record, channel)
-                if not bot:
+                if not bot or not bot.enabled:
                     raise ValueError("缺少可用 Bot")
 
                 if action_type == ACTION_DELETE_MESSAGE:

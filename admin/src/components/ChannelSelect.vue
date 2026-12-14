@@ -155,7 +155,7 @@ function channelLabel(channel) {
   const title = channel.title || `频道 ${channel.id}`
   const value = channel.username || channel.chat_id || ""
   const group = channel.group_name || "默认分组"
-  const status = channel.status || "unknown"
+  const status = { enabled: "正常", disabled: "已停用", error: "异常", pending: "待检测" }[channel.status] || "未检测"
   return [title, value, group, status].filter(Boolean).join(" / ")
 }
 </script>

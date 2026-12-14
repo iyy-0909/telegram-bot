@@ -82,7 +82,7 @@
         :text="keyword.trim() || filter !== 'all' ? '试着清空搜索或切换筛选。' : disabledTab ? '' : '点击新增频道，开始管理投放和收录。'"
       />
       <div v-if="!disabledTab && !listError && !loading" class="list-bottom-action">
-        <request-button plain :disabled="!channels.some(item => item.status !== 'disabled')" @click="emit('batch-check')">批量检测频道</request-button>
+        <request-button plain :disabled="loading || disabledTab || !visibleChannels.length" @click="emit('batch-check', visibleChannels)">批量检测 ({{ visibleChannels.length }})</request-button>
       </div>
     </template>
 
@@ -122,6 +122,10 @@
 
         <section class="detail-section">
           <h2>任务与进度</h2>
+          <div v-if="channel.status !== 'disabled' && (channel.username || channel.chat_id)" class="detail-actions">
+            <request-button v-if="overview?.permissions?.listener_tasks" @click="emit('create-task', 'listener', channel)">新增监听</request-button>
+            <request-button v-if="overview?.permissions?.clone_tasks" @click="emit('create-task', 'clone', channel)">新增克隆</request-button>
+          </div>
           <p class="section-note">显示当前频道作为来源或目标的任务；累计发送量为整项任务的记录。</p>
           <div v-if="overview?.tasks?.length" class="detail-list">
             <article v-for="task in overview.tasks" :key="`${task.type}-${task.id}`" class="detail-list-item task-item">
@@ -134,7 +138,7 @@
                 <StatusPill :status="task.status" :label="taskStatus(task)" />
               </div>
               <div class="item-detail">
-                <span>发送 Bot：{{ task.bot_name || '由频道绑定或系统选择' }}</span>
+                <span>发送 Bot：{{ task.bot_name || '按目标频道绑定' }}</span>
                 <span>任务累计发送：{{ task.sent_count }} 条</span>
                 <span v-if="task.type === 'clone' && task.last_message_id">处理至源消息 #{{ task.last_message_id }}</span>
                 <span v-if="task.type === 'listener' && task.last_received_at">最近收到：{{ formatDate(task.last_received_at) }}</span>
@@ -159,7 +163,7 @@
               <StatusPill :status="bot.enabled ? 'enabled' : 'disabled'" :label="bot.enabled ? '正常' : '已停用'" />
             </div>
           </div>
-          <EmptyState v-else title="暂无明确绑定的 Bot" text="任务未指定 Bot 时，系统可能按频道绑定或默认规则选择。" />
+          <EmptyState v-else title="暂无明确绑定的 Bot" text="未指定分发 Bot 的任务需要有效的频道绑定。" />
         </section>
 
         <section class="detail-section">
@@ -226,7 +230,7 @@ const props = defineProps({
 })
 const emit = defineEmits([
   'update:keyword', 'open', 'retry', 'retry-list', 'create', 'batch-check', 'edit', 'check',
-  'submit', 'submissions', 'delete', 'open-task',
+  'submit', 'submissions', 'delete', 'open-task', 'create-task',
 ])
 const filter = ref('all')
 const filters = [

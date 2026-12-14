@@ -41,7 +41,9 @@
       :status="status"
       :dashboard="dashboard"
       :loading="loading.home"
-    />
+    >
+      <OperationsInbox class="section" :api="operationsApi" :open="openOperation" :revision="operationsRevision" />
+    </HomePage>
 
     <div v-else-if="activeTab === 'listeners'" class="task-section">
       <el-tabs
@@ -143,7 +145,7 @@
               ['目标频道', channelLine(item.target_channels)],
               ['运行状态', compactText(item.status)],
               ['启用状态', enabledLabel(item.enabled)],
-              ['最后监听', formatDate(item.last_received_at)],
+              ['完成后监听', item.handoff ? [item.handoff.id && '#' + item.handoff.id, item.handoff.label, item.handoff.detail !== item.handoff.label && item.handoff.detail].filter(Boolean).join(' · ') : item.enable_listener ? '已设置' : '关闭'],
               ['最近动作', compactText(item.last_action || item.recent_action)],
               ['账号 / Bot', `${compactText(item.account_name || item.account_id)} / ${compactText(item.bot_name || item.bot_id)}`],
               ['过滤词', channelLine(item.blocked_keywords)],
@@ -153,11 +155,15 @@
             ]"
           >
             <request-button size="small" type="primary" plain @click="openEdit('clone', item)">编辑</request-button>
-            <request-button size="small" type="success" plain @click="runAction(() => startCloneTask(item.id), '已启动克隆任务', loadClones)">启动</request-button>
-            <request-button size="small" type="warning" plain @click="runAction(() => pauseCloneTask(item.id), '已暂停克隆任务', loadClones)">暂停</request-button>
-            <request-button size="small" plain @click="runAction(() => resumeCloneTask(item.id), '已继续克隆任务', loadClones)">继续</request-button>
-            <request-button size="small" type="danger" plain @click="runAction(() => stopCloneTask(item.id), '已停止克隆任务', loadClones)">停止</request-button>
-            <request-button size="small" type="danger" plain @click="removeItem('clone', item)">删除</request-button>
+            <request-button v-if="!item.worker_running" size="small" type="success" plain
+              @click="runAction(() => item.status === 'paused' ? resumeCloneTask(item.id) : startCloneTask(item.id), '已启动克隆任务', loadClones)">
+              {{ cloneStartLabel(item.status) }}
+            </request-button>
+            <template v-else>
+              <request-button size="small" type="warning" plain @click="runAction(() => pauseCloneTask(item.id), '已请求暂停', loadClones)">暂停</request-button>
+              <request-button size="small" type="danger" plain @click="runAction(() => stopCloneTask(item.id), '已请求停止', loadClones)">停止</request-button>
+            </template>
+            <request-button size="small" type="danger" plain :disabled="item.worker_running" @click="removeItem('clone', item)">删除</request-button>
           </TaskCard>
         </template>
       </ListPage>
@@ -206,6 +212,7 @@
         @submissions="openChannelSubmissionStatus"
         @delete="removeItem('channel', $event)"
         @open-task="openChannelTask"
+        @create-task="(type, channel) => openCreate(type, '', channel)"
       />
       <MobileSearchBots
         ref="searchBotPanelRef"
@@ -375,25 +382,28 @@
 </template>
 
 <script setup>
+import { confirmAccountChange } from "../../frontend-shared/accountImpact.mjs"
+import { taskName, needsSubscriptionCheck, cloneStartLabel, taskChannels, normalizeChannelInput, findListenerChannelConflict, taskFieldErrors } from "../../frontend-shared/taskSetup.mjs"
 import { useRequestEmit } from '../../frontend-shared/requestActions.mjs'
 import { monospace, formatSelection } from '../../frontend-shared/telegramFormat.mjs'
 
-import { computed, defineComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, resolveComponent } from "vue"
+import { computed, defineAsyncComponent, defineComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, resolveComponent } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import { ArrowDownBold, ArrowUpBold, Loading } from "@element-plus/icons-vue"
 import MobileLayout from "./components/MobileLayout.vue"
-import MobileChannelExplorer from "./components/MobileChannelExplorer.vue"
+import OperationsInbox from "../../frontend-shared/OperationsInbox.vue"
+const MobileChannelExplorer = defineAsyncComponent(() => import("./components/MobileChannelExplorer.vue"))
 import StatusPill from "./components/StatusPill.vue"
 import EmptyState from "./components/EmptyState.vue"
 import MobileSearchBots from "./components/MobileSearchBots.vue"
-import MobileSearchBotCollections from "./components/MobileSearchBotCollections.vue"
-import MobileSettingsPage from "./components/MobileSettingsPage.vue"
-import MobileControlAlerts from "./components/MobileControlAlerts.vue"
-import NotificationPanel from "../../frontend-shared/NotificationPanel.vue"
+const MobileSearchBotCollections = defineAsyncComponent(() => import("./components/MobileSearchBotCollections.vue"))
+const MobileSettingsPage = defineAsyncComponent(() => import("./components/MobileSettingsPage.vue"))
+const MobileControlAlerts = defineAsyncComponent(() => import("./components/MobileControlAlerts.vue"))
+const NotificationPanel = defineAsyncComponent(() => import("../../frontend-shared/NotificationPanel.vue"))
 import GreetingEditor from "../../frontend-shared/GreetingEditor.vue"
 import { greetingDrafts, greetingPayload } from "../../frontend-shared/greetings.mjs"
 import MobileBotProfileEditor from "./components/MobileBotProfileEditor.vue"
-import MobileAccessOverview from "./components/MobileAccessOverview.vue"
+const MobileAccessOverview = defineAsyncComponent(() => import("./components/MobileAccessOverview.vue"))
 import MobileAccountInbox from "./components/MobileAccountInbox.vue"
 import { disconnectPushDevice } from "./utils/inboxPush"
 import AuthPanel from "./components/AuthPanel.vue"
@@ -431,6 +441,7 @@ import {
   deleteMyChannel,
   deleteSupportBot,
   getAccountOptions,
+  getAccountImpact,
   getAccounts,
   getBots,
   getBotOptions,
@@ -443,7 +454,7 @@ import {
   getListenerSendEvents,
   getMyChannels,
   getMyChannelOverview,
-  getRuntimeDashboard,
+  getRuntimeDashboard, getOperations, checkTaskDelivery,
   getAiSettings,
   getSendSettings,
   getStatus,
@@ -522,6 +533,7 @@ const channelOverviewLoading = ref(false)
 const channelOverviewError = ref("")
 let channelOverviewRequest = 0
 let channelOpenedInApp = false
+let channelFromHome = false
 let channelListScrollY = 0
 const selectedChannel = computed(() => channelOverview.value?.channel || channels.value.find(item => Number(item.id) === selectedChannelId.value))
 const listenerView = ref("tasks")
@@ -550,6 +562,8 @@ const searchBotPanelRef = ref(null)
 
 const status = ref({})
 const dashboard = ref({})
+const operationsApi = { getOperations, checkTaskDelivery, checkMyChannel }
+const operationsRevision = ref(0)
 const sendSettings = ref({
   global_send_delay: 3,
   send_retry_count: 2,
@@ -591,6 +605,7 @@ const loading = reactive({
   support: false,
   templates: false,
   settings: false,
+  aiSettings: false,
   accounts: false,
 })
 const loadingOwners = new Map()
@@ -845,39 +860,33 @@ async function selectMorePage(page) {
 }
 
 async function loadInitial() {
-  const generation = getSessionGeneration()
-  const loaders = new Map()
-  const addLoader = (key, loader) => loaders.set(key, loader)
-  const silent = { silent: true }
+  ensureAccessibleRoute()
+  if (activeTab.value === "more" && morePage.value === "access") return
+  if (notificationTarget()) return openNotificationTarget()
+  if (activeTab.value === "home") return loadHome()
+  return loadActive()
+}
 
-  if (hasFeature(currentUser.value, "dashboard")) addLoader("home", () => loadHome(silent))
-  if (hasFeature(currentUser.value, "listener_tasks")) addLoader("listeners", () => loadListeners(silent))
-  if (hasFeature(currentUser.value, "clone_tasks")) addLoader("clones", () => loadClones(silent))
-  if (hasFeature(currentUser.value, "channels")) addLoader("channels", () => loadChannels(silent))
-  if (hasFeature(currentUser.value, "support")) addLoader("support", () => loadSupportBots(silent))
-  if (hasFeature(currentUser.value, "system_settings")) addLoader("send-settings", () => loadSendSettings(silent))
-
-  if (hasAnyFeature(currentUser.value, ["bots", "listener_tasks", "clone_tasks", "channels", "support"])) {
-    addLoader("bots", () => loadBots(silent))
+async function openOperation(row) {
+  if (row.kind === "channel") {
+    channelView.value = "channels"
+    await openChannel(row.id)
+    return
   }
-  if (hasAnyFeature(currentUser.value, ["accounts", "listener_tasks", "clone_tasks", "channels"])) {
-    addLoader("accounts", () => loadAccounts(silent))
+  if (row.kind === "alerts" || row.kind === "account") {
+    const page = row.kind === "alerts" ? "alerts" : "accounts"
+    await changeTab("more")
+    await selectMorePage(page)
+    if (row.kind !== "account" || activeTab.value !== "more" || morePage.value !== page) return
+    const account = accounts.value.find(item => item.id === row.id)
+    if (!account?.enabled) return ElMessage.warning("账号已停用或不存在")
+    return openAccountLogin(account)
   }
-  const contentProcessingEnabled = currentUser.value?.role === "admin" || currentUser.value?.plan_tier === "paid"
-  if (contentProcessingEnabled && hasAnyFeature(currentUser.value, ["system_settings", "listener_tasks", "clone_tasks"])) {
-    addLoader("templates", () => loadTemplates(silent))
-  }
-  if (contentProcessingEnabled && hasAnyFeature(currentUser.value, ["ai_settings", "listener_tasks", "clone_tasks"])) {
-    addLoader("ai-settings", () => loadAiSettings(silent))
-  }
-
-  const results = await Promise.allSettled(Array.from(loaders.values(), (loader) => loader()))
-  if (!isCurrentSession(generation)) return
-  const failedCount = results.filter((item) => item.status === "fulfilled" && item.value === false).length
-  if (failedCount) {
-    ElMessage.warning(`部分数据加载失败（${failedCount} 项），请稍后刷新重试。`)
-  }
-  if (selectedChannelId.value && hasFeature(currentUser.value, "channels")) await loadChannelOverview()
+  if (row.id) return openTaskFromAlert({ alert: { task_id: row.id }, taskType: row.kind })
+  const tab = row.kind === "listener" ? "listeners" : "clones"
+  if (row.kind === "listener") listenerView.value = "tasks"
+  else cloneView.value = "tasks"
+  if (await changeTab(tab) && activeTab.value === tab) await openCreate(row.kind)
 }
 
 async function openTaskFromAlert({ alert, taskType }) {
@@ -899,23 +908,27 @@ async function openTaskFromAlert({ alert, taskType }) {
   else cloneView.value = "tasks"
 
   const loaded = isListener ? await loadListeners() : await loadClones()
-  if (!loaded) return
+  if (!loaded || activeTab.value !== (isListener ? "listeners" : "clones")) return
   const tasks = isListener ? listeners.value : clones.value
   const task = tasks.find((item) => Number(item.id) === taskId)
   if (!task) {
     ElMessage.warning(`${isListener ? "监听" : "克隆"}任务 #${taskId} 已不存在或无权查看`)
     return
   }
-  openEdit(taskType, task)
+  return openEdit(taskType, task)
 }
 
 async function loadActive() {
   ensureAccessibleRoute()
-  if (activeTab.value === "home" && hasFeature(currentUser.value, "dashboard")) return loadHome()
+  if (activeTab.value === "home" && hasFeature(currentUser.value, "dashboard")) {
+    operationsRevision.value++
+    return loadHome()
+  }
   if (activeTab.value === "listeners" && hasFeature(currentUser.value, "listener_tasks")) return loadListeners()
   if (activeTab.value === "clones" && hasFeature(currentUser.value, "clone_tasks")) return loadClones()
   if (activeTab.value === "channels" && hasFeature(currentUser.value, "channels")) return refreshChannelData()
   if (activeTab.value === "inbox" && hasFeature(currentUser.value, "accounts")) {
+    if (!accounts.value.length) return loadAccounts()
     return inboxPeer.value
       ? accountInboxRef.value?.loadMessages?.()
       : accountInboxRef.value?.loadChats?.()
@@ -936,7 +949,7 @@ async function loadActive() {
 async function withLoading(key, fn, options = {}) {
   const generation = getSessionGeneration()
   const owner = Symbol(`loading-${key}`)
-  const isActive = () => isCurrentSession(generation)
+  const isActive = () => isCurrentSession(generation) && loadingOwners.get(key) === owner
   loadingOwners.set(key, owner)
   loading[key] = true
   try {
@@ -944,7 +957,7 @@ async function withLoading(key, fn, options = {}) {
     if (!isActive()) return false
     return true
   } catch (error) {
-    if (isCanceledRequest(error) || !isCurrentSession(generation)) return false
+    if (isCanceledRequest(error) || !isActive()) return false
     if (!options.silent) {
       ElMessage.error(getErrorMessage(error))
     }
@@ -1028,7 +1041,7 @@ function loadSendSettings(options) {
 }
 
 function loadAiSettings(options) {
-  return withLoading("settings", async (isActive) => {
+  return withLoading("aiSettings", async (isActive) => {
     const response = await getAiSettings()
     if (isActive()) aiSettings.value = response.data || aiSettings.value
   }, options)
@@ -1038,14 +1051,31 @@ function loadAccounts(options) {
   return withLoading("accounts", async (isActive) => {
     const request = hasFeature(currentUser.value, "accounts") ? getAccounts() : getAccountOptions()
     const response = await request
-    if (isActive()) {
-      accounts.value = pickList(response.data)
-      await openNotificationTarget()
-    }
+    if (isActive()) accounts.value = pickList(response.data)
   }, options)
 }
 
-function openEdit(type, row) {
+// Only fetch selectable resources for a form that actually uses them.
+let formLoadSequence = 0
+async function prepareForm(type) {
+  const sequence = ++formLoadSequence
+  const generation = getSessionGeneration()
+  const tab = activeTab.value
+  const page = morePage.value
+  const channelId = selectedChannelId.value
+  const jobs = []
+  if (["listener", "clone", "channel", "support"].includes(type)) jobs.push(loadBots())
+  if (type === "listener" || type === "clone") {
+    jobs.push(loadAccounts())
+    if (currentUser.value?.role === "admin" || currentUser.value?.plan_tier === "paid") jobs.push(loadTemplates())
+  }
+  const ready = await Promise.all(jobs)
+  return ready.every(Boolean) && isCurrentSession(generation) && sequence === formLoadSequence
+    && activeTab.value === tab && morePage.value === page && selectedChannelId.value === channelId
+}
+
+async function openEdit(type, row) {
+  if (!await prepareForm(type)) return
   editType.value = type
   Object.keys(editForm).forEach((key) => delete editForm[key])
   Object.assign(editForm, JSON.parse(JSON.stringify(row || {})))
@@ -1080,7 +1110,8 @@ function openEdit(type, row) {
   editVisible.value = true
 }
 
-async function openCreate(type, templateType = "") {
+async function openCreate(type, templateType = "", channel = null) {
+  if (!await prepareForm(type)) return
   if (["listener", "clone"].includes(type)) {
     const hasAccount = accounts.value.some((account) => account.enabled !== false)
     const hasBot = bots.value.some((bot) => bot.enabled !== false)
@@ -1090,18 +1121,11 @@ async function openCreate(type, templateType = "") {
       ElMessage.warning(`新增${taskName}任务前，请先配置：${missing.join("、")}`)
       return
     }
-    const canConfigureContent = currentUser.value?.role === "admin" || currentUser.value?.plan_tier === "paid"
-    if (canConfigureContent && !templates.value.some((template) => template.type === "filter" && template.enabled)) {
-      try {
-        await loadTemplates()
-      } catch {
-        // Request feedback is handled by the shared API layer; the form can still open.
-      }
-    }
   }
   editType.value = type
   Object.keys(editForm).forEach((key) => delete editForm[key])
   Object.assign(editForm, defaultForm(type))
+  if (channel) editForm.target_channels = JSON.stringify([channel.username || channel.chat_id])
   if (type === "template" && templateType) editForm.type = templateType
   editVisible.value = true
 }
@@ -1112,15 +1136,15 @@ function openBotProfile(row) {
 }
 
 function defaultForm(type) {
-  const firstAccount = accounts.value[0] || {}
+  const defaultAccount = accounts.value.find(account => account.enabled && account.is_default)
   const firstBot = bots.value[0] || {}
   const map = {
     listener: {
       name: "",
       source_channel: "",
       target_channels: "[]",
-      account_id: firstAccount.id || 1,
-      bot_id: firstBot.id || null,
+      account_id: defaultAccount?.id || null,
+      bot_id: null,
       enabled: true,
       status: "running",
       blocked_keywords: "[]",
@@ -1145,7 +1169,7 @@ function defaultForm(type) {
       end_message_url: "",
       target_channels: "[]",
       account_id: null,
-      bot_id: firstBot.id || null,
+      bot_id: null,
       single_delay: 3,
       target_delay: 2,
       clone_limit: 100,
@@ -1172,7 +1196,7 @@ function defaultForm(type) {
       chat_id: "",
       channel_type: "channel",
       group_name: "",
-      bot_id: firstBot.id || null,
+      bot_id: null,
       delivery_status: "",
       collection_status: "",
       remark: "",
@@ -1247,12 +1271,14 @@ function clearChannelSelection() {
   channelOverviewLoading.value = false
   channelOverviewError.value = ""
   channelOpenedInApp = false
+  channelFromHome = false
   window.history.replaceState({}, "", channelLocation(null))
 }
 
 function openChannel(id) {
   const channelId = Number(id)
   if (!channelId || !hasFeature(currentUser.value, "channels")) return
+  channelFromHome = activeTab.value === "home"
   channelListScrollY = window.scrollY
   selectedChannelId.value = channelId
   channelOverview.value = null
@@ -1290,7 +1316,14 @@ function handleChannelPopState() {
   channelOverviewError.value = ""
   channelOverviewLoading.value = false
   channelOpenedInApp = false
+  if (!selectedChannelId.value && channelFromHome && mobileNavKeys.value.includes("home")) {
+    channelFromHome = false
+    changeTab("home")
+    nextTick(() => window.scrollTo(0, channelListScrollY))
+    return
+  }
   if (selectedChannelId.value) {
+    channelFromHome = activeTab.value === "home"
     activeTab.value = "channels"
     channelView.value = channels.value.find(item => item.id === id)?.status === "disabled" ? "disabled" : "channels"
     window.scrollTo(0, 0)
@@ -1337,15 +1370,7 @@ async function openChannelTask(task) {
     return
   }
   clearChannelSelection()
-  activeTab.value = type === "listener" ? "listeners" : "clones"
-  window.localStorage.setItem("mobile_active_tab", activeTab.value)
-  if (type === "listener") listenerView.value = "tasks"
-  else cloneView.value = "tasks"
-  const loaded = type === "listener" ? await loadListeners() : await loadClones()
-  if (!loaded) return
-  const item = (type === "listener" ? listeners.value : clones.value).find(row => Number(row.id) === Number(task.id))
-  if (item) openEdit(type, item)
-  else ElMessage.warning("该任务已不存在或无权查看")
+  return openTaskFromAlert({ alert: { task_id: task.id }, taskType: type })
 }
 
 function defaultFilterTemplateGroupId() {
@@ -1374,7 +1399,11 @@ function payloadFor(type) {
     }
   }
   if (["listener", "clone"].includes(type)) {
-    data.target_channels = normalizeJsonList(data.target_channels)
+    data.source_channel = normalizeChannelInput(data.source_channel)
+    data.name = taskName(type, data.name, data.source_channel)
+    data.bot_id = data.bot_id || null
+    if (type === "listener") data.status = data.enabled ? "running" : "stopped"
+    data.target_channels = JSON.stringify(taskChannels(data.target_channels))
     data.blocked_keywords = normalizeJsonList(data.blocked_keywords)
     data.replace_words = normalizeJsonObject(data.replace_words)
     if (currentUser.value?.role !== "admin" && currentUser.value?.plan_tier !== "paid") {
@@ -1498,43 +1527,6 @@ function normalizeTelegramUsername(value) {
   return `@${username.toLowerCase()}`
 }
 
-function normalizeTaskChannelKey(value) {
-  let text = String(value || "").trim()
-  if (!text) return ""
-  if (/^-?\d+$/.test(text)) return text
-
-  text = text.replace(/^https?:\/\//i, "").replace(/^telegram\.me\//i, "t.me/")
-  if (/^t\.me\//i.test(text)) {
-    const parts = text.replace(/^t\.me\//i, "").split(/[/?#]/).filter(Boolean)
-    if (parts[0]?.toLowerCase() === "c" && /^\d+$/.test(parts[1] || "")) {
-      return `-100${parts[1]}`
-    }
-    text = parts[0] || ""
-  }
-
-  return text.replace(/^@/, "").split("/", 1)[0].trim().toLowerCase()
-}
-
-function parseTaskChannels(value) {
-  if (Array.isArray(value)) return value
-  const text = String(value || "").trim()
-  if (!text) return []
-  try {
-    const parsed = JSON.parse(text)
-    return Array.isArray(parsed) ? parsed : [parsed]
-  } catch {
-    return text.split(/[\n,，]/).map((item) => item.trim()).filter(Boolean)
-  }
-}
-
-function findListenerChannelConflict(sourceChannel, targetChannels) {
-  const sourceKey = normalizeTaskChannelKey(sourceChannel)
-  if (!sourceKey) return ""
-  return parseTaskChannels(targetChannels).find(
-    (target) => normalizeTaskChannelKey(target) === sourceKey,
-  ) || ""
-}
-
 function buildMobileSubscriptionWarning(results) {
   return [
     "检测到源频道订阅风险：",
@@ -1548,7 +1540,7 @@ function buildMobileSubscriptionWarning(results) {
 async function confirmMobileListenerSourceSubscription(payload) {
   try {
     const res = await checkListenerSourceSubscription({
-      account_id: Number(payload.account_id || 1),
+      account_id: Number(payload.account_id),
       source_channels: [payload.source_channel],
     })
     const warnings = (res.data?.results || []).filter((item) => item.warning)
@@ -1613,10 +1605,9 @@ async function saveEdit() {
     const isEdit = Boolean(editForm.id)
     let result = null
     if (editType.value === "listener") {
-      const subscriptionConfirmed = await confirmMobileListenerSourceSubscription(payload)
-      if (!subscriptionConfirmed) {
-        return
-      }
+      const original = listeners.value.find(item => item.id === editForm.id)
+      if (needsSubscriptionCheck(original, payload.account_id, [payload.source_channel], payload.enabled)
+        && !await confirmMobileListenerSourceSubscription(payload)) return
       result = isEdit ? await updateListenerTask(editForm.id, payload) : await createListenerTask(payload)
     }
     if (editType.value === "clone") {
@@ -1636,6 +1627,8 @@ async function saveEdit() {
       result = isEdit ? await updateContentTemplateRule(editForm.id, payload) : await createContentTemplateRule(payload)
     }
     if (editType.value === "account") {
+      if (isEdit && !payload.enabled && accounts.value.find(item => item.id === editForm.id)?.enabled
+        && !await confirmAccountChange(getAccountImpact, editForm.id)) return
       result = isEdit ? await updateAccount(editForm.id, payload) : await createAccount(payload)
     }
     if (editType.value === "channel") {
@@ -1645,6 +1638,8 @@ async function saveEdit() {
       } else {
         ElMessage.warning(`频道已保存，但自动检测失败：${checked.auto_check_message || "请检查 Bot 和频道权限"}`)
       }
+    } else if (result?.data?.listener_sync?.ok === false) {
+      ElMessage.warning("已保存，监听未同步：" + result.data.listener_sync.message)
     } else {
       ElMessage.success("保存成功")
     }
@@ -1670,8 +1665,9 @@ async function reloadType(type) {
 async function runAction(fn, successText, refreshFn) {
   const generation = getSessionGeneration()
   try {
-    await fn()
+    const response = await fn()
     if (!isCurrentSession(generation)) return false
+    if (response?.data?.ok === false) throw new Error(response.data.message || "操作失败")
     ElMessage.success(successText)
     if (refreshFn) await refreshFn()
     return isCurrentSession(generation)
@@ -1817,9 +1813,11 @@ function openChannelSubmissionStatus(item) {
   return searchBotPanelRef.value.openChannelStatus(item)
 }
 
-async function batchCheckChannels() {
+async function batchCheckChannels(rows) {
   await runAction(async () => {
-    const res = await batchCheckMyChannels()
+    const ids = rows.filter(item => item.status !== "disabled").map(item => item.id)
+    if (!ids.length) return
+    const res = await batchCheckMyChannels(ids)
     detailText.value = JSON.stringify(res.data || {}, null, 2)
     detailVisible.value = true
   }, "批量检测已完成", loadChannels)
@@ -1912,13 +1910,18 @@ async function verifyAccountLoginFlow(payload, done) {
 
 async function removeItem(type, item) {
   try {
-    await ElMessageBox.confirm(`确认删除“${item.name || item.title || item.username || item.id}”？`, "删除确认", {
+    if (type === "account") {
+      if (!await confirmAccountChange(getAccountImpact, item.id, true)) return
+    } else await ElMessageBox.confirm(`确认删除“${item.name || item.title || item.username || item.id}”？${type === "clone" ? "直接关联的监听任务也会被删除。" : ""}`, "删除确认", {
       confirmButtonText: "删除",
       cancelButtonText: "取消",
       type: "warning",
     })
     if (type === "listener") await deleteListenerTask(item.id)
-    if (type === "clone") await deleteCloneTask(item.id)
+    if (type === "clone") {
+      const { data } = await deleteCloneTask(item.id)
+      if (!data.ok) throw new Error(data.message || "克隆任务删除失败")
+    }
     if (type === "channel") await deleteMyChannel(item.id)
     if (type === "bot") await deleteBot(item.id)
     if (type === "support") await deleteSupportBot(item.id)
@@ -1941,7 +1944,8 @@ function testSupportAction(item) {
   return runAction(() => testSupportBotItem(item.id), "客服机器人测试完成", loadSupportBots)
 }
 
-function toggleAccount(item) {
+async function toggleAccount(item) {
+  if (item.enabled && !await confirmAccountChange(getAccountImpact, item.id)) return
   return runAction(
     () => updateAccount(item.id, accountUpdatePayload(item, { enabled: !item.enabled })),
     item.enabled ? "已停用账号" : "已启用账号",
@@ -2171,6 +2175,8 @@ async function openNotificationTarget() {
     return
   }
   activeTab.value = "inbox"
+  if (!accounts.value.length && !await loadAccounts()) return
+  if (activeTab.value !== "inbox") return
   await nextTick()
   await accountInboxRef.value?.openNotification(target.account, target.peer)
 }
@@ -2205,7 +2211,7 @@ const HomePage = defineComponent({
     dashboard: Object,
     loading: Boolean,
   },
-  setup(props) {
+  setup(props, { slots }) {
     const waitingKeyword = ref("")
     const recentKeyword = ref("")
     return () => {
@@ -2216,12 +2222,13 @@ const HomePage = defineComponent({
       return h("div", { class: "page" }, [
         h("section", { class: "section" }, [
           h("div", { class: "metric-grid" }, [
-            metric("系统状态", props.status?.status || "unknown"),
+            metric("系统状态", ({ running: "运行中", stopped: "已停止", error: "异常" })[props.status?.status] || props.status?.status || "未知"),
             metric("排队任务", stats.waiting_count || 0),
             metric("克隆运行中", stats.clone_running_count || 0),
             metric("运行中监听", stats.listener_active_count ?? stats.listener_enabled_count ?? 0),
           ]),
         ]),
+        slots.default?.(),
         sectionList("排队任务", waiting, waitingKeyword.value.trim() ? "没有匹配的排队任务" : "暂无排队任务", (item) =>
           h(TaskCard, {
             title: item.task_name || `任务 #${item.task_id || "-"}`,
@@ -2533,7 +2540,7 @@ const MorePage = defineComponent({
               settings: props.settings,
               aiSettings: props.aiSettings,
               templates: props.templates,
-              saving: props.loading?.settings,
+              saving: props.loading?.settings || props.loading?.aiSettings,
               showSystem: props.isAdmin || props.allowedFeatures?.includes("system_settings"),
               showAi: props.isAdmin || props.allowedFeatures?.includes("ai_settings"),
               requestActions: { 'save-settings': (payload) => emit("save-settings", payload), 'save-ai-settings': (payload) => emit("save-ai-settings", payload), 'create-template': (type) => emit("create", "template", type), 'edit-template': (item) => emit("edit", "template", item), 'delete-template': (item) => emit("delete", "template", item), 'toggle-template': (item) => emit("toggle-template", item) },
@@ -2716,9 +2723,76 @@ const EditForm = defineComponent({
   setup(props, { emit: rawEmit }) {
     const emit = useRequestEmit(rawEmit, props)
     const activeStep = ref(0)
-    const activePanels = ref(["basic"])
+    const isTask = ["listener", "clone"].includes(props.type)
+    const activePanels = ref(isTask && !props.form.id ? [] : ["basic"])
+    const attempted = ref(false)
+    const defaultAccount = computed(() => props.accounts?.find(item => item.enabled && item.is_default))
+    const fieldErrors = computed(() => {
+      if (!isTask) return {}
+      const form = props.form
+      const errors = taskFieldErrors(props.type, form.source_channel, form.target_channels, form.account_id, defaultAccount.value)
+      if (typeof form.replace_words === "string" && form.replace_words.trim()) {
+        try {
+          const words = JSON.parse(form.replace_words)
+          if (!words || typeof words !== "object" || Array.isArray(words)) throw new Error()
+        } catch {
+          errors.replace_words = '请填写有效的替换词，例如 {"原词":"新词"}'
+        }
+      }
+      return errors
+    })
+
+    function setStep(index) {
+      activeStep.value = index
+      nextTick(() => document.querySelector(".form-sheet .el-drawer__body")?.scrollTo(0, 0))
+    }
+
+    function validateTask() {
+      if (!isTask) return true
+      attempted.value = true
+      const errors = fieldErrors.value
+      if (!Object.keys(errors).length) return true
+      setStep(0)
+      const invalid = formSections(props.type, !props.form.id, props.form)
+        .filter(section => section.fields.some(field => errors[field.key]))
+      activePanels.value = [...new Set([...activePanels.value, ...invalid.map(section => section.key)])]
+      ElMessage.warning(Object.values(errors)[0])
+      nextTick(() => document.querySelector(".form-sheet .is-error")?.scrollIntoView({ block: "center" }))
+      return false
+    }
+
+    function renderFields(fields) {
+      return h(resolve("el-form"), { labelPosition: "top" }, () => fields.map(field => {
+        const error = fieldErrors.value[field.key]
+        return h(resolve("el-form-item"), {
+          key: field.key,
+          label: field.label,
+          required: isTask && (["source_channel", "target_channels"].includes(field.key)
+            || (field.key === "account_id" && (props.type === "listener" || !defaultAccount.value))),
+          error: attempted.value || (field.key === "target_channels" && taskChannels(props.form.target_channels).length) ? error : "",
+        }, () => fieldRender(props, emit, field))
+      }))
+    }
+
+    function renderPanels(sections) {
+      return h(resolve("el-collapse"), {
+        modelValue: activePanels.value,
+        "onUpdate:modelValue": (value) => { activePanels.value = value },
+      }, () => sections.map((section) =>
+        h(resolve("el-collapse-item"), {
+          key: section.key,
+          name: section.key,
+          title: section.title,
+        }, () => [
+          section.tip ? h("div", { class: "section-subtitle form-tip" }, section.tip) : null,
+          renderFields(section.fields),
+        ]),
+      ))
+    }
+
     const greetingBusy = computed(() => props.type === "account" && props.form.greeting_messages?.some(item => item.uploading))
     function save() {
+      if (!validateTask()) return
       if (props.type === "account" && props.form.greeting_enabled) {
         try {
           greetingPayload(props.form)
@@ -2734,14 +2808,23 @@ const EditForm = defineComponent({
 
     return () => {
       const isCreate = !props.form?.id
-      const baseSections = formSections(props.type, isCreate, props.form)
+      const all = formSections(props.type, isCreate, props.form)
+      const compact = isCreate && isTask
+      const primary = new Set(["name", "source_channel", "target_channels", "account_id", "bot_id"])
+      const baseSections = compact ? [{
+        key: "basic", title: "频道与分发",
+        fields: all.flatMap(section => section.fields).filter(field => primary.has(field.key)),
+      }] : all
+      const extra = compact ? all.map(section => ({
+        ...section, fields: section.fields.filter(field => !primary.has(field.key)),
+      })).filter(section => section.fields.length || section.key === "plan-notice") : []
       const sections = isCreate
         ? [
           ...baseSections,
           {
             key: "confirm",
             title: "确认创建",
-            tip: "请确认下面的配置是否符合预期，确认后系统会按这些设置创建。",
+            tip: "",
             fields: [],
             confirm: true,
           },
@@ -2751,7 +2834,7 @@ const EditForm = defineComponent({
       const current = sections[step] || sections[0]
 
       if (isCreate) {
-        return h("div", [
+        return h("div", { class: { "task-wizard": compact } }, [
           h(resolve("el-steps"), {
             active: step,
             finishStatus: "success",
@@ -2763,34 +2846,27 @@ const EditForm = defineComponent({
           }))),
           h("div", { class: "form-section-panel" }, [
             h("div", { class: "section-title" }, current?.title || "填写信息"),
-            h("div", { class: "section-subtitle" }, current?.tip || ""),
-            current?.confirm
-              ? renderConfirmSummary(props)
-              : h(resolve("el-form"), { labelPosition: "top" }, () => (current?.fields || []).map((field) =>
-                h(resolve("el-form-item"), {
-                  key: field.key,
-                  label: field.label,
-                  error: formFieldError(props.type, field, props.form),
-                }, () => fieldRender(props, emit, field)),
-              )),
+            current?.tip ? h("div", { class: "section-subtitle" }, current.tip) : null,
+            current?.confirm ? renderConfirmSummary(props) : renderFields(current?.fields || []),
+            compact && !current?.confirm ? renderPanels(extra) : null,
           ]),
-          h("div", { class: "form-actions" }, [
+          h("div", { class: ["form-actions", { "sticky-actions": compact }] }, [
             h(resolve("request-button"), {
-              disabled: step <= 0,
-              onClick: () => { activeStep.value = Math.max(0, step - 1) },
-            }, () => "上一步"),
+              disabled: props.saving,
+              onClick: () => step > 0 ? setStep(step - 1) : emit("cancel"),
+            }, () => step > 0 ? "上一步" : "取消"),
             step < sections.length - 1
               ? h(resolve("request-button"), {
                 type: "primary",
                 onClick: () => {
-                  if (!validateWizardStep(props.type, current, props.form)) return
-                  activeStep.value = Math.min(sections.length - 1, step + 1)
+                  if (!validateTask() || !validateWizardStep(props.type, current, props.form)) return
+                  setStep(step + 1)
                 },
               }, () => "下一步")
               : h(resolve("request-button"), {
                 type: "primary",
                 loading: props.saving,
-                onClick: () => emit("save"),
+                onClick: save,
               }, () => "创建"),
           ]),
         ])
@@ -2802,26 +2878,8 @@ const EditForm = defineComponent({
       }
 
       return h("div", [
-        h(resolve("el-collapse"), {
-          modelValue: activePanels.value,
-          "onUpdate:modelValue": (value) => { activePanels.value = value },
-        }, () => sections.map((section) =>
-          h(resolve("el-collapse-item"), {
-            key: section.key,
-            name: section.key,
-            title: section.title,
-          }, () => [
-            section.tip ? h("div", { class: "section-subtitle form-tip" }, section.tip) : null,
-            h(resolve("el-form"), { labelPosition: "top" }, () => section.fields.map((field) =>
-              h(resolve("el-form-item"), {
-                key: field.key,
-                label: field.label,
-                error: formFieldError(props.type, field, props.form),
-              }, () => fieldRender(props, emit, field)),
-            )),
-          ]),
-        )),
-        h("div", { class: ["form-actions", { "account-edit-actions": props.type === "account" }] }, [
+        renderPanels(sections),
+        h("div", { class: ["form-actions", { "sticky-actions": props.type === "account" || isTask }] }, [
           h(resolve("request-button"), { disabled: props.saving, onClick: () => emit("cancel") }, () => "取消"),
           h(resolve("request-button"), { type: "primary", loading: props.saving, disabled: greetingBusy.value, onClick: save }, () => (
             props.type === "channel" ? "保存并检测" : "保存"
@@ -2845,12 +2903,6 @@ function mobileStepTitle(section) {
     advanced: "高级",
   }
   return labels[section?.key] || section?.title || ""
-}
-
-function formFieldError(type, field, form) {
-  if (type !== "listener" || field?.key !== "target_channels") return ""
-  const conflict = findListenerChannelConflict(form?.source_channel, form?.target_channels)
-  return conflict ? `源频道不能同时作为目标频道：${conflict}` : ""
 }
 
 const AccountLoginForm = defineComponent({
@@ -2990,27 +3042,6 @@ function emitAsync(emit, event, payload) {
 
 function validateWizardStep(type, section, form) {
   const requiredBySection = {
-    listener: {
-      basic: [
-        ["name", "请填写任务名称"],
-        ["source_channel", "请填写源频道"],
-        ["target_channels", "请填写目标频道"],
-      ],
-      delivery: [
-        ["account_id", "请选择监听账号"],
-        ["bot_id", "请选择分发 Bot"],
-      ],
-    },
-    clone: {
-      channels: [
-        ["name", "请填写任务名称"],
-        ["source_channel", "请填写源频道"],
-        ["target_channels", "请填写目标频道"],
-      ],
-      send: [
-        ["bot_id", "请选择分发 Bot"],
-      ],
-    },
     channel: { basic: [] },
     bot: {
       basic: [
@@ -3038,13 +3069,6 @@ function validateWizardStep(type, section, form) {
   for (const [key, message] of rules) {
     if (!String(form?.[key] || "").trim()) {
       ElMessage.warning(message)
-      return false
-    }
-  }
-  if (type === "listener" && section?.key === "basic") {
-    const conflict = findListenerChannelConflict(form.source_channel, form.target_channels)
-    if (conflict) {
-      ElMessage.warning(`监听任务的源频道不能同时作为目标频道：${conflict}`)
       return false
     }
   }
@@ -3093,33 +3117,37 @@ function formSummaryRows(type, form, props) {
   const filterName = optionName(props.templates, form.selected_filter_template_group_id)
   const linkName = optionName(props.templates, form.selected_link_template_group_id)
   const contactName = optionName(props.templates, form.selected_contact_template_group_id)
+  const source = normalizeChannelInput(form.source_channel)
+  const targets = taskChannels(form.target_channels).join("\n")
   const commonContent = [
     ["删除联系方式", form.remove_contact_lines ? "开启" : "关闭"],
     ["过滤二维码", form.filter_qr_code ? "开启" : "关闭"],
-    ["只监听内容", displayEditValue(form.listen_required_keywords, "textarea") || "全部监听"],
     ["过滤规则", filterName || "未选择"],
     ["链接规则", linkName || "未选择"],
     ["联系方式规则", contactName || "默认配置"],
   ]
   const map = {
     listener: [
-      ["任务名称", form.name],
-      ["源频道", form.source_channel],
-      ["目标频道", displayEditValue(form.target_channels, "textarea")],
+      ["任务名称", taskName("listener", form.name, source)],
+      ["源频道", source],
+      ["目标频道", targets],
       ["监听账号", accountName],
-      ["分发 Bot", botName],
+      ["只监听内容", displayEditValue(form.listen_required_keywords, "textarea") || "全部监听"],
+      ["分发 Bot", botName || "按目标频道绑定"],
       ...commonContent,
       ["创建后状态", form.enabled ? "启用" : "停用"],
     ],
     clone: [
-      ["任务名称", form.name],
-      ["源频道", form.source_channel],
-      ["目标频道", displayEditValue(form.target_channels, "textarea")],
+      ["任务名称", taskName("clone", form.name, source)],
+      ["源频道", source],
+      ["目标频道", targets],
       ["开始链接", form.start_message_url || "从默认位置开始"],
       ["结束链接", form.end_message_url || "到当前最新内容"],
       ["克隆数量", form.clone_limit],
       ["采集账号", accountName || `${defaultAccountName || "未设置"}（全局默认）`],
-      ["分发 Bot", botName],
+      ["分发 Bot", botName || "按目标频道绑定"],
+      ["内容间隔", form.single_delay + " 分钟"],
+      ["目标间隔", form.target_delay + " 秒"],
       ["完成后监听", form.enable_listener ? "开启" : "关闭"],
       ...commonContent,
     ],
@@ -3193,7 +3221,7 @@ function formSections(type, isCreate, form) {
     { key: "selected_filter_template_group_id", label: "通用过滤词", input: "template-filter" },
     { key: "selected_link_template_group_id", label: "链接配置", input: "template-link" },
     { key: "selected_contact_template_group_id", label: "联系方式配置", input: "template-contact" },
-    { key: "listen_required_keywords", label: "只监听内容", input: "lines" },
+    ...(type === "listener" ? [{ key: "listen_required_keywords", label: "只监听内容", input: "lines" }] : []),
     { key: "blocked_keywords", label: "补充过滤词", input: "lines" },
     { key: "remove_contact_lines", label: "删除联系方式", input: "switch" },
     { key: "filter_qr_code", label: "过滤二维码图片", input: "switch" },
@@ -3211,9 +3239,9 @@ function formSections(type, isCreate, form) {
     {
       key: "basic",
       title: "基础信息",
-      tip: "填写任务名称、源频道和目标频道，频道支持 @username 或 t.me 链接。",
+      tip: "填写源频道和目标频道，频道支持 @username 或 t.me 链接。",
       fields: [
-        { key: "name", label: "任务名称" },
+        { key: "name", label: "任务名称", placeholder: "留空按源频道自动命名" },
         { key: "source_channel", label: "源频道" },
         { key: "target_channels", label: "目标频道", input: "channels" },
       ],
@@ -3223,7 +3251,7 @@ function formSections(type, isCreate, form) {
       title: "分发设置",
       fields: [
         { key: "account_id", label: "监听账号", input: "account" },
-        { key: "bot_id", label: "分发 Bot", input: "bot" },
+        { key: "bot_id", label: "分发 Bot", input: "bot", placeholder: "留空按目标频道绑定分发" },
       ],
     },
     ...(contentProcessingEnabled
@@ -3245,12 +3273,13 @@ function formSections(type, isCreate, form) {
     },
   ]
 
+  const defaultAccount = accounts.value.find(item => item.enabled && item.is_default)
   const clone = [
     {
       key: "channels",
       title: "频道",
       fields: [
-        { key: "name", label: "任务名称" },
+        { key: "name", label: "任务名称", placeholder: "留空按源频道自动命名" },
         { key: "source_channel", label: "源频道" },
         { key: "target_channels", label: "目标频道", input: "channels" },
       ],
@@ -3271,11 +3300,11 @@ function formSections(type, isCreate, form) {
       fields: [
         {
           key: "account_id",
-          label: "采集账号（可选）",
+          label: defaultAccount ? "采集账号（可选）" : "采集账号",
           input: "account",
-          placeholder: "可留空，使用账号管理中的全局默认账号",
+          placeholder: defaultAccount ? "默认使用：" + (defaultAccount.name || "账号 #" + defaultAccount.id) : "选择采集账号",
         },
-        { key: "bot_id", label: "分发 Bot", input: "bot" },
+        { key: "bot_id", label: "分发 Bot", input: "bot", placeholder: "留空按目标频道绑定分发" },
         { key: "single_delay", label: "内容间隔分钟", input: "number" },
         { key: "target_delay", label: "目标间隔秒", input: "number" },
         { key: "enable_listener", label: "完成后进入监听", input: "switch" },
@@ -3426,11 +3455,7 @@ function formSections(type, isCreate, form) {
     account,
   }
 
-  const sections = map[type] || []
-  if (!isCreate) return sections
-  if (type === "listener") return sections.filter((item) => item.key !== "advanced")
-  if (type === "clone") return sections.filter((item) => item.key !== "advanced")
-  return sections
+  return map[type] || []
 }
 
 function legacyFieldRender(props, emit, field) {
@@ -3650,7 +3675,7 @@ function fieldRender(props, emit, field) {
     return h(resolve("el-input"), {
       modelValue: displayEditValue(form[field.key], "textarea"),
       type: "textarea",
-      rows: 4,
+      rows: field.input === "channels" ? 2 : 4,
       placeholder,
       "onUpdate:modelValue": (value) => { form[field.key] = value },
     })
@@ -3794,6 +3819,7 @@ function fieldPlaceholder(field) {
 function selectOptions(props, inputType) {
   if (inputType === "bot") {
     return (props.bots || []).map((item) => h(resolve("el-option"), {
+      disabled: item.enabled === false,
       key: item.id,
       value: item.id,
       label: `${item.name || item.username || "Bot"}${item.username ? ` / @${String(item.username).replace(/^@/, "")}` : ""}`,

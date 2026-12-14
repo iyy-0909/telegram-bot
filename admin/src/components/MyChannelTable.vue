@@ -54,9 +54,9 @@
               刷新
             </request-button>
             <request-button @click="resetFilters">重置筛选</request-button>
-            <request-button v-if="!disabledTab" :disabled="!tabChannels.length" @click="batchCheck">
+            <request-button v-if="!disabledTab" :disabled="loading || !filteredChannels.length" @click="batchCheck">
               <el-icon><Connection /></el-icon>
-              批量检测
+              批量检测 ({{ filteredChannels.length }})
             </request-button>
             <el-button v-if="!disabledTab" @click="managedSyncVisible = true">同步账号频道</el-button>
             <request-button v-if="!disabledTab" type="primary" @click="openCreate">
@@ -214,7 +214,7 @@
       </el-tab-pane>
 
       <el-tab-pane label="机器人收录" name="collections">
-        <SearchBotCollectionTable />
+        <SearchBotCollectionTable ref="collectionRef" @register="openChannelSubmit" @edit-record="openChannelSubmissionEdit" />
       </el-tab-pane>
 
       <el-tab-pane label="搜索机器人" name="search-bots">
@@ -229,7 +229,7 @@
 
     <el-dialog
       v-model="submissionStatusDialogVisible"
-      title="频道提交状态"
+      title="频道详情"
       width="min(1060px, calc(100vw - 24px))"
       append-to-body
       destroy-on-close
@@ -247,6 +247,39 @@
         </el-tag>
       </div>
 
+      <el-tabs v-model="detailTab">
+        <el-tab-pane label="收录状态" name="submissions" />
+        <el-tab-pane label="关联任务" name="tasks" />
+      </el-tabs>
+      <div v-if="detailTab === 'tasks'" v-loading="submissionStatusLoading">
+        <el-alert v-if="taskLoadError" type="error" :title="taskLoadError" :closable="false" />
+        <template v-else-if="overview">
+          <div v-if="submissionStatusChannel.status !== 'disabled'" class="task-entry">
+            <request-button v-if="overview.permissions.listener_tasks" type="primary" plain @click="createForChannel('listener')">新增监听</request-button>
+            <request-button v-if="overview.permissions.clone_tasks" type="primary" plain @click="createForChannel('clone')">新增克隆</request-button>
+          </div>
+          <TableSearch v-model="taskKeyword" label="搜索关联任务" placeholder="搜索任务 / 源频道 / Bot" :count="filteredRelatedTasks.length" :total="overview.tasks.length" />
+          <el-table :data="filteredRelatedTasks" border stripe max-height="390" :empty-text="taskKeyword ? '没有匹配的关联任务' : '暂无可查看的关联任务'">
+            <el-table-column label="任务" min-width="190" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.type === "clone" ? "克隆" : "监听" }} #{{ row.id }} · {{ row.name }}</template>
+            </el-table-column>
+            <el-table-column label="频道角色" width="110">
+              <template #default="{ row }">{{ row.roles.map(role => role === 'source' ? '源' : '目标').join(' / ') }}</template>
+            </el-table-column>
+            <el-table-column label="任务状态" width="116" align="center">
+              <template #default="{ row }"><StatusTag :status="row.status" /></template>
+            </el-table-column>
+            <el-table-column label="累计发送" prop="sent_count" width="94" align="center" />
+            <el-table-column label="分发 Bot" min-width="138" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.bot_name || (row.bot_id ? '#' + row.bot_id : '按频道绑定') }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="92" fixed="right">
+              <template #default="{ row }"><request-button size="small" @click="emit('open-task', row)">查看任务</request-button></template>
+            </el-table-column>
+          </el-table>
+        </template>
+      </div>
+      <template v-else>
       <TableSearch v-model="submissionKeyword" label="搜索频道提交状态" placeholder="搜索机器人 / 提交账号 / 审核或收录状态" :count="filteredChannelSubmissions.length" :total="channelSubmissionRows.length" />
       <el-table
         v-loading="submissionStatusLoading"
@@ -315,6 +348,7 @@
           </el-empty>
         </template>
       </el-table>
+      </template>
 
       <template #footer>
         <request-button type="primary" @click="submissionStatusDialogVisible = false">关闭</request-button>
@@ -351,7 +385,7 @@
           <el-input v-model="form.group_name" class="description-field" placeholder="例如：北京" />
         </el-descriptions-item>
         <el-descriptions-item label="绑定 Bot">
-          <BotSelect v-model="form.bot_id" :bots="props.bots" class="description-field" placeholder="不选则使用系统默认 Bot" />
+          <BotSelect v-model="form.bot_id" :bots="props.bots" class="description-field" placeholder="选择用于分发和检测的 Bot" />
         </el-descriptions-item>
         <el-descriptions-item label="最后检测">{{ formatDateTime(editing?.last_check_at) }}</el-descriptions-item>
         <el-descriptions-item label="投放状态">
@@ -509,6 +543,7 @@ import {
   deleteMyChannel,
   getCloneChannels,
   getMyChannels,
+  getChannelOverview,
   getManagedChannelDiscovery,
   getSearchBotSubmissions,
   updateCloneChannel,
@@ -524,6 +559,7 @@ import SearchBotCollectionTable from "./SearchBotCollectionTable.vue"
 import { searchRows } from "../utils/search"
 
 const props = defineProps({
+  initialChannelId: Number,
   requestActions: { type: Object, default: () => ({}) },
   bots: {
     type: Array,
@@ -543,7 +579,7 @@ const props = defineProps({
   },
 })
 
-const rawEmit = defineEmits(["update:active-tab"])
+const rawEmit = defineEmits(["update:active-tab", "create-task", "open-task"])
 const emit = useRequestEmit(rawEmit, props)
 const currentTab = computed({
   get: () => props.activeTab,
@@ -575,6 +611,7 @@ const cloneLoading = ref(false)
 const saving = ref(false)
 const cloneSaving = ref(false)
 const checkingId = ref(null)
+const collectionRef = ref(null)
 const searchBotPanelRef = ref(null)
 const checkDialogVisible = ref(false)
 const checkInfo = ref(null)
@@ -606,6 +643,11 @@ const emptyChannelText = computed(() => {
   return disabledTab.value ? "暂无已停用频道" : "暂无频道，请点击“新增频道”添加你的目标频道。"
 })
 const filteredCloneChannels = computed(() => searchRows(cloneChannels.value, cloneFilters.keyword, ['id', 'title', 'username', 'channel_link', 'group_name', 'channel_type', 'remark']))
+const detailTab = ref("submissions")
+const overview = ref(null)
+const taskLoadError = ref("")
+const taskKeyword = ref("")
+const filteredRelatedTasks = computed(() => searchRows(overview.value?.tasks || [], taskKeyword.value, "tasks", row => [row.bot_name]))
 const submissionKeyword = ref("")
 const filteredChannelSubmissions = computed(() => searchRows(channelSubmissionRows.value, submissionKeyword.value, "submissions"))
 const emptyFilters = () => ({
@@ -630,6 +672,10 @@ const cloneGroupOptions = computed(() => uniqueGroups(cloneChannels.value))
 
 onMounted(async () => {
   await Promise.all([refreshManagedChannels(), loadCloneChannels()])
+  if (!props.initialChannelId || loadError.value && !channels.value.length) return
+  const row = channels.value.find(channel => channel.id === props.initialChannelId)
+  if (!row) return ElMessage.warning("频道不存在或已无权查看")
+  await openEdit(row)
 })
 
 async function refreshManagedChannels() {
@@ -708,30 +754,43 @@ async function loadCloneChannels() {
   }
 }
 
-function openChannelSubmit(row) {
+function openChannelSubmit(row, bot = null) {
   if (!searchBotPanelRef.value) {
     ElMessage.error("提交功能初始化失败，请刷新页面后重试")
     return
   }
 
-  return searchBotPanelRef.value.openSubmitForChannel(row)
+  return searchBotPanelRef.value.openSubmitForChannel(row, bot)
 }
 
 async function openChannelSubmissionStatus(row) {
+  taskKeyword.value = ""
+  detailTab.value = "submissions"
+  overview.value = null
+  taskLoadError.value = ""
   submissionKeyword.value = ""
   submissionStatusChannel.value = row
   channelSubmissionRows.value = []
   submissionStatusDialogVisible.value = true
   submissionStatusLoading.value = true
 
-  try {
-    const res = await getSearchBotSubmissions({ my_channel_id: row.id })
-    channelSubmissionRows.value = res.data.items || []
-  } catch (error) {
-    ElMessage.error(readError(error, "加载频道提交状态失败"))
-  } finally {
-    submissionStatusLoading.value = false
-  }
+  const [submissions, tasks] = await Promise.allSettled([
+    getSearchBotSubmissions({ my_channel_id: row.id }), getChannelOverview(row.id),
+  ])
+  if (submissionStatusChannel.value?.id !== row.id) return
+  if (submissions.status === "fulfilled") channelSubmissionRows.value = submissions.value.data.items || []
+  else ElMessage.error(readError(submissions.reason, "加载频道提交状态失败"))
+  if (tasks.status === "fulfilled") overview.value = tasks.value.data
+  else taskLoadError.value = readError(tasks.reason, "加载关联任务失败")
+  submissionStatusLoading.value = false
+}
+
+function createForChannel(type) {
+  const row = submissionStatusChannel.value
+  const target = row.username || row.chat_id
+  if (!target) return ElMessage.warning("请先完善频道用户名或 chat_id")
+  submissionStatusDialogVisible.value = false
+  return emit("create-task", type, target)
 }
 
 function submitFromStatusDialog() {
@@ -764,7 +823,7 @@ function openChannelPermissionEdit(row) {
 }
 
 async function handleSubmissionChanged() {
-  await load()
+  await Promise.all([load(), collectionRef.value?.loadAll()])
 }
 
 function submissionPermissionSummary(rights) {
@@ -1027,8 +1086,12 @@ async function check(row) {
 }
 
 async function batchCheck() {
-  await batchCheckMyChannels()
-  ElMessage.success("批量检测完成")
+  const ids = filteredChannels.value.map(item => item.id)
+  if (!ids.length) return
+  const { data } = await batchCheckMyChannels(ids)
+  const failed = data.items.filter(item => item.status === "error").length
+  if (failed) ElMessage.warning("已检测 " + data.items.length + " 个频道，异常 " + failed + " 个")
+  else ElMessage.success("已检测 " + data.items.length + " 个频道")
   await load()
 }
 
@@ -1047,7 +1110,7 @@ async function toggle(row) {
 
 function confirmDisable(row) {
   return ElMessageBox.confirm(
-    `确定停用“${row.title || row.username || row.chat_id}”？已有任务不会自动停止。`,
+    `确定停用“${row.title || row.username || row.chat_id}”？后续分发会跳过此目标，其他目标不受影响。`,
     "停用频道",
     { type: "warning", confirmButtonText: "停用", cancelButtonText: "取消" },
   ).then(() => true, () => false)
@@ -1055,11 +1118,12 @@ function confirmDisable(row) {
 
 async function remove(row) {
   await ElMessageBox.confirm(
-    "确定删除这个频道？旧任务字段不会被删除。",
+    "确定删除这个频道？删除后无法恢复。",
     "确认删除",
     { type: "warning" },
   )
-  await deleteMyChannel(row.id)
+  const { data } = await deleteMyChannel(row.id)
+  if (!data.ok) throw new Error(data.message || "频道删除失败")
   ElMessage.success("频道已删除")
   await load()
 }
@@ -1170,6 +1234,7 @@ function readError(error, fallback) {
 </script>
 
 <style scoped>
+.task-entry { display: flex; gap: 8px; margin-bottom: 12px; }
 .page {
   display: flex;
   flex-direction: column;

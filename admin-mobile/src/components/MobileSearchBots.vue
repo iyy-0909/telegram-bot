@@ -143,7 +143,7 @@
 
     <el-drawer v-model="submitDrawer" direction="btt" size="92%" title="提交频道" destroy-on-close>
       <el-alert type="info" :closable="false" :title="submitForm.submission_mode === 'manual' ? '登记已在 Telegram 手动完成的提交，不执行 Telegram 操作。' : '将搜索机器人添加为频道管理员，并授予下方选择的频道权限。'" />
-      <el-form ref="submitFormRef" :model="submitForm" :rules="submitRules" label-position="top" class="drawer-form">
+      <el-form ref="submitFormRef" :model="submitForm" :disabled="submitting" :rules="submitRules" label-position="top" class="drawer-form">
         <el-form-item label="提交方式"><el-radio-group v-model="submitForm.submission_mode" class="mode-switch" @change="handleSubmissionModeChange"><el-radio-button value="queue">自动添加机器人</el-radio-button><el-radio-button value="manual">手动登记</el-radio-button></el-radio-group></el-form-item>
         <el-form-item label="我的频道" prop="my_channel_id"><el-select v-model="submitForm.my_channel_id" filterable placeholder="选择频道"><el-option v-for="channel in enabledChannels" :key="channel.id" :label="`${channel.title || channel.username} / ${channel.group_name}`" :value="channel.id" /></el-select></el-form-item>
         <el-form-item label="搜索机器人" prop="search_bot_id"><el-select v-model="submitForm.search_bot_id" filterable placeholder="选择搜索机器人"><el-option v-for="bot in availableBots" :key="bot.id" :label="`${bot.name} / ${bot.username}`" :value="bot.id" /></el-select></el-form-item>
@@ -165,7 +165,8 @@
             <el-input v-model="submitForm.manual_account_id" inputmode="numeric" maxlength="20" placeholder="例如 5397112677" @input="submitFormRef?.clearValidate('manual_account_id')" />
           </el-form-item>
         </template>
-        <div class="permission-panel">
+        <details class="permission-panel" :open="submitForm.submission_mode === 'queue'">
+          <summary>频道权限 · {{ selectedAdminRightLabels.length ? selectedAdminRightLabels.join("、") : "最小权限" }}</summary>
           <div class="permission-head">
             <strong>搜索机器人在频道中的权限</strong>
             <small v-if="submitForm.submission_mode === 'queue'">已选择 {{ selectedAdminRightLabels.length }} 项，提交后会回查 Telegram 实际权限。</small>
@@ -181,12 +182,18 @@
             <el-checkbox v-for="item in section.items" :key="item.key" v-model="submitForm.admin_rights[item.key]">{{ item.label }}</el-checkbox>
           </div>
           <el-alert v-if="submitForm.admin_rights.add_admins" type="warning" :closable="false" show-icon title="机器人将可以继续授权其他管理员，请确认确实需要。" />
-        </div>
+        </details>
         <template v-if="submitForm.submission_mode === 'manual'">
           <SubmissionStatusFields v-model:review="submitForm.review_status" v-model:collection="submitForm.collection_status" />
         </template>
       </el-form>
-      <div class="drawer-actions"><request-button :disabled="submitting" @click="submitDrawer = false">取消</request-button><request-button type="primary" :loading="submitting" @click="submitChannel">{{ submitForm.submission_mode === "manual" ? "登记记录" : "立即提交" }}</request-button></div>
+      <template #footer>
+        <div class="drawer-actions submit-actions">
+          <request-button :disabled="submitting" @click="submitDrawer = false">取消</request-button>
+          <request-button v-if="submitForm.submission_mode === 'manual'" :disabled="submitting" @click="submitChannel(true)">登记并继续</request-button>
+          <request-button type="primary" :loading="submitting" @click="submitChannel(false)">{{ submitForm.submission_mode === "manual" ? "登记记录" : "立即提交" }}</request-button>
+        </div>
+      </template>
     </el-drawer>
 
     <el-drawer v-model="statusDrawer" direction="btt" size="min(360px, 90%)" title="更新提交状态" destroy-on-close>
@@ -221,6 +228,7 @@
 
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
+import { nextSubmission, permissionPrompt } from '../../../frontend-shared/searchSubmission.mjs'
 import SubmissionStatusFields, { submissionStatusFields } from '../../../frontend-shared/SubmissionStatusFields.vue'
 
 import { computed, onMounted, reactive, ref } from "vue"
@@ -297,7 +305,7 @@ const visibleAdjustmentPermissionSections = computed(() => permissionSectionsFor
 onMounted(loadAll)
 function emptyBot() { return { name: "", username: "", account_id: null, monthly_active_users: null, status: "enabled", submit_template: "{{channel_link}}", remark: "" } }
 function emptyAdminRights() { return Object.fromEntries(allPermissionOptions.map((item) => [item.key, false])) }
-function emptySubmit() { return { my_channel_id: null, search_bot_id: null, account_id: null, manual_account_id: "", submission_mode: "queue", ...submissionStatusFields(), admin_rights: emptyAdminRights() } }
+function emptySubmit() { return { my_channel_id: null, search_bot_id: null, account_id: null, manual_account_id: "", submission_mode: "manual", ...submissionStatusFields(), admin_rights: emptyAdminRights() } }
 function applyPermissionPreset(preset) {
   const available = visibleSubmitPermissionSections.value.flatMap((section) => section.items)
   const enabled = preset === "all" ? new Set(available.map((item) => item.key)) : preset === "common" ? new Set(["post_messages", "edit_messages", "delete_messages"].filter((key) => available.some((item) => item.key === key))) : new Set()
@@ -327,7 +335,42 @@ async function removeBot(bot) { try { await ElMessageBox.confirm(`确定删除�
 async function openSubmitForChannel(channel) { if (!channel?.id) return; channelStatusChannel.value = channel; if (!bots.value.length || !channels.value.length) await loadAll(); Object.assign(submitForm, emptySubmit(), { my_channel_id: channel.id }); resetManualAccountSource(); if (channelStatusDrawer.value) { pendingSubmitOpen.value = true; channelStatusDrawer.value = false; return } submitDrawer.value = true }
 function openPendingSubmit() { if (!pendingSubmitOpen.value) return; pendingSubmitOpen.value = false; submitDrawer.value = true }
 async function openChannelStatus(channel) { if (!channel?.id) return; channelStatusKeyword.value = ""; channelStatusChannel.value = channel; channelStatusDrawer.value = true; await loadAll() }
-async function submitChannel() { if (!(await submitFormRef.value?.validate().catch(() => false))) return; const bot = selectedSubmitBot.value; if (submitForm.submission_mode === "queue" && !submitForm.account_id && !bot?.account_id) return ElMessage.warning("请选择操作账号，或先为机器人配置默认操作账号"); submitting.value = true; try { const response = await createSearchBotSubmission(submitForm); const item = response.data?.item; if (item?.submit_status === "failed") throw new Error(item.last_error || "添加失败"); ElMessage.success(submitForm.submission_mode === "manual" ? "手动提交记录已登记" : "搜索机器人已添加到频道"); submitDrawer.value = false; await loadAll(); channelStatusDrawer.value = true; await emit("submission-changed") } catch (error) { ElMessage.error(getErrorMessage(error, "提交失败")) } finally { submitting.value = false } }
+async function submitChannel(again) {
+  if (submitting.value || !(await submitFormRef.value?.validate().catch(() => false))) return
+  const bot = selectedSubmitBot.value
+  const channel = selectedSubmitChannel.value
+  const manual = submitForm.submission_mode === "manual"
+  if (!channel?.group_name || channel.status === "disabled") return ElMessage.warning("请选择已分组的启用频道")
+  if (bot?.status !== "enabled") return ElMessage.warning("请选择正常的搜索机器人")
+  if (!manual && !submitForm.account_id && !bot.account_id) return ElMessage.warning("请选择操作账号或配置机器人默认账号")
+  if (!manual && !await confirmRights(channel.username || channel.title, bot.username, selectedAdminRightLabels.value)) return
+  submitting.value = true
+  try {
+    const { data } = await createSearchBotSubmission(submitForm)
+    if (!data?.ok || data.item?.submit_status === "failed") throw new Error(data?.item?.last_error || data?.message || "提交失败")
+    ElMessage.success(manual ? "手动提交记录已登记" : "搜索机器人已添加到频道")
+    if (manual && again) {
+      Object.assign(submitForm, nextSubmission(submitForm, emptySubmit()))
+      submitFormRef.value?.clearValidate()
+    } else {
+      submitDrawer.value = false
+      channelStatusChannel.value = channel
+      channelStatusDrawer.value = true
+    }
+    await loadAll()
+    await emit("submission-changed")
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error, "提交失败"))
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function confirmRights(channel, bot, rights) {
+  return ElMessageBox.confirm(permissionPrompt(channel, bot, rights), "确认频道授权", {
+    type: "warning", confirmButtonText: "确认授权", cancelButtonText: "取消",
+  }).then(() => true, () => false)
+}
 function openStatus(row) {
   editingRecord.value = row
   Object.assign(statusForm, submissionStatusFields(row))
@@ -349,7 +392,10 @@ async function saveStatus() {
   }
 }
 function openPermissionEdit(row) { permissionRecord.value = row; Object.assign(permissionForm, { account_id: row.account_id || null, admin_rights: { ...emptyAdminRights(), ...(row.applied_admin_rights || row.admin_rights || {}) } }); permissionDrawer.value = true }
-async function savePermissions() { savingPermissions.value = true; try { const response = await updateSearchBotSubmissionPermissions(permissionRecord.value.id, permissionForm); if (!response.data?.ok) throw new Error(response.data?.message || "Telegram 权限回查未通过"); ElMessage.success("频道权限已更新并通过回查"); permissionDrawer.value = false; await loadAll(); await emit("submission-changed") } catch (error) { ElMessage.error(getErrorMessage(error, "调整权限失败")) } finally { savingPermissions.value = false } }
+async function savePermissions() {
+  const row = permissionRecord.value
+  if (!row || !await confirmRights(row.channel_username || row.channel_title, row.search_bot_username || row.search_bot_name, adminRightLabels(permissionForm.admin_rights))) return
+  savingPermissions.value = true; try { const response = await updateSearchBotSubmissionPermissions(permissionRecord.value.id, permissionForm); if (!response.data?.ok) throw new Error(response.data?.message || "Telegram 权限回查未通过"); ElMessage.success("频道权限已更新并通过回查"); permissionDrawer.value = false; await loadAll(); await emit("submission-changed") } catch (error) { ElMessage.error(getErrorMessage(error, "调整权限失败")) } finally { savingPermissions.value = false } }
 function formatDate(value) { return value ? String(value).replace("T", " ").slice(0, 16) : "-" }
 function statusLabel(status) { return ({ enabled: "正常", disabled: "已停用", error: "异常", queued: "排队中", submitting: "添加中", success: "已添加", manual: "手动登记", failed: "失败", unknown: "未知", pending: "待审核", reviewing: "审核中", approved: "已通过", rejected: "已拒绝", collected: "已收录", not_collected: "未收录", normal: "正常", blocked: "已拉黑" })[status] || status || "未知" }
 function submissionAccountLabel(row) { if (row.account_name) return `${row.account_name}（系统账号）`; if (row.account_id) return `系统账号 #${row.account_id}`; if (row.manual_account_id) return `账号 ID ${row.manual_account_id}`; return "-" }
@@ -362,6 +408,8 @@ defineExpose({ openSubmitForChannel, openChannelStatus })
 </script>
 
 <style scoped>
+.permission-panel summary { cursor: pointer; color: var(--el-color-primary); overflow-wrap: anywhere; }
+.permission-panel[open] summary { margin-bottom: 10px; }
 .search-page { min-width: 0; }
 .search-header, .card-head, .icon-actions, .filter-row, .group-line, .drawer-actions, .channel-status-head { display: flex; align-items: center; }
 .search-header { justify-content: space-between; margin-bottom: 6px; }
@@ -384,8 +432,10 @@ dd { margin: 3px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: no
 .icon-actions .el-button { margin-left: 0; }
 .error-line { margin-bottom: 10px; color: var(--el-color-danger); font-size: 12px; line-height: 1.5; }
 .drawer-form { margin-top: 12px; }
-.drawer-actions { position: sticky; bottom: 0; justify-content: flex-end; gap: 8px; padding: 12px 0 max(4px, env(safe-area-inset-bottom)); background: var(--el-bg-color); }
-.drawer-actions .el-button { min-width: 96px; }
+.drawer-actions { position: sticky; bottom: 0; justify-content: flex-end; flex-wrap: wrap; gap: 6px; padding: 12px 0 max(4px, env(safe-area-inset-bottom)); background: var(--el-bg-color); }
+.drawer-actions.submit-actions { position: static; padding: 0 0 env(safe-area-inset-bottom); }
+.submit-actions .el-button { min-height: 36px; }
+.drawer-actions .el-button { min-width: 0; margin: 0; padding: 8px 10px; }
 .channel-status-head { justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .channel-status-list { display: grid; gap: 10px; min-height: 160px; margin-top: 12px; padding-bottom: 6px; }
 .submission-card { padding: 12px; }

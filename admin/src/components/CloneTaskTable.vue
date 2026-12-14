@@ -96,7 +96,7 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="监听" width="100" align="center">
+      <el-table-column label="完成后监听" width="134" align="center">
         <template #default="{ row }">
           <request-switch
             :model-value="row.enable_listener"
@@ -105,10 +105,19 @@
             inactive-text="关"
             @change="value => emit('toggle-listener', row, value)"
           />
+          <div v-if="row.handoff">
+            <el-tooltip :content="row.handoff.detail || row.handoff.label">
+              <request-button v-if="row.handoff.id" link size="small" :type="row.handoff.warning ? 'warning' : 'primary'"
+                @click="emit('open-listener', row.handoff.id)">
+                #{{ row.handoff.id }} {{ row.handoff.label }}
+              </request-button>
+              <span v-else :class="{ 'handoff-warning': row.handoff.warning }">{{ row.handoff.label }}</span>
+            </el-tooltip>
+          </div>
         </template>
       </el-table-column>
 
-      <el-table-column label="操作" width="294">
+      <el-table-column label="操作" width="266">
         <template #default="{ row }">
           <div class="action-buttons">
             <el-tooltip content="查看该任务发送记录">
@@ -124,9 +133,9 @@
               size="small"
               type="success"
               v-if="!row.worker_running"
-              @click="emit('start', row.id)"
+              @click="emit(row.status === 'paused' ? 'resume' : 'start', row.id)"
             >
-              开始
+              {{ cloneStartLabel(row.status) }}
             </request-button>
 
             <request-button
@@ -136,15 +145,6 @@
               @click="emit('pause', row.id)"
             >
               暂停
-            </request-button>
-
-            <request-button
-              size="small"
-              type="primary"
-              v-if="!row.worker_running"
-              @click="emit('resume', row.id)"
-            >
-              继续
             </request-button>
 
             <request-button
@@ -263,6 +263,7 @@
 </template>
 
 <script setup>
+import { cloneStartLabel } from "../../../frontend-shared/taskSetup.mjs"
 import { taskOverview } from "../utils/taskOverview"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
@@ -323,6 +324,7 @@ const filteredTasks = computed(() => {
       formatTargets(task.target_channels),
       task.status,
       task.last_message_id,
+      task.handoff?.label, task.handoff?.id, task.handoff?.detail,
       task.enable_listener ? "监听 开" : "监听 关",
     ]
 
@@ -362,6 +364,7 @@ const rawEmit = defineEmits([
   "edit",
   "delete",
   "start",
+  "open-listener",
   "pause",
   "resume",
   "stop",
@@ -399,6 +402,7 @@ const targetSummary = (value) => {
 </script>
 
 <style scoped>
+.handoff-warning { color: var(--el-color-warning-dark-2); }
 .clone-page,
 .task-view-tabs {
   width: 100%;

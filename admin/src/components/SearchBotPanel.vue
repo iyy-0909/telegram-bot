@@ -14,7 +14,7 @@
             <el-input v-model="botFilters.keyword" clearable placeholder="搜索名称 / 用户名或链接 / ID / 备注" aria-label="搜索搜索机器人">
               <template #prefix><el-icon><Search /></el-icon></template>
             </el-input>
-            <el-select v-model="botFilters.status" clearable placeholder="机器人状态" @change="loadBots">
+            <el-select v-model="botFilters.status" clearable placeholder="机器人状态">
               <el-option label="正常" value="enabled" />
               <el-option label="已停用" value="disabled" />
               <el-option label="异常" value="error" />
@@ -243,7 +243,7 @@
       destroy-on-close
     >
       <el-alert type="info" :closable="false" show-icon :title="submitForm.submission_mode === 'manual' ? '仅登记已经在 Telegram 手动完成的提交，不会执行 Telegram 操作。' : '将搜索机器人添加为 Telegram 频道管理员，并授予下方选择的频道权限。'" />
-      <el-form ref="submitFormRef" :model="submitForm" :rules="submitRules" label-position="top" class="dialog-form">
+      <el-form ref="submitFormRef" :model="submitForm" :disabled="submitting" :rules="submitRules" label-position="top" class="dialog-form">
         <el-form-item label="提交方式">
           <el-radio-group v-model="submitForm.submission_mode" class="mode-switch" @change="handleSubmissionModeChange">
             <el-radio-button value="queue">自动添加机器人</el-radio-button>
@@ -302,7 +302,8 @@
             />
           </el-form-item>
         </template>
-        <div class="permission-panel">
+        <details class="permission-panel" :open="submitForm.submission_mode === 'queue'">
+          <summary>频道权限 · {{ selectedAdminRightLabels.length ? selectedAdminRightLabels.join("、") : "最小权限" }}</summary>
           <div class="permission-heading">
             <div>
               <strong>搜索机器人在频道中的权限</strong>
@@ -336,12 +337,12 @@
             show-icon
             title="已选择“添加管理员”：机器人将可以继续授权其他管理员，请确认确实需要。"
           />
-        </div>
+        </details>
         <div v-if="submitForm.submission_mode === 'manual'" class="form-grid manual-status-grid">
           <SubmissionStatusFields v-model:review="submitForm.review_status" v-model:collection="submitForm.collection_status" />
         </div>
       </el-form>
-      <template #footer><request-button :disabled="submitting" @click="submitDialogVisible = false">取消</request-button><request-button type="primary" :loading="submitting" @click="submitChannel">{{ submitForm.submission_mode === "manual" ? "登记记录" : "立即提交" }}</request-button></template>
+      <template #footer><request-button :disabled="submitting" @click="submitDialogVisible = false">取消</request-button><request-button v-if="submitForm.submission_mode === 'manual'" :disabled="submitting" @click="submitChannel(true)">登记并继续</request-button><request-button type="primary" :loading="submitting" @click="submitChannel(false)">{{ submitForm.submission_mode === "manual" ? "登记记录" : "立即提交" }}</request-button></template>
     </el-dialog>
 
     <el-dialog
@@ -427,6 +428,7 @@
 
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
+import { nextSubmission, permissionPrompt } from '../../../frontend-shared/searchSubmission.mjs'
 import SubmissionStatusFields, { submissionStatusFields } from '../../../frontend-shared/SubmissionStatusFields.vue'
 
 import { computed, onMounted, reactive, ref } from "vue"
@@ -567,7 +569,7 @@ const submitRules = {
 const enabledAccounts = computed(() => props.accounts.filter((item) => item.enabled !== false))
 const enabledChannels = computed(() => channels.value.filter((item) => item.status !== "disabled" && item.group_name))
 const groupOptions = computed(() => Array.from(new Set(channels.value.map((item) => item.group_name).filter(Boolean))).sort((a, b) => a.localeCompare(b, "zh-Hans-CN")))
-const visibleBots = computed(() => searchRows(bots.value, botFilters.keyword, "searchBots"))
+const visibleBots = computed(() => searchRows(bots.value.filter(bot => !botFilters.status || bot.status === botFilters.status), botFilters.keyword, "searchBots"))
 const visibleSubmissions = computed(() => searchRows(submissions.value, submissionFilters.keyword, "submissions"))
 const selectedChannel = computed(() => channels.value.find((item) => Number(item.id) === Number(submitForm.my_channel_id)))
 const selectedSubmitBot = computed(() => bots.value.find((item) => Number(item.id) === Number(submitForm.search_bot_id)))
@@ -583,7 +585,7 @@ onMounted(refreshAll)
 
 function emptyBotForm() { return { name: "", username: "", account_id: null, monthly_active_users: null, status: "enabled", submit_template: "{{channel_link}}", remark: "" } }
 function emptyAdminRights() { return Object.fromEntries(allPermissionOptions.map((item) => [item.key, false])) }
-function emptySubmitForm() { return { my_channel_id: null, search_bot_id: null, account_id: null, manual_account_id: "", submission_mode: "queue", ...submissionStatusFields(), admin_rights: emptyAdminRights() } }
+function emptySubmitForm() { return { my_channel_id: null, search_bot_id: null, account_id: null, manual_account_id: "", submission_mode: "manual", ...submissionStatusFields(), admin_rights: emptyAdminRights() } }
 function applyPermissionPreset(preset) {
   const availableOptions = submitPermissionSections.value.flatMap((section) => section.items)
   const enabled = preset === "all"
@@ -632,7 +634,7 @@ function adminRightLabels(rights) {
 async function refreshAll() {
   await Promise.all([loadBots(), loadChannels(), loadSubmissions()])
 }
-async function loadBots() { botLoading.value = true; try { bots.value = (await getSearchBots({ status: botFilters.status })).data.items || [] } catch (error) { ElMessage.error(readError(error, "加载搜索机器人失败")) } finally { botLoading.value = false } }
+async function loadBots() { botLoading.value = true; try { bots.value = (await getSearchBots()).data.items || [] } catch (error) { ElMessage.error(readError(error, "加载搜索机器人失败")) } finally { botLoading.value = false } }
 async function loadChannels() {
   try {
     channels.value = (await getMyChannels()).data.items || []
@@ -666,17 +668,51 @@ function openBotEdit(row) { editingBot.value = row; Object.assign(botForm, { ...
 async function saveBot() { if (!(await botFormRef.value?.validate().catch(() => false))) return; savingBot.value = true; try { if (editingBot.value?.id) await updateSearchBot(editingBot.value.id, botForm); else await createSearchBot(botForm); ElMessage.success(editingBot.value?.id ? "搜索机器人已保存" : "搜索机器人已添加"); botDialogVisible.value = false; await loadBots() } catch (error) { ElMessage.error(readError(error, "保存搜索机器人失败")) } finally { savingBot.value = false } }
 async function detectBot(row) { checkingId.value = row.id; try { const res = await checkSearchBot(row.id); res.data.ok ? ElMessage.success(res.data.message) : ElMessage.warning(res.data.message || "检测失败"); await loadBots() } catch (error) { ElMessage.error(readError(error, "检测失败")) } finally { checkingId.value = null } }
 async function removeBot(row) { try { await ElMessageBox.confirm(`确定删除“${row.name}”？已有提交历史的机器人只能停用。`, "删除搜索机器人", { type: "warning" }); await deleteSearchBot(row.id); ElMessage.success("搜索机器人已删除"); await loadBots() } catch (error) { if (error !== "cancel" && error !== "close") ElMessage.error(readError(error, "删除失败")) } }
-function openSubmitForChannel(channel) {
+function openSubmitForChannel(channel, bot = null) {
   const channelId = Number(channel?.id ?? channel)
   if (channel && typeof channel === "object" && !channels.value.some((item) => Number(item.id) === channelId)) {
     channels.value = [channel, ...channels.value]
   }
-  Object.assign(submitForm, emptySubmitForm(), { my_channel_id: channelId })
+  Object.assign(submitForm, emptySubmitForm(), { my_channel_id: channelId, search_bot_id: bot?.id || null })
   resetManualAccountSource()
   submitDialogVisible.value = true
 }
 function openResubmit(row) { Object.assign(submitForm, emptySubmitForm(), { my_channel_id: row.my_channel_id, admin_rights: { ...emptyAdminRights(), ...(row.admin_rights || {}) } }); resetManualAccountSource(); submitDialogVisible.value = true }
-async function submitChannel() { if (!(await submitFormRef.value?.validate().catch(() => false))) return; const channel = selectedChannel.value; const bot = selectedSubmitBot.value; if (!channel?.group_name) return ElMessage.warning("频道未设置分组，请先编辑频道"); if (submitForm.submission_mode === "queue" && !submitForm.account_id && !bot?.account_id) return ElMessage.warning("请选择操作账号，或先为搜索机器人配置默认操作账号"); submitting.value = true; try { const response = await createSearchBotSubmission(submitForm); const item = response.data?.item; if (item?.submit_status === "failed") throw new Error(item.last_error || "添加失败"); ElMessage.success(submitForm.submission_mode === "manual" ? "手动提交记录已登记" : "搜索机器人已添加到频道"); submitDialogVisible.value = false; panelView.value = "submissions"; await Promise.all([loadBots(), loadSubmissions()]); await emit("submission-changed") } catch (error) { ElMessage.error(readError(error, "提交失败")) } finally { submitting.value = false } }
+async function submitChannel(again) {
+  if (submitting.value || !(await submitFormRef.value?.validate().catch(() => false))) return
+  const bot = selectedSubmitBot.value
+  const channel = selectedChannel.value
+  const manual = submitForm.submission_mode === "manual"
+  if (!channel?.group_name || channel.status === "disabled") return ElMessage.warning("请选择已分组的启用频道")
+  if (bot?.status !== "enabled") return ElMessage.warning("请选择正常的搜索机器人")
+  if (!manual && !submitForm.account_id && !bot.account_id) return ElMessage.warning("请选择操作账号或配置机器人默认账号")
+  if (!manual && !await confirmRights(channel.username || channel.title, bot.username, selectedAdminRightLabels.value)) return
+  submitting.value = true
+  try {
+    const { data } = await createSearchBotSubmission(submitForm)
+    if (!data?.ok || data.item?.submit_status === "failed") throw new Error(data?.item?.last_error || data?.message || "提交失败")
+    ElMessage.success(manual ? "手动提交记录已登记" : "搜索机器人已添加到频道")
+    if (manual && again) {
+      Object.assign(submitForm, nextSubmission(submitForm, emptySubmitForm()))
+      submitFormRef.value?.clearValidate()
+    } else {
+      submitDialogVisible.value = false
+      panelView.value = "submissions"
+    }
+    await Promise.all([loadBots(), loadSubmissions()])
+    await emit("submission-changed")
+  } catch (error) {
+    ElMessage.error(readError(error, "提交失败"))
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function confirmRights(channel, bot, rights) {
+  return ElMessageBox.confirm(permissionPrompt(channel, bot, rights), "确认频道授权", {
+    type: "warning", confirmButtonText: "确认授权", cancelButtonText: "取消",
+  }).then(() => true, () => false)
+}
 function openSubmissionEdit(row) {
   editingSubmission.value = row
   Object.assign(statusForm, submissionStatusFields(row))
@@ -709,7 +745,8 @@ function openPermissionEdit(row) {
   permissionDialogVisible.value = true
 }
 async function savePermissions() {
-  if (!permissionEditingSubmission.value?.id) return
+  const row = permissionEditingSubmission.value
+  if (!row || !await confirmRights(row.channel_username || row.channel_title, row.search_bot_username || row.search_bot_name, adminRightLabels(permissionForm.admin_rights))) return
   savingPermissions.value = true
   try {
     const response = await updateSearchBotSubmissionPermissions(
@@ -775,6 +812,8 @@ defineExpose({ openSubmitForChannel, openSubmissionEdit, openPermissionEdit })
 </script>
 
 <style scoped>
+.permission-panel summary { cursor: pointer; color: var(--el-color-primary); overflow-wrap: anywhere; }
+.permission-panel[open] summary { margin-bottom: 10px; }
 .search-bot-panel { display: flex; flex-direction: column; gap: 12px; }
 .panel-summary { display: flex; flex-wrap: wrap; gap: 8px; }
 .panel-summary > div { min-width: 110px; padding: 9px 12px; border: 1px solid var(--el-border-color-light); border-radius: 6px; background: var(--el-fill-color-lighter); }

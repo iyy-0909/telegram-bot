@@ -270,7 +270,31 @@ def get_pending_ack_alerts_due(limit=50):
         db.close()
 
 
-def list_control_alerts(status="all", level="all", module="", q="", limit=100, offset=0):
+def grouped_pending_alerts(query, limit, offset):
+    # Only group tasks; keep tenants, chats and destinations separate.
+    model = ControlAckAlert
+    groups = {}
+    for row in query.with_entities(
+        model.id, model.owner_user_id, model.module, model.task_id, model.title,
+        model.level, model.channel, model.target, model.bot_name, model.repeat_count,
+        model.support_bot_id, model.customer_id, model.conversation_id,
+    ):
+        key = (row.owner_user_id, row.module, row.task_id, row.title, row.level, row.channel,
+               row.target, row.bot_name, row.support_bot_id, row.customer_id, row.conversation_id)
+        group = groups.setdefault(key if row.task_id else row.id, {"alert_ids": [], "occurrences": 0})
+        group["alert_ids"].append(row.id)
+        group["occurrences"] += max(row.repeat_count or 0, 1)
+    start = max(int(offset), 0)
+    page = list(groups.values())[start:start + min(max(int(limit), 1), 500)]
+    ids = [group["alert_ids"][0] for group in page]
+    latest = {row.id: alert_to_dict(row) for row in query.filter(model.id.in_(ids))}
+    return {
+        "total": len(groups),
+        "items": [{**latest[key], **group} for key, group in zip(ids, page) if key in latest],
+    }
+
+
+def list_control_alerts(status="all", level="all", module="", q="", limit=100, offset=0, grouped=False):
     db = SessionLocal()
     try:
         query = db.query(ControlAckAlert)
@@ -286,6 +310,8 @@ def list_control_alerts(status="all", level="all", module="", q="", limit=100, o
             ControlAckAlert.updated_at.desc(),
             ControlAckAlert.id.desc(),
         )
+        if grouped and status == "pending" and not keyword:
+            return grouped_pending_alerts(ordered_query, limit, offset)
         if keyword:
             normalized_keyword = keyword.casefold()
             matched_rows = []
@@ -293,6 +319,7 @@ def list_control_alerts(status="all", level="all", module="", q="", limit=100, o
                 item = alert_to_dict(row)
                 searchable = " ".join([
                     str(item.get("title") or ""),
+                    f"任务 #{item.get('task_id')}" if item.get("task_id") else "",
                     str(item.get("detail") or ""),
                     str(item.get("module") or ""),
                     str(item.get("channel") or ""),
@@ -346,11 +373,14 @@ def get_control_alert_stats():
         db.close()
 
 
-def acknowledge_all_control_alerts(user_id="web_admin"):
+def acknowledge_all_control_alerts(user_id="web_admin", alert_ids=None):
     current = now()
     db = SessionLocal()
     try:
-        rows = db.query(ControlAckAlert).filter(ControlAckAlert.status == "pending").all()
+        query = db.query(ControlAckAlert).filter(ControlAckAlert.status == "pending")
+        if alert_ids is not None:
+            query = query.filter(ControlAckAlert.id.in_(alert_ids))
+        rows = query.all()
         for alert in rows:
             alert.status = "acknowledged"
             alert.acknowledged_by = str(user_id or "web_admin")

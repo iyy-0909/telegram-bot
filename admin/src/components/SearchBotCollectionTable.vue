@@ -7,11 +7,13 @@
         clearable
         placeholder="请先选择频道分组"
         class="group-select"
+        :disabled="loading"
         @change="loadSubmissions"
       >
         <el-option v-for="group in groupOptions" :key="group" :label="group" :value="group" />
       </el-select>
-      <request-button :loading="loading" :disabled="!selectedGroup" @click="loadAll">
+      <el-segmented v-model="view" :options="['机器人汇总', '频道对照']" aria-label="收录视图" />
+      <request-button :loading="loading" :disabled="!selectedGroup && !loadError" @click="loadAll">
         <el-icon><Refresh /></el-icon>
         刷新
       </request-button>
@@ -24,6 +26,7 @@
       class="group-empty"
     />
 
+    <el-alert v-else-if="loadError" :title="loadError" type="error" :closable="false" />
     <template v-else>
       <div class="collection-summary">
         <div><span>分组频道</span><strong>{{ groupChannels.length }}</strong></div>
@@ -34,7 +37,29 @@
       </div>
 
       <TableSearch v-model="keyword" label="搜索分组机器人收录" placeholder="搜索机器人 / 已收录频道链接 / 提交状态" :count="filteredRows.length" :total="rows.length" />
+      <el-table v-if="view === '频道对照'" v-loading="loading" :data="filteredMatrix" row-key="channelId"
+        border stripe max-height="520" empty-text="暂无可对照的频道" style="width: 100%">
+        <el-table-column fixed="left" label="频道" width="168">
+          <template #default="{ row }">
+            <div class="channel-name" :title="row.channel.title">{{ row.channel.title }}</div>
+            <small>{{ row.channel.username || row.channel.chat_id }}</small>
+          </template>
+        </el-table-column>
+        <el-table-column v-for="bot in filteredRows" :key="bot.id" :label="bot.name" min-width="136" align="center">
+          <template #header>
+            <div class="channel-name" :title="bot.name">{{ bot.name }}</div>
+            <small>{{ bot.username }}</small>
+          </template>
+          <template #default="{ row }">
+            <request-button size="small" plain :type="row.cells[bot.id].type"
+              :disabled="loading || (!row.cells[bot.id].record && bot.status !== 'enabled')"
+              @click="openCell(row, bot)">{{ row.cells[bot.id].text }}</request-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="view === '频道对照' && !filteredRows.length" description="没有匹配的搜索机器人" />
       <el-table
+        v-if="view === '机器人汇总'"
         v-loading="loading"
         :data="filteredRows"
         row-key="id"
@@ -126,6 +151,11 @@ import CopyText from "./CopyText.vue"
 import StatusTag from "./StatusTag.vue"
 import { searchRows } from "../utils/search"
 
+import { collectionCell } from "../../../frontend-shared/searchSubmission.mjs"
+
+const emit = defineEmits(["register", "edit-record"])
+const view = ref("机器人汇总")
+const loadError = ref("")
 const bots = ref([])
 const channels = ref([])
 const submissions = ref([])
@@ -147,15 +177,34 @@ const groupChannels = computed(() => channels.value.filter(
   (item) => item.group_name === selectedGroup.value,
 ))
 
-const latestRecords = computed(() => {
+const latestByPair = computed(() => {
+  const active = new Set(groupChannels.value.map(channel => channel.id))
   const latest = new Map()
   submissions.value.forEach((record) => {
+    if (!active.has(record.my_channel_id)) return
     const key = `${record.search_bot_id}:${record.my_channel_id}`
     const current = latest.get(key)
     if (!current || Number(record.id || 0) > Number(current.id || 0)) latest.set(key, record)
   })
-  return Array.from(latest.values())
+  return latest
 })
+const latestRecords = computed(() => Array.from(latestByPair.value.values()))
+const filteredMatrix = computed(() => groupChannels.value.map(channel => {
+  const cells = {}
+  for (const bot of filteredRows.value) {
+    const record = latestByPair.value.get(bot.id + ":" + channel.id)
+    cells[bot.id] = { record, ...collectionCell(record) }
+  }
+  return { channelId: channel.id, channel, cells }
+}))
+
+function openCell(row, bot) {
+  const record = row.cells[bot.id].record
+  if (record) emit("edit-record", record)
+  else emit("register", row.channel, bot)
+}
+
+defineExpose({ loadAll })
 
 const rows = computed(() => bots.value.map((bot) => {
   const records = latestRecords.value.filter(
@@ -200,6 +249,7 @@ const summary = computed(() => ({
 onMounted(loadBaseData)
 
 async function loadBaseData() {
+  loadError.value = ""
   loading.value = true
   try {
     const [botResponse, channelResponse] = await Promise.all([
@@ -207,15 +257,17 @@ async function loadBaseData() {
       getMyChannels(),
     ])
     bots.value = botResponse.data.items || []
-    channels.value = channelResponse.data.items || []
+    channels.value = (channelResponse.data.items || []).filter(channel => channel.status !== "disabled")
   } catch (error) {
-    ElMessage.error(readError(error, "加载机器人收录数据失败"))
+    loadError.value = readError(error, "加载机器人收录数据失败")
+    ElMessage.error(loadError.value)
   } finally {
     loading.value = false
   }
 }
 
 async function loadSubmissions() {
+  loadError.value = ""
   submissions.value = []
   if (!selectedGroup.value) return
 
@@ -224,7 +276,7 @@ async function loadSubmissions() {
     const response = await getSearchBotSubmissions({ group_name: selectedGroup.value })
     submissions.value = response.data.items || []
   } catch (error) {
-    ElMessage.error(readError(error, "加载分组收录状态失败"))
+    loadError.value = readError(error, "加载分组收录状态失败")
   } finally {
     loading.value = false
   }
@@ -232,7 +284,7 @@ async function loadSubmissions() {
 
 async function loadAll() {
   await loadBaseData()
-  if (!selectedGroup.value) return
+  if (loadError.value || !selectedGroup.value) return
   if (!groupOptions.value.includes(selectedGroup.value)) {
     selectedGroup.value = ""
     submissions.value = []
@@ -259,7 +311,9 @@ function readError(error, fallback) {
 
 <style scoped>
 .collection-panel { min-height: 600px; }
-.collection-toolbar { display: flex; align-items: center; gap: 10px; padding: 14px 0; }
+.channel-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.collection-panel small { color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
+.collection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 0; }
 .group-select { width: 260px; }
 .group-empty { min-height: 500px; display: flex; align-items: center; justify-content: center; }
 .collection-summary {
@@ -282,6 +336,6 @@ function readError(error, fallback) {
 .success-text { color: var(--el-color-success); }
 .danger-text { color: var(--el-color-danger); }
 @media (max-width: 900px) {
-  .collection-summary { grid-template-columns: repeat(3, minmax(120px, 1fr)); }
+  .collection-summary { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
 }
 </style>

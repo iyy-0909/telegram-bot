@@ -478,7 +478,7 @@ select {
   margin-left: 0;
 }
 
-.form-actions.account-edit-actions {
+.form-actions.sticky-actions {
   position: sticky;
   bottom: -18px;
   z-index: 5;
@@ -487,10 +487,29 @@ select {
   border-top: 1px solid var(--el-border-color-lighter);
 }
 
-.form-sheet .el-drawer__body:has(.account-edit-actions) {
+.form-sheet .el-drawer__body:has(.sticky-actions) {
   scroll-padding-bottom: 80px;
 }
 
+.task-wizard .form-section-panel {
+  border: none;
+  padding: 0;
+}
+.task-wizard .section-title { margin-bottom: 12px; }
+.task-wizard .el-form-item__error {
+  position: static;
+  width: 100%;
+  line-height: 1.4;
+}
+.task-wizard .confirm-title { display: none; }
+.task-wizard .confirm-summary { gap: 0; }
+.task-wizard .confirm-row {
+  padding: 9px 0;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
 .mobile-steps {
   margin-bottom: 14px;
 }

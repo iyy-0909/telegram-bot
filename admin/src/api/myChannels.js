@@ -1,6 +1,10 @@
 import axios from "axios"
 import { API } from "./base"
 
+export function getChannelOverview(id) {
+  return axios.get(`${API}/api/my-channels/${id}/overview`)
+}
+
 export function getMyChannels(params = {}) {
   return axios.get(`${API}/api/my-channels`, { params })
 }
@@ -33,8 +37,8 @@ export function checkMyChannel(id) {
   return axios.post(`${API}/api/my-channels/${id}/check`)
 }
 
-export function batchCheckMyChannels() {
-  return axios.post(`${API}/api/my-channels/batch-check`)
+export function batchCheckMyChannels(ids) {
+  return axios.post(`${API}/api/my-channels/batch-check`, ids)
 }
 
 export function getSearchBots(params = {}) {

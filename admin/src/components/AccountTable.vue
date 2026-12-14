@@ -170,8 +170,7 @@ function formatAccountUsername(row) {
 }
 
 function toggleAccount(row) {
-  row.enabled = !row.enabled
-  return emit("toggle", row)
+  return emit("toggle", { ...row, enabled: !row.enabled })
 }
 </script>
 

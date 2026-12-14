@@ -77,14 +77,15 @@
         <el-form-item v-else label="ntfy 主题" prop="ntfy_url" :rules="topicRules">
           <div class="topic">
             <el-input v-model="draft.ntfy_url" clearable placeholder="例如 telegram_4_xxxxx" :disabled="busy" />
-            <request-button :icon="MagicStick" :disabled="busy" :loading="generating" @click="generate">自动生成</request-button>
+            <request-button :icon="MagicStick" :disabled="busy" @click="generate">自动生成</request-button>
           </div>
         </el-form-item>
         <el-alert v-if="formError" type="error" show-icon :closable="false" :title="formError" />
       </el-form>
       <template #footer>
         <request-button :disabled="busy" @click="visible = false">取消</request-button>
-        <request-button type="primary" :loading="saving" :disabled="busy" @click="save">保存配置</request-button>
+        <request-button :disabled="busy" @click="save(false)">仅保存</request-button>
+        <request-button type="primary" :loading="saving" :disabled="busy || !draft?.account_enabled" @click="save(true)">保存并测试</request-button>
       </template>
     </el-dialog>
   </section>
@@ -108,9 +109,8 @@ const rows = ref([])
 const keyword = ref("")
 const loading = ref(false)
 const saving = ref(false)
-const generating = ref(false)
 const testing = ref(null)
-const busy = computed(() => loading.value || saving.value || generating.value || testing.value !== null)
+const busy = computed(() => loading.value || saving.value || testing.value !== null)
 // The desktop table evaluates its column slots separately from the panel.
 const pending = reactive({ busy, testing })
 const error = ref("")
@@ -214,13 +214,17 @@ function replace(item) {
   rows.value = rows.value.map(row => row.account_id === item.account_id ? display(item) : row)
 }
 
-async function save() {
+async function save(alsoTest) {
   if (busy.value) return
   saving.value = true
   formError.value = ""
   try {
     if (!await form.value.validate().catch(() => false)) return
     const d = draft.value
+    if (alsoTest && d.provider === "ntfy" && !topic(d.ntfy_url)) {
+      formError.value = "请填写或生成 ntfy 主题后测试"
+      return
+    }
     const current = rows.value.find(r => r.account_id === d.account_id)
     const bark = d.provider === "bark"
     const changes = []
@@ -237,7 +241,8 @@ async function save() {
     const result = await props.api.save(d.account_id, { ...payload, provider: d.provider, enabled: d.enabled })
     replace(result.data)
     visible.value = false
-    notify("success", "通知配置已保存")
+    if (alsoTest) await test(display(result.data), true)
+    else notify("success", "通知配置已保存")
   } catch (e) {
     formError.value = readError(e)
   } finally {
@@ -245,25 +250,13 @@ async function save() {
   }
 }
 
-async function generate() {
-  const d = draft.value
-  if ((d.ntfy_url.trim() || d.provider !== rows.value.find(r => r.account_id === d.account_id).provider || d.enabled)
-    && !await confirmAction("生成后将立即保存新 ntfy 主题，并暂停此账号的推送。确定继续？")) return
-  generating.value = true
-  try {
-    const { setting } = (await props.api.generate(d.account_id)).data
-    replace(setting)
-    edit(display(setting))
-    resetValidation()
-    notify("success", "已保存新主题，请订阅后启用")
-  } catch (e) {
-    formError.value = readError(e)
-  } finally {
-    generating.value = false
-  }
+function generate() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  draft.value.ntfy_url = "telegram_" + Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("")
+  resetValidation()
 }
 
-async function test(row) {
+async function test(row, saved = false) {
   testing.value = row.account_id
   try {
     const { setting } = (await props.api.test(row.account_id)).data
@@ -271,7 +264,7 @@ async function test(row) {
     notify("success", row.channel + " 已接受测试推送，请检查手机")
   } catch (e) {
     const message = readError(e)
-    notify("error", message)
+    notify("error", saved ? "配置已保存，测试失败：" + message : message)
     if (e.response?.status === 502) await load()
   } finally {
     testing.value = null

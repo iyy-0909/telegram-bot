@@ -64,7 +64,10 @@
         :dashboard="runtimeDashboard"
         :loading="pageLoading.runtime"
         :request-actions="{ 'refresh': loadRuntimeDashboard }"
-      />
+        v-slot="{ revision }"
+      >
+        <OperationsInbox :api="operationsApi" :open="openOperation" :revision="revision" />
+      </RuntimeDashboard>
     </div>
 
     <div v-if="activeMenu === 'rules'">
@@ -187,10 +190,12 @@
 
     <div v-if="activeMenu === 'my-channels'">
       <MyChannelTable
+        :initial-channel-id="operationChannelId"
         :bots="bots"
         :accounts="accounts"
         :accounts-loading="pageLoading.accounts"
         :active-tab="activeChannelTab"
+        :request-actions="{ 'create-task': createFromChannel, 'open-task': task => openTaskFromAlert({ alert: { task_id: task.id }, taskType: task.type }) }"
         @update:active-tab="setActiveChannelTab"
       />
     </div>
@@ -205,7 +210,7 @@
         :task-logs="cloneTaskLogs"
         :loading="pageLoading.cloneTasks"
         :logs-loading="pageLoading.cloneLogs"
-        :request-actions="{ 'add': openAddCloneTaskDialog, 'edit': openEditCloneTaskDialog, 'delete': removeCloneTaskHandler, 'start': startCloneTaskHandler, 'pause': pauseCloneTaskHandler, 'resume': resumeCloneTaskHandler, 'stop': handleStopCloneTask, 'toggle-listener': handleToggleCloneListener, 'refresh-logs': loadCloneTaskLogs, 'view-events': loadCloneTaskLogs }"
+        :request-actions="{ 'add': openAddCloneTaskDialog, 'edit': openEditCloneTaskDialog, 'delete': removeCloneTaskHandler, 'start': startCloneTaskHandler, 'pause': pauseCloneTaskHandler, 'resume': resumeCloneTaskHandler, 'stop': handleStopCloneTask, 'toggle-listener': handleToggleCloneListener, 'open-listener': id => openTaskFromAlert({ alert: { task_id: id }, taskType: 'listener' }), 'refresh-logs': loadCloneTaskLogs, 'view-events': loadCloneTaskLogs }"
 
 
 
@@ -218,6 +223,7 @@
     </div>
 
     <ListenerTaskDialog
+      v-if="listenerTaskDialogVisible"
       :visible="listenerTaskDialogVisible"
       :form="currentListenerTask"
       :is-edit="isListenerTaskEdit"
@@ -267,6 +273,7 @@
     />
 
     <ContentTemplateDialog
+      v-if="contentTemplateDialogVisible"
       :visible="contentTemplateDialogVisible"
       :form="currentContentTemplate"
       :is-edit="isContentTemplateEdit"
@@ -310,6 +317,7 @@
     </MainLayout>
 
     <CloneTaskDialog
+      v-if="cloneTaskDialogVisible"
       :visible="cloneTaskDialogVisible"
       :form="currentCloneTask"
       :is-edit="isCloneTaskEdit"
@@ -336,20 +344,22 @@
 
 <script setup>
 import { ElMessage, ElMessageBox } from "element-plus"
+import { confirmAccountChange } from "../../frontend-shared/accountImpact.mjs"
+import { taskName, needsSubscriptionCheck, taskChannels as normalizeChannelList, normalizeChannelInput, findListenerChannelConflict } from "../../frontend-shared/taskSetup.mjs"
 import { Loading } from "@element-plus/icons-vue"
-import { computed, ref, reactive, onMounted, onUnmounted } from "vue"
+import { computed, defineAsyncComponent, ref, reactive, onMounted, onUnmounted } from "vue"
 
 import MainLayout from "./layouts/MainLayout.vue"
 import StatusCards from "./components/StatusCards.vue"
-import ListenerTaskTable from "./components/ListenerTaskTable.vue"
-import ListenerTaskDialog from "./components/ListenerTaskDialog.vue"
-import AiConfigWorkspace from "./components/AiConfigWorkspace.vue"
+const ListenerTaskTable = defineAsyncComponent(() => import("./components/ListenerTaskTable.vue"))
+const ListenerTaskDialog = defineAsyncComponent(() => import("./components/ListenerTaskDialog.vue"))
+const AiConfigWorkspace = defineAsyncComponent(() => import("./components/AiConfigWorkspace.vue"))
 import AiPromptDialog from "./components/AiPromptDialog.vue"
-import SystemSettingsWorkspace from "./components/SystemSettingsWorkspace.vue"
-import UserGuide from "./components/UserGuide.vue"
+const SystemSettingsWorkspace = defineAsyncComponent(() => import("./components/SystemSettingsWorkspace.vue"))
+const UserGuide = defineAsyncComponent(() => import("./components/UserGuide.vue"))
 import LoginPanel from "./components/LoginPanel.vue"
-import UserAccessManagement from "./components/UserAccessManagement.vue"
-import ContentTemplateDialog from "./components/ContentTemplateDialog.vue"
+const UserAccessManagement = defineAsyncComponent(() => import("./components/UserAccessManagement.vue"))
+const ContentTemplateDialog = defineAsyncComponent(() => import("./components/ContentTemplateDialog.vue"))
 import { knownContentRuleTypes } from "./config/contentRuleSections"
 import {
   ACCESS_RESTRICTED_EVENT,
@@ -361,23 +371,25 @@ import {
   replaceAuthToken,
 } from "./authSession"
 
-import AccountTable from "./components/AccountTable.vue"
+const AccountTable = defineAsyncComponent(() => import("./components/AccountTable.vue"))
 import AccountDialog from "./components/AccountDialog.vue"
 import AccountLoginDialog from "./components/AccountLoginDialog.vue"
-import NotificationSettings from "./components/NotificationSettings.vue"
-import ControlAlertCenter from "./components/ControlAlertCenter.vue"
+const NotificationSettings = defineAsyncComponent(() => import("./components/NotificationSettings.vue"))
+const ControlAlertCenter = defineAsyncComponent(() => import("./components/ControlAlertCenter.vue"))
 
-import BotTable from "./components/BotTable.vue"
+const BotTable = defineAsyncComponent(() => import("./components/BotTable.vue"))
 import BotDialog from "./components/BotDialog.vue"
 import BotBindingTable from "./components/BotBindingTable.vue"
 import BotBindingDialog from "./components/BotBindingDialog.vue"
-import SupportPanel from "./components/SupportPanel.vue"
-import MyChannelTable from "./components/MyChannelTable.vue"
-import BulkReplacePanel from "./components/BulkReplacePanel.vue"
+const SupportPanel = defineAsyncComponent(() => import("./components/SupportPanel.vue"))
+const MyChannelTable = defineAsyncComponent(() => import("./components/MyChannelTable.vue"))
+const BulkReplacePanel = defineAsyncComponent(() => import("./components/BulkReplacePanel.vue"))
 import RuntimeDashboard from "./components/RuntimeDashboard.vue"
+import OperationsInbox from "../../frontend-shared/OperationsInbox.vue"
+import { checkMyChannel } from "./api/myChannels"
 
-import CloneTaskTable from "./components/CloneTaskTable.vue"
-import CloneTaskDialog from "./components/CloneTaskDialog.vue"
+const CloneTaskTable = defineAsyncComponent(() => import("./components/CloneTaskTable.vue"))
+const CloneTaskDialog = defineAsyncComponent(() => import("./components/CloneTaskDialog.vue"))
 
 import {
   getCloneTasks,
@@ -401,6 +413,7 @@ import {
 } from "./api/rules"
 
 import {
+  getAccountImpact,
   getAccounts,
   getAccountOptions,
   updateAccount,
@@ -454,7 +467,7 @@ import {
 } from "./api/contentTemplates"
 
 import {
-  getRuntimeDashboard,
+  getRuntimeDashboard, getOperations, checkTaskDelivery,
 } from "./api/runtime"
 
 import {
@@ -485,6 +498,8 @@ const cloneTaskLogs = ref([])
 const contentTemplates = ref([])
 const aiPrompts = ref([])
 const runtimeDashboard = ref({})
+const operationsApi = { getOperations, checkTaskDelivery, checkMyChannel }
+const operationChannelId = ref(null)
 const sendSettings = ref({
   global_send_delay: 3,
   send_retry_count: 2,
@@ -725,7 +740,7 @@ const currentListenerTask = reactive({
   source_channel: "",
   source_channels: [],
   target_channels: "[]",
-  account_id: 1,
+  account_id: null,
   bot_id: null,
   enabled: true,
   status: "running",
@@ -875,6 +890,7 @@ async function loadStatus() {
 
 function beginPageLoad(key) {
   const load = {
+    key,
     generation: getAuthGeneration(),
     owner: Symbol(`page-loading-${key}`),
   }
@@ -884,11 +900,11 @@ function beginPageLoad(key) {
 }
 
 function isPageLoadCurrent(load) {
-  return isAuthGenerationCurrent(load.generation)
+  return pageLoadingOwners.get(load.key) === load.owner && isAuthGenerationCurrent(load.generation)
 }
 
 function finishPageLoad(key, load) {
-  if (pageLoadingOwners.get(key) !== load.owner || !isPageLoadCurrent(load)) return
+  if (!isPageLoadCurrent(load)) return
   pageLoadingOwners.delete(key)
   pageLoading[key] = false
 }
@@ -1123,6 +1139,14 @@ async function loadRuntimeDashboard() {
 
 
 let menuLoadSequence = 0
+let taskOptions = null
+
+async function taskOptionsReady(menu) {
+  const request = taskOptions
+  if (!request || request.menu !== menu || activeMenu.value !== menu) return false
+  const ready = await request.loaded
+  return ready.every(Boolean) && request === taskOptions && activeMenu.value === menu && isAuthGenerationCurrent(request.generation)
+}
 let menuRetryOwner = null
 
 async function loadMenuData(menu, generation) {
@@ -1138,20 +1162,18 @@ async function loadMenuData(menu, generation) {
     ? loadStatus().then(() => null).catch((error) => error)
     : Promise.resolve(null)
 
-  if (menu === "rules") {
-    await loadAccounts()
-    if (!isCurrent()) return false
-    await loadBots()
-    if (!isCurrent()) return false
-    if (contentProcessingEnabled.value) {
-      await loadContentTemplates()
-      if (!isCurrent()) return false
-      await loadAiPrompts()
-      if (!isCurrent()) return false
-    }
-    await loadListenerTasks()
-    if (!isCurrent()) return false
-    await loadListenerTaskLogs()
+  if (menu === "rules" || menu === "clone") {
+    const listener = menu === "rules"
+    const loaded = Promise.all([
+      loadAccounts(), loadBots(),
+      ...(contentProcessingEnabled.value ? [loadContentTemplates(), loadAiPrompts()] : []),
+    ])
+    taskOptions = { menu, generation, loaded }
+    await Promise.all([
+      loaded,
+      listener ? loadListenerTasks() : loadCloneTasks(),
+      listener ? loadListenerTaskLogs() : loadCloneTaskLogs(),
+    ])
   }
 
   if (menu === "accounts") {
@@ -1168,20 +1190,6 @@ async function loadMenuData(menu, generation) {
 
   if (menu === "my-channels") {
     await Promise.all([loadBots(), loadAccounts()])
-  }
-
-  if (menu === "clone") {
-    await Promise.all([loadBots(), loadAccounts()])
-    if (!isCurrent()) return false
-    await loadCloneTasks()
-    if (!isCurrent()) return false
-    await loadCloneTaskLogs()
-    if (!isCurrent()) return false
-    if (contentProcessingEnabled.value) {
-      await loadContentTemplates()
-      if (!isCurrent()) return false
-      await loadAiPrompts()
-    }
   }
 
   if (menu === "settings") {
@@ -1211,6 +1219,8 @@ async function handleMenuChange(menu, options = {}) {
       : availableBusinessMenus.value[0] || "guide"
   }
 
+  taskOptions = null
+  operationChannelId.value = options.channelId || null
   activeMenu.value = menu
   window.localStorage.setItem(MENU_STORAGE_KEY, menu)
   const requestId = ++menuLoadSequence
@@ -1283,6 +1293,31 @@ function openAddContentTemplateDialog(type = "footer") {
   contentTemplateDialogVisible.value = true
 }
 
+async function openOperation(row) {
+  if (row.kind === "alerts") return handleMenuChange("alerts")
+  if (row.kind === "channel") {
+    setActiveChannelTab("targets")
+    return handleMenuChange("my-channels", { channelId: row.id })
+  }
+  if (row.kind === "account") {
+    if (!await handleMenuChange("accounts") || activeMenu.value !== "accounts") return
+    const account = accounts.value.find(item => item.id === row.id)
+    if (!account?.enabled) return ElMessage.warning("账号已停用或不存在")
+    return openAccountReloginDialog(account)
+  }
+  if (!row.id) return createFromChannel(row.kind)
+  return openTaskFromAlert({ alert: { task_id: row.id }, taskType: row.kind })
+}
+
+async function createFromChannel(type, target) {
+  const listener = type === "listener"
+  if (!hasFeature(listener ? "listener_tasks" : "clone_tasks")) return ElMessage.warning("无权创建该任务")
+  const menu = listener ? "rules" : "clone"
+  if (!await handleMenuChange(menu) || activeMenu.value !== menu) return
+  if (listener) await openAddListenerTaskDialog(target)
+  else await openAddCloneTaskDialog(target)
+}
+
 async function openTaskFromAlert({ alert, taskType }) {
   const taskId = Number(alert?.task_id)
   if (!taskId || !["listener", "clone"].includes(taskType)) {
@@ -1297,7 +1332,7 @@ async function openTaskFromAlert({ alert, taskType }) {
   }
 
   if (taskType === "listener") {
-    await handleMenuChange("rules")
+    if (!await handleMenuChange("rules") || activeMenu.value !== "rules") return
     const task = listenerTasks.value.find((item) => Number(item.id) === taskId)
     if (!task) {
       ElMessage.warning(`监听任务 #${taskId} 已不存在或无权查看`)
@@ -1307,7 +1342,7 @@ async function openTaskFromAlert({ alert, taskType }) {
     return
   }
 
-  await handleMenuChange("clone")
+  if (!await handleMenuChange("clone") || activeMenu.value !== "clone") return
   const task = cloneTasks.value.find((item) => Number(item.id) === taskId)
   if (!task) {
     ElMessage.warning(`克隆任务 #${taskId} 已不存在或无权查看`)
@@ -1422,8 +1457,8 @@ function resetCurrentListenerTask() {
     source_channel: "",
     source_channels: [],
     target_channels: "[]",
-    account_id: accounts.value[0]?.id || 1,
-    bot_id: bots.value.find((bot) => bot.enabled)?.id || null,
+    account_id: accounts.value.find(account => account.enabled && account.is_default)?.id || null,
+    bot_id: null,
     enabled: true,
     status: "running",
     blocked_keywords: "[]",
@@ -1469,9 +1504,8 @@ function defaultFilterTemplateGroupId() {
 }
 
 
-async function openAddListenerTaskDialog() {
-  await loadBots()
-  await loadAccounts()
+async function openAddListenerTaskDialog(target) {
+  if (!await taskOptionsReady("rules")) return
   const hasAccount = accounts.value.some((account) => account.enabled !== false)
   const hasBot = bots.value.some((bot) => bot.enabled !== false)
   if (!hasAccount || !hasBot) {
@@ -1479,29 +1513,24 @@ async function openAddListenerTaskDialog() {
     ElMessage.warning(`新增监听任务前，请先配置：${missing.join("、")}`)
     return
   }
-  await loadListenerTasks()
-  if (contentProcessingEnabled.value) {
-    await Promise.all([loadContentTemplates(), loadAiPrompts(), loadAiSettings()])
-  }
+  if (contentProcessingEnabled.value && !await loadAiSettings()) return
+  if (activeMenu.value !== "rules") return
   resetCurrentListenerTask()
+  if (typeof target === "string") currentListenerTask.target_channels = JSON.stringify([target])
   isListenerTaskEdit.value = false
   listenerTaskDialogVisible.value = true
 }
 
 
 async function openEditListenerTaskDialog(row) {
-  await loadBots()
-  if (contentProcessingEnabled.value) {
-    await loadContentTemplates()
-    await loadAiPrompts()
-  }
+  if (!await taskOptionsReady("rules")) return
   Object.assign(currentListenerTask, {
     id: row.id,
     name: row.name || "",
     source_channel: row.source_channel || "",
     source_channels: [row.source_channel || ""].filter(Boolean),
     target_channels: row.target_channels || "[]",
-    account_id: toPositiveNumber(row.account_id, 1),
+    account_id: normalizeTemplateId(row.account_id),
     bot_id: normalizeTemplateId(row.bot_id),
     enabled: row.enabled ?? true,
     status: row.status || "running",
@@ -1560,101 +1589,6 @@ function validateListenerTaskJson() {
 }
 
 
-function normalizeChannelList(value) {
-  let items = []
-
-  if (Array.isArray(value)) {
-    items = value
-  } else if (typeof value === "string") {
-    const text = value.trim()
-
-    if (text.startsWith("[") && text.endsWith("]")) {
-      try {
-        const parsed = JSON.parse(text)
-        items = Array.isArray(parsed) ? parsed : [text]
-      } catch {
-        items = [text]
-      }
-    } else {
-      items = text.split(/[\n,，]/)
-    }
-  }
-
-  const seen = new Set()
-  const result = []
-
-  for (const item of items) {
-    const channel = normalizeChannelInput(item)
-    const key = channel.toLowerCase()
-
-    if (!channel || seen.has(key)) {
-      continue
-    }
-
-    seen.add(key)
-    result.push(channel)
-  }
-
-  return result
-}
-
-
-function findListenerChannelConflict(sourceChannels, targetChannels) {
-  const sourceKeys = new Set(
-    normalizeChannelList(sourceChannels).map((channel) => channel.toLowerCase()),
-  )
-  return normalizeChannelList(targetChannels).find(
-    (channel) => sourceKeys.has(channel.toLowerCase()),
-  ) || ""
-}
-
-
-function normalizeChannelInput(value) {
-  let text = String(value || "").trim()
-
-  if (!text) {
-    return ""
-  }
-
-  if (/^-?\d+$/.test(text)) {
-    return text
-  }
-
-  text = text.replace(/^https?:\/\//i, "")
-  text = text.replace(/^telegram\.me\//i, "t.me/")
-
-  if (/^t\.me\//i.test(text)) {
-    const parts = text.replace(/^t\.me\//i, "").split(/[/?#]/).filter(Boolean)
-
-    if (parts[0] === "c" && parts[1] && /^\d+$/.test(parts[1])) {
-      return `-100${parts[1]}`
-    }
-
-    text = parts[0] || ""
-  }
-
-  if (text.startsWith("@")) {
-    text = text.slice(1)
-  }
-
-  if (text.includes("/")) {
-    text = text.split("/")[0]
-  }
-
-  text = text.trim()
-
-  if (!text) {
-    return ""
-  }
-
-  if (/^-?\d+$/.test(text)) {
-    return text
-  }
-
-  return `@${text}`
-}
-
-
 function buildSubscriptionWarningMessage(results) {
   const lines = results.map((item) => {
     const source = item.normalized_source || item.source_channel || "-"
@@ -1682,7 +1616,7 @@ async function confirmListenerSourceSubscription(accountId, sourceChannels) {
 
   try {
     const res = await checkListenerSourceSubscription({
-      account_id: toPositiveNumber(accountId, 1),
+      account_id: Number(accountId),
       source_channels: sources,
     })
     const results = res.data?.results || []
@@ -1736,8 +1670,12 @@ async function submitListenerTask(formData) {
   const targetChannels = normalizeChannelList(currentListenerTask.target_channels)
   const conflictingChannel = findListenerChannelConflict(sourceChannels, targetChannels)
 
-  if (!currentListenerTask.name || !sourceChannels.length) {
-    ElMessage.error("任务名称和源频道不能为空")
+  if (!currentListenerTask.account_id) {
+    ElMessage.error("请选择监听账号，或先在账号管理中设置默认账号")
+    return
+  }
+  if (!sourceChannels.length) {
+    ElMessage.error("源频道不能为空")
     return
   }
 
@@ -1753,20 +1691,15 @@ async function submitListenerTask(formData) {
 
   if (!validateListenerTaskJson()) return
 
-  const subscriptionConfirmed = await confirmListenerSourceSubscription(
-    currentListenerTask.account_id,
-    sourceChannels,
-  )
-
-  if (!subscriptionConfirmed) {
-    return
-  }
+  const original = listenerTasks.value.find(item => item.id === currentListenerTask.id)
+  if (needsSubscriptionCheck(original, currentListenerTask.account_id, sourceChannels, currentListenerTask.enabled)
+    && !await confirmListenerSourceSubscription(currentListenerTask.account_id, sourceChannels)) return
 
   const payload = {
-    name: currentListenerTask.name,
+    name: taskName("listener", currentListenerTask.name, sourceChannels[0]),
     source_channel: sourceChannels[0],
     target_channels: JSON.stringify(targetChannels),
-    account_id: toPositiveNumber(currentListenerTask.account_id, 1),
+    account_id: Number(currentListenerTask.account_id),
     bot_id: normalizeTemplateId(currentListenerTask.bot_id),
     enabled: currentListenerTask.enabled,
     status: currentListenerTask.enabled ? "running" : "stopped",
@@ -1818,34 +1751,38 @@ async function submitListenerTask(formData) {
     ai_rewrite_failure_mode: currentListenerTask.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
   }
 
-  if (isListenerTaskEdit.value) {
-    await updateListenerTask(currentListenerTask.id, payload)
-
-    for (const source of sourceChannels.slice(1)) {
-      await createListenerTask({
-        ...payload,
-        name: `${payload.name} - ${source}`,
-        source_channel: source,
-      })
+  const editing = isListenerTaskEdit.value
+  for (const [index, source] of sourceChannels.entries()) {
+    try {
+      const result = editing && index === 0
+        ? await updateListenerTask(currentListenerTask.id, payload)
+        : await createListenerTask({
+            ...payload,
+            name: sourceChannels.length > 1 && currentListenerTask.name
+              ? `${payload.name} - ${source}`
+              : taskName("listener", currentListenerTask.name, source),
+            source_channel: source,
+          })
+      if (!result.data?.id) throw new Error(result.data?.message || "服务器未确认保存")
+    } catch (error) {
+      if (isCanceledAuthRequest(error)) return
+      const reason = getApiErrorMessage(error, "提交异常")
+      if (index > 0) {
+        // Each source is committed separately. Retrying must not recreate successful tasks.
+        isListenerTaskEdit.value = false
+        Object.assign(currentListenerTask, { id: null, source_channel: source, source_channels: sourceChannels.slice(index) })
+        ElMessage.warning(`已保存 ${index} 条，剩余 ${sourceChannels.length - index} 条未确认。请先核对 ${source}：${reason}`)
+        await loadListenerTasks()
+      } else {
+        ElMessage.error(`${source} 未确认保存，请核对任务列表：${reason}`)
+      }
+      return
     }
-
-    ElMessage.success(
-      sourceChannels.length > 1
-        ? `监听任务保存成功，并新增 ${sourceChannels.length - 1} 条源频道任务`
-        : "监听任务保存成功",
-    )
-  } else {
-    for (const source of sourceChannels) {
-      await createListenerTask({
-        ...payload,
-        name: sourceChannels.length > 1 ? `${payload.name} - ${source}` : payload.name,
-        source_channel: source,
-      })
-    }
-
-    ElMessage.success(`监听任务添加成功，共创建 ${sourceChannels.length} 条任务`)
   }
 
+  ElMessage.success(editing
+    ? sourceChannels.length > 1 ? `监听任务保存成功，并新增 ${sourceChannels.length - 1} 条源频道任务` : "监听任务保存成功"
+    : `监听任务添加成功，共创建 ${sourceChannels.length} 条任务`)
   listenerTaskDialogVisible.value = false
   if (hasFeature("dashboard")) await loadStatus()
   await loadListenerTasks()
@@ -2212,6 +2149,9 @@ async function submitAccount(formData) {
     return
   }
 
+  if (!currentAccount.enabled && accounts.value.find(item => item.id === currentAccount.id)?.enabled
+    && !await confirmAccountChange(getAccountImpact, currentAccount.id)) return
+
   const autoReplyPayload = {
     greeting_enabled: currentAccount.greeting_enabled,
     greeting_messages: currentAccount.greeting_messages,
@@ -2254,6 +2194,7 @@ async function handleAccountLoginSuccess() {
 
 
 async function saveAccount(row) {
+  if (!row.enabled && !await confirmAccountChange(getAccountImpact, row.id)) return
   await updateAccount(row.id, {
     name: row.name,
     username: row.username,
@@ -2262,6 +2203,7 @@ async function saveAccount(row) {
   })
 
   ElMessage.success("账号状态已更新")
+  await loadAccounts()
 }
 
 async function setDefaultAccount(row) {
@@ -2306,14 +2248,7 @@ async function setDefaultAccount(row) {
 
 
 async function deleteAccount(id) {
-  await ElMessageBox.confirm(
-    "确定删除这个账号？",
-    "确认删除",
-    {
-      type: "warning",
-    },
-  )
-
+  if (!await confirmAccountChange(getAccountImpact, id, true)) return
   await removeAccount(id)
 
   ElMessage.success("账号已删除")
@@ -2552,7 +2487,7 @@ function resetCurrentCloneTask() {
     source_channel: "",
     target_channels: "[]",
     account_id: null,
-    bot_id: bots.value.find((bot) => bot.enabled)?.id || null,
+    bot_id: null,
     start_message_url: "",
     end_message_url: "",
     single_delay: 3,
@@ -2591,9 +2526,8 @@ function resetCurrentCloneTask() {
 }
 
 
-async function openAddCloneTaskDialog() {
-  await loadBots()
-  await loadAccounts()
+async function openAddCloneTaskDialog(target) {
+  if (!await taskOptionsReady("clone")) return
   const hasAccount = accounts.value.some((account) => account.enabled !== false)
   const hasBot = bots.value.some((bot) => bot.enabled !== false)
   if (!hasAccount || !hasBot) {
@@ -2601,22 +2535,17 @@ async function openAddCloneTaskDialog() {
     ElMessage.warning(`新增克隆任务前，请先配置：${missing.join("、")}`)
     return
   }
-  if (contentProcessingEnabled.value) {
-    await Promise.all([loadContentTemplates(), loadAiPrompts(), loadAiSettings()])
-  }
+  if (contentProcessingEnabled.value && !await loadAiSettings()) return
+  if (activeMenu.value !== "clone") return
   resetCurrentCloneTask()
+  if (typeof target === "string") currentCloneTask.target_channels = JSON.stringify([target])
   isCloneTaskEdit.value = false
   cloneTaskDialogVisible.value = true
 }
 
 
 async function openEditCloneTaskDialog(row) {
-  await loadBots()
-  await loadAccounts()
-  if (contentProcessingEnabled.value) {
-    await loadContentTemplates()
-    await loadAiPrompts()
-  }
+  if (!await taskOptionsReady("clone")) return
   Object.assign(currentCloneTask, {
     id: row.id,
     name: row.name || "",
@@ -2726,14 +2655,14 @@ function validateCloneTaskMessageRange() {
 }
 
 
-async function submitCloneTask(formData) {
+async function submitCloneTask({ startAfterSave, ...formData }) {
   Object.assign(currentCloneTask, formData)
 
   const sourceChannel = normalizeChannelInput(currentCloneTask.source_channel)
   const targetChannels = normalizeChannelList(currentCloneTask.target_channels)
 
-  if (!currentCloneTask.name || !sourceChannel) {
-    ElMessage.error("任务名称和源频道不能为空")
+  if (!targetChannels.length || !sourceChannel) {
+    ElMessage.error("源频道和目标频道不能为空")
     return
   }
 
@@ -2741,7 +2670,7 @@ async function submitCloneTask(formData) {
   if (!validateCloneTaskMessageRange()) return
 
   const payload = {
-    name: currentCloneTask.name,
+    name: taskName("clone", currentCloneTask.name, sourceChannel),
     source_channel: sourceChannel,
     target_channels: JSON.stringify(targetChannels),
     account_id: normalizeTemplateId(currentCloneTask.account_id),
@@ -2799,11 +2728,23 @@ async function submitCloneTask(formData) {
   }
 
   if (isCloneTaskEdit.value) {
-    await updateCloneTask(currentCloneTask.id, payload)
-    ElMessage.success("克隆任务保存成功")
+    const { data } = await updateCloneTask(currentCloneTask.id, payload)
+    if (!data?.id) return ElMessage.error(data?.message || "未确认保存，请核对克隆任务列表")
+    if (data.listener_sync?.ok === false) ElMessage.warning("已保存，监听未同步：" + data.listener_sync.message)
+    else ElMessage.success("克隆任务保存成功")
   } else {
-    await createCloneTask(payload)
-    ElMessage.success("克隆任务添加成功")
+    const { data } = await createCloneTask(payload)
+    if (!data?.id) return ElMessage.error(data?.message || "未确认创建，请核对克隆任务列表")
+    cloneTaskDialogVisible.value = false
+    if (startAfterSave) {
+      try {
+        await startCloneTaskHandler(data.id)
+      } catch (error) {
+        ElMessage.warning(getApiErrorMessage(error, "任务已保存，请在列表核实启动状态"))
+      }
+    } else {
+      ElMessage.success("克隆任务已保存，尚未启动")
+    }
   }
 
   cloneTaskDialogVisible.value = false
@@ -2818,7 +2759,7 @@ async function removeCloneTaskHandler(id) {
   const taskId = typeof id === "object" ? id.id : id
 
   await ElMessageBox.confirm(
-    "确定删除这个克隆任务？",
+    "确定删除这个克隆任务？与它直接关联的监听任务也会被删除，独立监听不受影响。",
     "确认删除",
     {
       type: "warning",
@@ -3014,11 +2955,13 @@ function getApiErrorMessage(error, fallback) {
 
 const handleToggleCloneListener = async (row, value) => {
   try {
-    await updateCloneTask(row.id, {
-      enable_listener: value,
-    })
-
-    ElMessage.success(value ? "已开启实时监听" : "已关闭实时监听")
+    const { data } = await updateCloneTask(row.id, { enable_listener: value })
+    const sync = data.listener_sync
+    if (!sync || !sync.ok) ElMessage.warning(sync?.message || "同步未完成，请核对任务状态")
+    else if (!value) ElMessage.success("已关闭克隆后监听")
+    else if (data.status !== "done") ElMessage.success("已设置克隆完成后监听")
+    else if (!sync.listener_enabled) ElMessage.warning("关联监听仍为手动停止，请到监听任务中启动")
+    else ElMessage.success("已同步监听任务 #" + sync.listener_id)
 
     await loadCloneTasks()
     if (hasFeature("listener_tasks")) await loadListenerTasks()
@@ -3166,7 +3109,7 @@ function startRefreshTimers() {
 
   if (hasFeature("clone_tasks")) {
     cloneRefreshTimer = setInterval(async () => {
-      if (!isAuthGenerationCurrent(generation)) return
+      if (document.hidden || activeMenu.value !== "clone" || !isAuthGenerationCurrent(generation)) return
       try {
         await loadCloneTasks()
       } catch {}
@@ -3175,7 +3118,7 @@ function startRefreshTimers() {
 
   if (hasFeature("clone_tasks") || hasFeature("listener_tasks")) {
     cloneLogRefreshTimer = setInterval(async () => {
-      if (!isAuthGenerationCurrent(generation)) return
+      if (document.hidden || !isAuthGenerationCurrent(generation)) return
       try {
         if (activeMenu.value === "clone" && hasFeature("clone_tasks")) {
           await loadCloneTaskLogs()

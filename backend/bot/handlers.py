@@ -515,11 +515,12 @@ async def _send_listener_prepared_with_runtime_guard(
     send_payload.update(actual_payload)
     if send_payload.get("_qr_filter_blocked"):
         return {"filtered": True, "message": send_payload.get("_qr_filter_message")}
-    return await send_prepared_by_bot(
-        target,
-        send_payload,
-        bot_id=getattr(current_task, "bot_id", None),
-    )
+    with tenant_scope(getattr(current_task, "owner_user_id", None)):
+        return await send_prepared_by_bot(
+            target,
+            send_payload,
+            bot_id=getattr(current_task, "bot_id", None),
+        )
 
 
 def task_source_url(task, source_message_id):

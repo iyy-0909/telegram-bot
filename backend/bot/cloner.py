@@ -635,11 +635,12 @@ async def _send_clone_prepared_with_runtime_guard(
     target_prepared.update(actual_payload)
     if target_prepared.get("_qr_filter_blocked"):
         return {"filtered": True, "message": target_prepared.get("_qr_filter_message")}
-    return await send_prepared_by_bot(
-        target,
-        target_prepared,
-        bot_id=getattr(current_task, "bot_id", None),
-    )
+    with tenant_scope(getattr(current_task, "owner_user_id", None)):
+        return await send_prepared_by_bot(
+            target,
+            target_prepared,
+            bot_id=getattr(current_task, "bot_id", None),
+        )
 
 
 async def send_to_targets(

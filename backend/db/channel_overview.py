@@ -142,6 +142,26 @@ def delete_task_links(db, task_type, task_id, owner_user_id):
         ).delete(synchronize_session=False)
 
 
+def channel_task_references(db, channel):
+    """Include historical aliases and tasks created before link backfill."""
+    inspector = inspect(db.connection())
+    owner = channel.owner_user_id
+    links = defaultdict(set)
+    if inspector.has_table(TaskChannelLink.__tablename__):
+        for link in db.query(TaskChannelLink).filter_by(owner_user_id=owner, my_channel_id=channel.id):
+            links[(link.task_type, link.task_id)].add(channel_identifier_key(link.channel_value))
+    keys = set(_channel_index([channel]))
+    references = []
+    for kind, model in TASK_MODELS.items():
+        if not inspector.has_table(model.__tablename__):
+            continue
+        for task in db.query(model).filter_by(owner_user_id=owner):
+            aliases = keys | links[(kind, task.id)]
+            if any(channel_identifier_key(value) in aliases for _, value in _task_values(task)):
+                references.append(("监听" if kind == "listener" else "克隆") + f" #{task.id}")
+    return references
+
+
 def delete_channel_links(db, channel):
     if inspect(db.connection()).has_table(TaskChannelLink.__tablename__):
         db.query(TaskChannelLink).filter(

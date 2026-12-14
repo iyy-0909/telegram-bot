@@ -52,13 +52,14 @@ def event_overview(tasks, *, listener):
     return stats, latest
 
 
-def listener_states(tasks, groups, clients):
+def listener_states(tasks, groups, clients, *, accounts=None):
     registered = {
         (task_id, group["account_id"], group["source"])
         for group in groups for task_id in group["task_ids"]
     }
-    with SessionLocal() as db:
-        accounts = dict(db.query(Account.id, Account.enabled).all())
+    if accounts is None:
+        with SessionLocal() as db:
+            accounts = dict(db.query(Account.id, Account.enabled).all())
     result = {}
     for task in tasks:
         client = clients.get(task.account_id)

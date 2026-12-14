@@ -7,90 +7,63 @@
     class="task-dialog"
   >
     <el-form class="task-form" label-position="top">
-      <div class="section-row">
-        <section class="form-section">
-          <div class="section-title">基础信息</div>
-          <div class="form-grid two">
-            <el-form-item v-if="!isEdit" label="复制规则">
-              <el-select
-                v-model="copyTaskId"
-                clearable
-                filterable
-                placeholder="选择已有任务作为模板"
-                @change="applyCopyTask"
-              >
-                <el-option
-                  v-for="task in copyableTasks"
-                  :key="task.id"
-                  :label="copyTaskLabel(task)"
-                  :value="task.id"
-                />
-              </el-select>
-            </el-form-item>
-
-            <el-form-item label="任务名称">
-              <el-input v-model="localForm.name" placeholder="例如：上海频道实时监听" />
-            </el-form-item>
-
-            <el-form-item label="监听账号">
-              <AccountSelect v-model="localForm.account_id" :accounts="props.accounts" />
-            </el-form-item>
-
-            <el-form-item label="分发 Bot">
-              <BotSelect
-                v-model="localForm.bot_id"
-                :bots="props.bots"
-                placeholder="请选择分发 Bot"
+      <TaskDeliveryFields
+        ref="delivery"
+        kind="listener"
+        v-model:name="localForm.name"
+        v-model:account="localForm.account_id"
+        v-model:bot="localForm.bot_id"
+        v-model:targets="targetChannels"
+        :sources="sourceChannels"
+        :accounts="accounts"
+        :bots="bots"
+        :channel-options-enabled="channelOptionsEnabled"
+      >
+        <template v-if="!isEdit && contentProcessingEnabled" #copy>
+          <el-form-item label="复制规则">
+            <el-select
+              v-model="copyTaskId"
+              clearable
+              filterable
+              placeholder="选择已有任务作为模板"
+              @change="applyCopyTask"
+            >
+              <el-option
+                v-for="task in copyableTasks"
+                :key="task.id"
+                :label="copyTaskLabel(task)"
+                :value="task.id"
               />
-            </el-form-item>
+            </el-select>
+          </el-form-item>
+        </template>
+        <template #sourceLabel>
+          <div class="field-label">
+            <span>源频道</span>
+            <el-tooltip content="添加源频道" placement="top">
+              <request-button class="add-channel-button" type="primary" circle @click="addSourceChannel">
+                <el-icon><Plus /></el-icon>
+              </request-button>
+            </el-tooltip>
           </div>
-        </section>
-
-        <section class="form-section">
-          <div class="section-title">频道与分发</div>
-
-          <el-form-item>
-            <template #label>
-              <div class="field-label">
-                <span>源频道</span>
-                <el-tooltip content="添加源频道" placement="top">
-                  <request-button class="add-channel-button" type="primary" circle @click="addSourceChannel">
-                    <el-icon><Plus /></el-icon>
-                  </request-button>
-                </el-tooltip>
-              </div>
-            </template>
-            <div class="channel-list">
-              <div
-                v-for="(_, index) in sourceChannels"
-                :key="`source-${index}`"
-                class="channel-row"
-              >
-                <el-input
-                  v-model="sourceChannels[index]"
-                  placeholder="@channel / chat_id / t.me"
-                  clearable
-                />
-                <request-button :disabled="sourceChannels.length <= 1" @click="removeSourceChannel(index)">
-                  删除
-                </request-button>
-              </div>
-            </div>
-          </el-form-item>
-
-          <el-form-item label="目标频道" :error="channelConflictMessage">
-            <ChannelSelect
-              v-model="targetChannels"
-              multiple
-              include-disabled
-              allow-create
-              :bot-id="localForm.bot_id"
-              :load-options="channelOptionsEnabled"
-              placeholder="选择或输入目标频道"
+        </template>
+        <div class="channel-list">
+          <div
+            v-for="(_, index) in sourceChannels"
+            :key="`source-${index}`"
+            class="channel-row"
+          >
+            <el-input
+              v-model="sourceChannels[index]"
+              placeholder="@channel / chat_id / t.me"
+              clearable
             />
-          </el-form-item>
-        </section>
-      </div>
+            <request-button :disabled="sourceChannels.length <= 1" @click="removeSourceChannel(index)">
+              删除
+            </request-button>
+          </div>
+        </div>
+      </TaskDeliveryFields>
 
       <el-alert
         v-if="!contentProcessingEnabled"
@@ -246,7 +219,7 @@
 
     <template #footer>
       <request-button @click="emit('update:visible', false)">取消</request-button>
-      <request-button type="primary" @click="submit">保存</request-button>
+      <request-button type="primary" @click="submit">{{ isEdit ? "保存" : localForm.enabled ? "保存并监听" : "保存为停用" }}</request-button>
     </template>
   </el-dialog>
 </template>
@@ -257,11 +230,10 @@ import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { computed, reactive, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { Plus } from "@element-plus/icons-vue"
-import AccountSelect from "./AccountSelect.vue"
+import TaskDeliveryFields from "./TaskDeliveryFields.vue"
+import { taskChannels, uniqueChannels } from "../../../frontend-shared/taskSetup.mjs"
 import AiPromptSelect from "./AiPromptSelect.vue"
 import AiRewriteRatioField from "./AiRewriteRatioField.vue"
-import BotSelect from "./BotSelect.vue"
-import ChannelSelect from "./ChannelSelect.vue"
 import ReplaceRulesEditor from "./ReplaceRulesEditor.vue"
 import TemplateRulePanel from "./TemplateRulePanel.vue"
 
@@ -303,12 +275,13 @@ const props = defineProps({
 const rawEmit = defineEmits(["update:visible", "submit"])
 const emit = useRequestEmit(rawEmit, props)
 
+const delivery = ref(null)
 const localForm = reactive({
   id: null,
   name: "",
   source_channel: "",
   target_channels: "[]",
-  account_id: 1,
+  account_id: null,
   bot_id: null,
   enabled: true,
   status: "running",
@@ -347,16 +320,6 @@ const sourceChannels = ref([""])
 const targetChannels = ref([])
 const copyTaskId = ref(null)
 const copyableTasks = computed(() => props.existingTasks.filter((task) => task?.id))
-const channelConflictMessage = computed(() => {
-  const sourceKeys = new Set(
-    uniqueChannels(sourceChannels.value).map((channel) => channel.toLowerCase()),
-  )
-  const conflict = uniqueChannels(targetChannels.value).find(
-    (channel) => sourceKeys.has(channel.toLowerCase()),
-  )
-  return conflict ? `源频道不能同时作为目标频道：${conflict}` : ""
-})
-
 const blockedKeywordList = computed({
   get() {
     return parseJsonArray(localForm.blocked_keywords)
@@ -381,7 +344,7 @@ watch(
     if (!val) return
     Object.assign(localForm, {
       ...val,
-      target_channels: JSON.stringify(uniqueChannels(parseChannelItems(val.target_channels || "[]"))),
+      target_channels: JSON.stringify(taskChannels(val.target_channels)),
       blocked_keywords: normalizeJsonArrayString(val.blocked_keywords || "[]"),
       listen_required_keywords: normalizeJsonArrayString(val.listen_required_keywords || "[]"),
       use_random_head: val.use_random_head ?? false,
@@ -408,8 +371,9 @@ watch(
       ai_rewrite_ratio: toBoundedNumber(val.ai_rewrite_ratio, 70, 0, 100),
       ai_rewrite_failure_mode: val.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
     })
-    sourceChannels.value = parseChannelItems(val.source_channels || val.source_channel || "")
-    targetChannels.value = parseChannelItems(val.target_channels || "[]")
+    sourceChannels.value = taskChannels(val.source_channels || val.source_channel)
+    if (!sourceChannels.value.length) sourceChannels.value.push("")
+    targetChannels.value = taskChannels(val.target_channels)
     copyTaskId.value = null
   },
   { immediate: true, deep: true },
@@ -420,14 +384,6 @@ function applyCopyTask(taskId) {
   if (!task) return
 
   Object.assign(localForm, {
-    id: null,
-    name: task.name ? `${task.name} 副本` : "",
-    source_channel: task.source_channel || "",
-    target_channels: task.target_channels || "[]",
-    account_id: toPositiveNumber(task.account_id, props.accounts[0]?.id || 1),
-    bot_id: normalizeBotId(task.bot_id),
-    enabled: true,
-    status: "running",
     blocked_keywords: normalizeJsonArrayString(task.blocked_keywords || "[]"),
     listen_required_keywords: normalizeJsonArrayString(task.listen_required_keywords || "[]"),
     replace_words: task.replace_words || "{}",
@@ -459,13 +415,12 @@ function applyCopyTask(taskId) {
     ai_rewrite_failure_mode: task.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
   })
 
-  sourceChannels.value = parseChannelItems(task.source_channel || "")
-  targetChannels.value = parseChannelItems(task.target_channels || "[]")
+  ElMessage.success("已复制内容规则，频道和分发配置保持不变")
 }
 
 function copyTaskLabel(task) {
   const source = task.source_channel || "-"
-  const targets = parseChannelItems(task.target_channels || "[]").join(", ") || "-"
+  const targets = taskChannels(task.target_channels).join(", ") || "-"
   return `#${task.id} ${task.name || "未命名"} | ${source} -> ${targets}`
 }
 
@@ -481,13 +436,9 @@ function removeSourceChannel(index) {
 }
 
 function submit() {
+  if (!delivery.value?.validate()) return
   const sources = uniqueChannels(sourceChannels.value)
   const targets = uniqueChannels(targetChannels.value)
-
-  if (channelConflictMessage.value) {
-    ElMessage.error(channelConflictMessage.value)
-    return
-  }
 
   const payload = {
     ...localForm,
@@ -495,7 +446,7 @@ function submit() {
     source_channel: sources[0] || "",
     source_channels: sources,
     target_channels: JSON.stringify(targets),
-    account_id: toPositiveNumber(localForm.account_id, 1),
+    account_id: normalizeTemplateId(localForm.account_id),
     bot_id: normalizeBotId(localForm.bot_id),
     album_wait_seconds: toPositiveNumber(localForm.album_wait_seconds, 3),
     blocked_keywords: normalizeJsonArrayString(localForm.blocked_keywords),
@@ -574,73 +525,6 @@ function enabledTemplateGroupsByType(type) {
 
 function templateLabel(template) {
   return template.name || `模板 ${template.id}`
-}
-
-function parseChannelItems(value) {
-  let items = []
-
-  if (Array.isArray(value)) {
-    items = value
-  } else {
-    const text = String(value || "").trim()
-    if (text.startsWith("[") && text.endsWith("]")) {
-      try {
-        const parsed = JSON.parse(text)
-        items = Array.isArray(parsed) ? parsed : [text]
-      } catch {
-        items = [text]
-      }
-    } else if (text) {
-      items = text.split(/[\n,，\s]+/)
-    }
-  }
-
-  const normalized = uniqueChannels(items)
-  return normalized.length ? normalized : [""]
-}
-
-function uniqueChannels(items) {
-  const seen = new Set()
-  const result = []
-
-  for (const item of items || []) {
-    const channel = normalizeChannelInput(item)
-    const key = channel.toLowerCase()
-
-    if (!channel || seen.has(key)) {
-      continue
-    }
-
-    seen.add(key)
-    result.push(channel)
-  }
-
-  return result
-}
-
-function normalizeChannelInput(value) {
-  let text = String(value || "").trim()
-  if (!text) return ""
-  if (/^-?\d+$/.test(text)) return text
-
-  text = text.replace(/^https?:\/\//i, "")
-  text = text.replace(/^telegram\.me\//i, "t.me/")
-
-  if (/^t\.me\//i.test(text)) {
-    const parts = text.replace(/^t\.me\//i, "").split(/[/?#]/).filter(Boolean)
-    if (parts[0] === "c" && parts[1] && /^\d+$/.test(parts[1])) {
-      return `-100${parts[1]}`
-    }
-    text = parts[0] || ""
-  }
-
-  if (text.startsWith("@")) text = text.slice(1)
-  if (text.includes("/")) text = text.split("/")[0]
-  text = text.trim()
-
-  if (!text) return ""
-  if (/^-?\d+$/.test(text)) return text
-  return `@${text}`
 }
 
 function parseJsonArray(value) {
@@ -740,12 +624,6 @@ function updateTemplateField({ key, value }) {
   gap: 10px;
 }
 
-.section-row {
-  display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  gap: 10px;
-}
-
 .form-section {
   padding: 12px;
   border: 1px solid #e5e7eb;
@@ -831,7 +709,6 @@ function updateTemplateField({ key, value }) {
     padding-right: 14px;
   }
 
-  .section-row,
   .form-grid.two {
     grid-template-columns: 1fr;
   }

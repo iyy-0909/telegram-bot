@@ -1,5 +1,6 @@
 from db.database import SessionLocal
-from db.models import BotAccount, TargetBotBinding
+from db.models import BotAccount, MyChannel, TargetBotBinding
+from bot.channel_utils import channel_identifier_key
 from sqlalchemy import func
 from utils.redaction import is_masked_secret, redact_sensitive_text
 
@@ -344,48 +345,42 @@ def delete_binding(binding_id: int):
 # 分发时查询 Bot
 # =========================
 
+def target_lookup_keys(target_channel):
+    key = channel_identifier_key(target_channel)
+    return set(build_target_lookup_keys(key)) | {key, key.lstrip("@")} if key else set()
+
+
 def get_bot_for_target(target_channel: str):
-    """
-    根据目标频道查绑定的 Bot。
-
-    第一版逻辑：
-    1. 优先使用 target_bot_bindings 绑定的 Bot
-    2. 如果没绑定，返回第一个 enabled Bot
-    """
-    db = SessionLocal()
-
-    try:
-        lookup_keys = build_target_lookup_keys(target_channel)
-
-        binding = (
-            db.query(TargetBotBinding)
-            .filter(
-                func.lower(func.trim(TargetBotBinding.target_channel)).in_(
-                    lookup_keys
-                ),
-                TargetBotBinding.enabled == True,
+    """任务未指定 Bot 时优先使用频道配置，不猜测或绕过失效的绑定。"""
+    key = channel_identifier_key(target_channel)
+    if not key:
+        return None
+    with SessionLocal() as db:
+        keys = target_lookup_keys(key)
+        channels = db.query(MyChannel).filter(
+            func.lower(func.trim(MyChannel.username)).in_(keys)
+            | func.trim(MyChannel.chat_id).in_(keys)
+        ).all()
+        if len(channels) > 1 or (channels and channels[0].status == "disabled"):
+            return None
+        channel = channels[0] if channels else None
+        bot_id = channel.bot_id if channel else None
+        if not bot_id:
+            if channel:
+                for alias in (channel.username, channel.chat_id):
+                    if alias:
+                        keys.update(build_target_lookup_keys(alias))
+            bindings = db.query(TargetBotBinding).filter(
+                func.lower(func.trim(TargetBotBinding.target_channel)).in_(keys),
+                TargetBotBinding.enabled.is_(True),
             )
-            .first()
-        )
-
-        if binding:
-            bot = (
-                db.query(BotAccount)
-                .filter(
-                    BotAccount.id == binding.bot_id,
-                    BotAccount.enabled == True,
-                )
-                .first()
-            )
-
-            if bot:
-                return bot
-
-        return (
-            db.query(BotAccount)
-            .filter(BotAccount.enabled == True)
-            .first()
-        )
-
-    finally:
-        db.close()
+            if channel:
+                bindings = bindings.filter_by(owner_user_id=channel.owner_user_id)
+            ids = {item.bot_id for item in bindings}
+            if len(ids) != 1:
+                return None
+            bot_id = ids.pop()
+        bots = db.query(BotAccount).filter_by(id=bot_id, enabled=True)
+        if channel:
+            bots = bots.filter_by(owner_user_id=channel.owner_user_id)
+        return bots.first()

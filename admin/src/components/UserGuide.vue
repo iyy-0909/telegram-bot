@@ -24,6 +24,19 @@
       <div class="checks"><b>上线前检查</b><span>账号状态正常且 session 有效</span><span>Bot Token 测试成功</span><span>Bot 已加入目标频道并可发帖</span></div>
     </section>
 
+    <section class="block">
+      <Heading eyebrow="日常运营" title="首页 → 运营待办">
+        <request-button @click="navigate('home')">打开首页</request-button>
+      </Heading>
+      <ol class="steps">
+        <li><b>当前待办：</b>优先查看离线账号、未注册的监听和克隆异常。需要更改配置时，点“查看任务”直接打开对应任务。</li>
+        <li><b>未运行任务：</b>检查暂停或尚未启动的任务配置。停用的目标不参与核验，查看待办不会启动任务。</li>
+        <li><b>检测频道：</b>更新频道信息和绑定 Bot 的权限。任务指定不同 Bot 时，点“核验权限”单独检查它，不会修改频道绑定或发送测试消息。</li>
+        <li><b>本次通过：</b>显示本次打开首页后已核验通过的任务目标。离开首页后可重新核验，群组的发言权限需单独确认。</li>
+      </ol>
+      <p class="lead">手机端点“新增监听”或“新增克隆”，填写频道与分发信息。按需展开其他设置，点“下一步”确认去重后的目标，再点“创建”。</p>
+    </section>
+
     <section id="clone" class="block">
       <Heading eyebrow="功能 1" title="克隆任务：批量同步历史内容"><request-button type="primary" @click="navigate('clone')">打开克隆任务</request-button></Heading>
       <p class="lead">适合搬运源频道已经发布的历史消息。可用开始/结束消息链接限定范围，并按原顺序发送到一个或多个目标频道。</p>
@@ -31,11 +44,11 @@
       <ol class="steps">
         <li><b>选择采集账号：</b>必须能打开源频道；留空时只会使用“账号管理”里的全局默认账号。</li>
         <li><b>填写源频道与历史范围：</b>源频道可填 @username 或 t.me 链接；开始/结束内容链接用于限定消息区间。</li>
-        <li><b>选择分发 Bot 和目标频道：</b>目标频道建议先录入“频道管理”，并确认 Bot 有发帖权限。</li>
+        <li><b>选择分发 Bot 和目标频道：</b>指定 Bot 后，所有目标都由它发送；留空时按各频道的绑定发送，不会随机选用其他 Bot。请确认发帖权限。</li>
         <li><b>按需配置内容处理：</b>不加工就保持关闭；需要清洗、改写或加推广文案时按下节配置。</li>
-        <li><b>保存并启动：</b>先在“执行任务”查看少量发送结果，确认无误后再扩大范围。</li>
+        <li><b>选择启动时间：</b>“仅保存”不会立即发送；“保存并启动”会开始克隆。可在“执行任务”中核对结果。</li>
       </ol>
-      <el-alert type="success" show-icon :closable="false" title="需要克隆完成后继续接收新消息：开启“克隆完成后自动监听”，系统会建立关联监听任务。" />
+      <el-alert type="success" show-icon :closable="false" title="开启自动监听后，克隆完成时会检查同源、同目标的监听。若显示“另有监听”或“线路重叠”，点击任务编号核对，避免重复发送。" />
     </section>
 
     <section class="block">
@@ -50,14 +63,14 @@
 
     <section id="listener" class="block">
       <Heading eyebrow="功能 2" title="监听任务：持续同步新内容"><request-button type="primary" @click="navigate('rules')">打开监听任务</request-button></Heading>
-      <p class="lead">监听任务只处理创建并启用之后出现的新消息。它必须搭载采集账号读取内容，并搭载分发 Bot 把内容发出去。</p>
+      <p class="lead">实时监听由采集账号读取新消息，再由分发 Bot 发送。历史消息可用克隆任务或一键补齐处理。</p>
       <LocationMap mode="listener" />
       <div class="deps"><div><b>① 采集账号</b><span>能访问源频道，session 有效</span></div><strong>＋</strong><div><b>② 分发 Bot</b><span>在目标频道且可发帖</span></div><strong>＋</strong><div><b>③ 目标频道</b><span>接收监听到的新内容</span></div></div>
       <ol class="steps">
-        <li><b>优先从克隆任务开启自动监听：</b>做过历史克隆时，账号、Bot、频道和内容规则会保持一致。</li>
-        <li><b>也可单独新增：</b>选择监听账号、分发 Bot、源频道和目标频道；可复制现有任务规则。</li>
+        <li><b>从克隆任务开启监听：</b>首次创建时沿用克隆设置。仅重跑克隆不会改回手动调整的账号、Bot 或目标，也不会重启手动停止的监听。</li>
+        <li><b>单独新增：</b>在“我的频道”打开“查看 → 关联任务 → 新增监听”，会预填目标。复制已有任务规则不会覆盖账号、Bot 和频道。</li>
         <li><b>精准监听：</b>“只监听内容”填写多个关键词时，命中任意一个才继续；留空表示监听全部。</li>
-        <li><b>保持启用：</b>修改账号、源频道或规则后会重新注册，新设置只对后续内容生效。</li>
+        <li><b>多个源频道：</b>每个源单独保存为一条任务。中途出错时，表单只保留未确认的源，先核对任务列表再重试。</li>
         <li><b>漏发排查：</b>先查看“执行任务”的过滤或失败原因，需要补发时使用当前任务的“一键补齐”。</li>
       </ol>
       <el-alert type="warning" show-icon :closable="false" title="监听任务不会自动补齐创建前的全部历史内容。需要历史内容时先建克隆任务，再开启自动监听。" />
@@ -91,7 +104,7 @@ const processing = [
   { title: "内容模板规则", use: "给每条消息固定或随机加入头部、正文补充和底部文案。", how: "先到“系统设置 → 内容模板”创建 head、body、footer 规则，再回任务开启对应段。", note: "只选规则会随机取一条；再选具体内容则固定使用该条。" },
 ]
 const Heading = defineComponent({ props: { eyebrow:String,title:String,text:String }, setup(p,{slots}) { return()=>h("div",{class:"heading"},[h("div",[h("span",p.eyebrow),h("h2",p.title)]),p.text?h("p",p.text):slots.default?.()]) } })
-const pins = { clone:[["1","基础信息","账号与历史范围"],["2","频道与分发","源频道、Bot、目标频道"],["3","内容处理与 AI","过滤、替换、改写、模板"],["4","任务开关","启用与自动监听"]], listener:[["1","基础信息","监听账号与分发 Bot"],["2","频道与分发","源频道、目标频道"],["3","内容处理与 AI","只监听内容与加工规则"],["4","任务开关","保存后保持启用"]] }
+const pins = { clone:[["1","频道与分发","频道、采集账号、Bot"],["2","范围与发送节奏","起止链接、发送间隔"],["3","内容处理与 AI","过滤、替换、改写、模板"],["4","任务开关","启用与自动监听"]], listener:[["1","频道与分发","源频道、目标、账号、Bot"],["2","内容处理与 AI","只监听内容与加工规则"],["3","内容模板规则","头部、正文、底部"],["4","任务开关","保存后保持启用"]] }
 const LocationMap = defineComponent({ props:{mode:String},setup(p){return()=>h("div",{class:"location-map"},[h("aside",[h("b","后台菜单"),h("span",{class:"active"},p.mode==="clone"?"克隆任务":"监听任务")]),h("main",[h("header",[h("b",p.mode==="clone"?"克隆任务":"监听任务"),h("em","＋ 新增任务")]),h("section",pins[p.mode].map(x=>h("div",{class:"pin"},[h("i",x[0]),h("div",[h("b",x[1]),h("small",x[2])])])) )])])}})
 function navigate(menu){return emit("navigate",menu)}
 function jump(id){document.getElementById(id)?.scrollIntoView({behavior:"smooth",block:"start"})}

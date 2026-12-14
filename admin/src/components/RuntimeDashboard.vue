@@ -1,48 +1,32 @@
 <template>
   <div class="runtime-dashboard">
-    <el-card class="page-card">
-      <template #header>
-        <div class="page-header">
-          <div>
-            <div class="page-title">运行看板</div>
-            <div class="page-subtitle">查看当前发送队列、运行中的克隆任务和监听任务概况。</div>
-          </div>
-
-          <request-button :loading="loading" @click="emit('refresh')">
-            刷新
-          </request-button>
-        </div>
-      </template>
-
-      <div class="stat-grid">
-        <div class="stat-item stat-primary">
-          <div class="stat-label">等待发送</div>
-          <div class="stat-value">{{ stats.waiting_count || 0 }}</div>
-          <div class="stat-help">全局队列中等待锁的内容</div>
-        </div>
-        <div class="stat-item stat-active">
-          <div class="stat-label">正在发送</div>
-          <div class="stat-value">{{ stats.sending_count || 0 }}</div>
-          <div class="stat-help">当前占用发送锁</div>
-        </div>
-        <div class="stat-item">
-          <div class="stat-label">运行中克隆</div>
-          <div class="stat-value">{{ stats.clone_running_count || 0 }}</div>
-          <div class="stat-help">后台 clone worker</div>
-        </div>
-        <div class="stat-item">
-          <div class="stat-label">运行中监听</div>
-          <div class="stat-value">{{ stats.listener_active_count ?? stats.listener_enabled_count ?? 0 }}</div>
-          <div class="stat-help">已启用 {{ stats.listener_enabled_count || 0 }} · 异常 {{ stats.listener_abnormal_count || 0 }}</div>
-        </div>
-        <div class="stat-item">
-          <div class="stat-label">已加载账号</div>
-          <div class="stat-value">{{ stats.loaded_account_count || 0 }}</div>
-          <div class="stat-help">可用采集账号</div>
-        </div>
+    <div class="page-header">
+      <div class="page-title">运营工作台</div>
+      <request-button :loading="loading" @click="refreshAll">刷新</request-button>
+    </div>
+    <div class="stat-grid">
+      <div class="stat-item stat-primary">
+        <div class="stat-label">等待发送</div>
+        <div class="stat-value">{{ stats.waiting_count || 0 }}</div>
       </div>
-
-    </el-card>
+      <div class="stat-item stat-active">
+        <div class="stat-label">正在发送</div>
+        <div class="stat-value">{{ stats.sending_count || 0 }}</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">运行中克隆</div>
+        <div class="stat-value">{{ stats.clone_running_count || 0 }}</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">运行中监听 <span v-if="stats.listener_abnormal_count" class="stat-warning">异常 {{ stats.listener_abnormal_count }}</span></div>
+        <div class="stat-value">{{ stats.listener_active_count ?? stats.listener_enabled_count ?? 0 }}</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">已加载账号</div>
+        <div class="stat-value">{{ stats.loaded_account_count || 0 }}</div>
+      </div>
+    </div>
+    <slot :revision="revision" />
 
     <el-card class="page-card">
       <template #header>
@@ -51,7 +35,7 @@
 
       <el-empty
         v-if="!current"
-        description="当前没有正在发送或等待发送间隔的内容。"
+        description="当前暂无发送任务" :image-size="48"
       />
 
       <div v-else class="current-panel">
@@ -117,7 +101,7 @@
         :data="filteredWaiting"
         v-loading="loading"
         border
-        height="492"
+        max-height="492"
         :empty-text="waitingKeyword.trim() ? '没有匹配的排队任务，请调整或清空搜索。' : '暂无排队任务。'"
       >
         <el-table-column prop="queued_at" label="排队时间" min-width="150" show-overflow-tooltip />
@@ -175,7 +159,7 @@
         :data="filteredRecent"
         v-loading="loading"
         border
-        height="360"
+        max-height="360"
         :empty-text="recentKeyword.trim() ? '没有匹配的完成记录，请调整或清空搜索。' : '暂无最近发送记录。'"
       >
         <el-table-column prop="finished_at" label="完成时间" min-width="150" show-overflow-tooltip />
@@ -238,8 +222,7 @@ const filteredWaiting = computed(() => searchRows(waiting.value, waitingKeyword.
 const filteredRecent = computed(() => searchRows(recent.value, recentKeyword.value, "queue"))
 const nowTick = ref(Date.now())
 let tickTimer = null
-let currentPollingTimer = null
-let pollingItemId = ""
+const revision = ref(0)
 let dashboardRefreshTimer = null
 
 function sourceTypeLabel(value) {
@@ -303,16 +286,14 @@ function formatBatchProgress(row) {
   return `${progress} · 成功 ${sent} · 跳过 ${skipped} · 失败 ${failed}`
 }
 
-function stopCurrentPolling() {
-  if (currentPollingTimer) {
-    window.clearInterval(currentPollingTimer)
-    currentPollingTimer = null
-  }
-  pollingItemId = ""
+async function refreshAll() {
+  revision.value++
+  await emit("refresh")
 }
 
 let refreshErrorShown = false
 async function refreshInBackground() {
+  if (props.loading || document.hidden) return
   try {
     await emit("refresh")
     refreshErrorShown = false
@@ -323,17 +304,6 @@ async function refreshInBackground() {
   }
 }
 
-function startCurrentPolling() {
-  if (currentPollingTimer) {
-    return
-  }
-
-  pollingItemId = current.value?.id || ""
-  currentPollingTimer = window.setInterval(() => {
-    return refreshInBackground()
-  }, 10000)
-}
-
 onMounted(() => {
   dashboardRefreshTimer = window.setInterval(() => {
     return refreshInBackground()
@@ -342,16 +312,7 @@ onMounted(() => {
   tickTimer = window.setInterval(() => {
     nowTick.value = Date.now()
 
-    if (pollingItemId && current.value?.id !== pollingItemId) {
-      stopCurrentPolling()
-    }
-
-    if (!current.value) {
-      stopCurrentPolling()
-      return
-    }
-
-    if (current.value.estimated_send_remaining_seconds == null) {
+    if (!current.value || current.value.estimated_send_remaining_seconds == null) {
       return
     }
 
@@ -363,7 +324,6 @@ onMounted(() => {
 
     if (previous > 0 && current.value.estimated_send_remaining_seconds === 0) {
       refreshInBackground()
-      startCurrentPolling()
     }
   }, 1000)
 })
@@ -377,7 +337,6 @@ onUnmounted(() => {
     window.clearInterval(tickTimer)
     tickTimer = null
   }
-  stopCurrentPolling()
 })
 </script>
 
@@ -389,7 +348,8 @@ onUnmounted(() => {
 }
 
 .page-card {
-  border-radius: 8px;
+  border-radius: 6px;
+  box-shadow: none;
 }
 
 .page-header {
@@ -409,11 +369,7 @@ onUnmounted(() => {
   color: #303133;
 }
 
-.page-subtitle {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #909399;
-}
+
 
 .section-title {
   font-weight: 600;
@@ -427,50 +383,20 @@ onUnmounted(() => {
 }
 
 .stat-item {
-  position: relative;
-  overflow: hidden;
-  padding: 14px;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border: 1px solid var(--el-border-color-light);
+  background: var(--el-bg-color);
+  border-radius: 6px;
 }
-
-.stat-item::before {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 4px;
-  height: 100%;
-  content: "";
-  background: #d1d5db;
-}
-
-.stat-primary::before {
-  background: #409eff;
-}
-
-.stat-active::before {
-  background: #67c23a;
-}
-
-.stat-label {
-  font-size: 12px;
-  color: #909399;
-}
-
-.stat-value {
-  margin-top: 8px;
-  font-size: 24px;
-  font-weight: 700;
-  color: #303133;
-}
-
-.stat-help {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #9ca3af;
-}
-
+.stat-label { color: var(--el-text-color-regular); font-size: 14px; }
+.stat-warning { display: inline-block; color: var(--el-color-danger); font-size: 12px; }
+.page-card :deep(.el-empty) { padding: 6px 0; }
+.stat-value { font-size: 22px; font-weight: 600; }
+.stat-primary .stat-value { color: var(--el-color-primary); }
+.stat-active .stat-value { color: var(--el-color-success-dark-2); }
 .current-panel {
   display: flex;
   flex-direction: column;
@@ -633,15 +559,9 @@ onUnmounted(() => {
 }
 
 @media (max-width: 520px) {
-  .page-header {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .stat-grid {
-    grid-template-columns: 1fr;
-  }
-
+  .stat-item { padding: 8px 10px; }
+  .stat-grid { gap: 6px; }
+  .stat-item:last-child { grid-column: 1 / -1; }
   .current-panel {
     padding: 12px;
   }

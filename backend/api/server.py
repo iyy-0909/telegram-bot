@@ -44,7 +44,7 @@ from auth.access import (
     user_has_feature,
 )
 from auth.rate_limit import RateLimitExceeded, auth_rate_limiter
-from auth.tenant import bind_tenant, current_tenant_user_id, reset_tenant
+from auth.tenant import bind_tenant, current_tenant_user_id, reset_tenant, tenant_scope
 from utils.redaction import (
     is_masked_secret,
     mask_phone,
@@ -59,7 +59,7 @@ from bot.handlers import (
 from bot.clone_manager import clone_manager
 
 from db import crud_users as user_store
-from db.crud_bot import get_bot
+from db.crud_bot import get_bot, get_bot_for_target
 from bot.bot_sender import (
     BotApiError,
     BotApiNetworkError,
@@ -95,6 +95,7 @@ from bot.message_links import parse_message_url
 from bot.clone_send_events import get_clone_send_events
 from bot.listener_events import get_listener_send_events
 from db.task_overview import event_overview, listener_states
+from db.operations import operations_snapshot
 from bot.bulk_replace import execute_bulk_replace, preview_bulk_replace
 from bot.account_login import account_login_manager
 from bot.runtime_queue import runtime_queue_state
@@ -129,14 +130,14 @@ from db.crud_users import (
     update_user_access,
     user_to_dict,
 )
-from db.models import Account, AiPromptTemplate, BotAccount, ContentTemplate, UserAccount
+from db.models import Account, AiPromptTemplate, BotAccount, ContentTemplate, MyChannel, UserAccount
 from accounts.manager import account_manager
 from account_inbox import account_inbox_service
 from account_inbox.preferences import get_preferences, save_preferences, phrase_file, store_phrase_file
 from auto_reply.greetings import account_greetings, validate_greetings
 from account_inbox.media import MAX_PRIVATE_MEDIA_BYTES, PrivateMediaError, resolve_media_path
 from init_db import ensure_defaults_for_owner
-from bot.channel_utils import normalize_channel_identifier, normalize_channel_list_json
+from bot.channel_utils import channel_identifier_key, normalize_channel_identifier, normalize_channel_list, normalize_channel_list_json
 from bot.support_bot import (
     check_group_topic_permission,
     get_recent_support_updates,
@@ -172,12 +173,14 @@ from db.crud_listener import (
     get_all_listener_tasks,
     get_listener_task,
     parse_target_channels as parse_listener_targets,
+    clone_handoff,
     sync_clone_task_to_listener_tasks,
     update_listener_status,
     update_listener_task,
 )
 
 from db.crud_clone import (
+    resolve_clone_account_id,
     get_all_clone_tasks,
     get_clone_task,
     create_clone_task,
@@ -252,7 +255,6 @@ from db.crud_bot import (
     create_binding,
     update_binding,
     delete_binding,
-    get_enabled_bots,
 )
 
 from db.crud_my_channels import (
@@ -334,7 +336,7 @@ _API_FEATURE_RULES = (
     (_READ_METHODS, re.compile(r"^/api/status$"), frozenset({"dashboard"})),
     (
         _READ_METHODS,
-        re.compile(r"^/api/runtime/dashboard$"),
+        re.compile(r"^/api/runtime/(?:dashboard|operations)$"),
         frozenset({"dashboard"}),
     ),
     (
@@ -623,7 +625,45 @@ def prepare_task_payload(data: dict, request: Request, existing_task=None) -> di
         else current_user.get("id")
     )
     validate_task_resource_ownership(payload, expected_owner_user_id)
+    with tenant_scope(expected_owner_user_id):
+        validate_delivery_changes(payload, existing_task)
     return payload
+
+
+def validate_delivery_changes(payload, existing=None):
+    # Existing tasks can still be stopped or have unrelated fields edited.
+    if existing is None or "account_id" in payload:
+        account_id = payload.get("account_id")
+        if not account_id or account_id != getattr(existing, "account_id", None):
+            with user_store.SessionLocal() as db:
+                try:
+                    payload["account_id"] = resolve_clone_account_id(db, account_id)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    previous = getattr(existing, "target_channels", None)
+    targets = normalize_channel_list(payload.get("target_channels", previous))
+    if not targets and (existing is None or "target_channels" in payload):
+        raise HTTPException(status_code=400, detail="请至少选择一个目标频道")
+    previous_bot = getattr(existing, "bot_id", None)
+    bot_id = payload.get("bot_id", previous_bot)
+    old = {channel_identifier_key(t) for t in normalize_channel_list(previous)}
+    changed = [t for t in targets if channel_identifier_key(t) not in old]
+    if not changed and bot_id == previous_bot:
+        return
+    with user_store.SessionLocal() as db:
+        disabled = db.query(MyChannel.username, MyChannel.chat_id).filter_by(status="disabled")
+        blocked = {channel_identifier_key(key) for pair in disabled for key in pair if key}
+        if any(channel_identifier_key(t) in blocked for t in changed):
+            raise HTTPException(status_code=400, detail="不能新增已停用的目标频道")
+        if bot_id:
+            if not db.query(BotAccount.id).filter_by(id=bot_id, enabled=True).first():
+                raise HTTPException(status_code=400, detail="指定的分发 Bot 不存在或未启用")
+            return
+    missing = [t for t in (targets if previous_bot else changed)
+               if channel_identifier_key(t) not in blocked and not get_bot_for_target(t)]
+    if missing:
+        raise HTTPException(status_code=400, detail="请指定分发 Bot 或检查频道绑定：" + "、".join(missing))
 
 
 def validate_task_resource_ownership(payload, owner_user_id):
@@ -943,7 +983,7 @@ class ListenerTaskCreate(BaseModel):
     name: str
     source_channel: str
     target_channels: str = "[]"
-    account_id: int = 1
+    account_id: Optional[int] = None
     bot_id: Optional[int] = None
     enabled: bool = True
     status: str = "running"
@@ -2247,14 +2287,11 @@ def bot_binding_to_dict(binding):
     }
 
 
-def resolve_default_bot(bot_id=None):
+def resolve_default_bot(bot_id=None, target=None):
     if bot_id:
         bot = get_bot(bot_id)
-        if bot and bot.enabled:
-            return bot
-
-    bots = get_enabled_bots()
-    return bots[0] if bots else None
+        return bot if bot and bot.enabled else None
+    return get_bot_for_target(target) if target else None
 
 
 def member_permissions(member):
@@ -2372,13 +2409,17 @@ async def check_my_channel_permissions(
             preserve_disabled_status=preserve_disabled_status,
         )
 
-    bot = resolve_default_bot(getattr(channel, "bot_id", None))
+    with tenant_scope(getattr(channel, "owner_user_id", None) or current_tenant_user_id()):
+        bot = resolve_default_bot(
+            getattr(channel, "bot_id", None),
+            getattr(channel, "chat_id", None) or getattr(channel, "username", None),
+        )
 
     if not bot:
         updated = save_check_result(
             {
                 "status": "error",
-                "last_error": "没有可用 Bot，请先添加并启用 Bot",
+                "last_error": "请为该频道绑定已启用的分发 Bot",
             },
         )
         return my_channel_to_dict(updated)
@@ -2847,6 +2888,64 @@ def api_runtime_listener_handlers(request: Request):
     }
 
 
+@app.get("/api/runtime/operations")
+def api_operations(request: Request):
+    user = request.state.current_user
+    with user_store.SessionLocal() as db:
+        return operations_snapshot(
+            db, user, account_manager.clients, get_registered_listener_snapshot(),
+            set(clone_manager.snapshot().get("running_task_ids", [])),
+        )
+
+
+class DeliveryCheck(BaseModel):
+    target: str
+    bot_id: int
+
+
+async def check_task_delivery(kind, task, data, request):
+    from db.channel_overview import disabled_target_keys
+
+    require_task_owner(task, request)
+    targets = {channel_identifier_key(t): t for t in normalize_channel_list(task.target_channels)}
+    key = channel_identifier_key(data.target)
+    if key not in targets or key in disabled_target_keys(kind, task):
+        raise HTTPException(status_code=409, detail="目标已变更或已停用，请刷新待办")
+    target = targets[key]
+    with tenant_scope(task.owner_user_id):
+        bot = resolve_default_bot(task.bot_id, target)
+    if not bot or bot.id != data.bot_id:
+        raise HTTPException(status_code=409, detail="分发 Bot 已变更或已停用，请刷新待办")
+
+    # A task override must never overwrite the channel's own binding or its permission snapshot.
+    try:
+        identity = (await bot_get_me(bot.token))["result"]["id"]
+        chat = (await asyncio.to_thread(request_post, bot.token, "getChat", {"chat_id": target}))["result"]
+        member = (await asyncio.to_thread(request_post, bot.token, "getChatMember", {
+            "chat_id": chat["id"], "user_id": identity,
+        }))["result"]
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Telegram 核验失败，请检查 Bot 和频道后重试") from exc
+    rights = member_permissions(member)
+    if not rights["bot_is_member"]:
+        return {"ok": False, "message": "Bot 不在频道或群内"}
+    if chat.get("type") != "channel":
+        return {"ok": None, "message": "Bot 在群内，群发言权限需另行确认"}
+    if not rights["can_post_messages"]:
+        return {"ok": False, "message": "Bot 无发帖权限"}
+    return {"ok": True, "message": "Bot 可发帖"}
+
+
+@app.post("/api/listener-tasks/{task_id}/check-delivery")
+async def api_check_listener_delivery(task_id: int, data: DeliveryCheck, request: Request):
+    return await check_task_delivery("listener", get_listener_task(task_id), data, request)
+
+
+@app.post("/api/clone-tasks/{task_id}/check-delivery")
+async def api_check_clone_delivery(task_id: int, data: DeliveryCheck, request: Request):
+    return await check_task_delivery("clone", get_clone_task(task_id), data, request)
+
+
 @app.get("/api/runtime/dashboard")
 def api_runtime_dashboard(request: Request):
     queue_snapshot = runtime_queue_state.snapshot()
@@ -3216,10 +3315,13 @@ def api_update_search_bot_submission(submission_id: int, data: SearchBotSubmissi
 
 
 @app.post("/api/my-channels/batch-check")
-async def api_batch_check_my_channels():
+async def api_batch_check_my_channels(channel_ids: Optional[List[int]] = None):
     result = []
+    selected = set(channel_ids) if channel_ids is not None else None
 
     for channel in list_my_channels():
+        if selected is not None and channel.id not in selected:
+            continue
         if channel.status == "disabled":
             continue
         result.append(await check_my_channel_permissions(channel))
@@ -3319,7 +3421,10 @@ async def api_update_my_channel(channel_id: int, data: MyChannelUpdate):
 
 @app.delete("/api/my-channels/{channel_id}")
 def api_delete_my_channel(channel_id: int):
-    ok = delete_my_channel(channel_id)
+    try:
+        ok = delete_my_channel(channel_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return {
         "ok": ok,
@@ -4072,6 +4177,9 @@ def api_update_listener_task(task_id: int, data: ListenerTaskUpdate, request: Re
 def api_delete_listener_task(task_id: int, request: Request):
     require_task_owner(get_listener_task(task_id), request)
     ok = delete_listener_task(task_id)
+    if ok:
+        from bot.listener_health import resolve_health_alerts
+        resolve_health_alerts(task_id, "监听任务已删除", stopped=True)
     request_reload_handlers()
 
     return {
@@ -4569,6 +4677,28 @@ async def api_generate_account_private_ai_reply(account_id: int, peer_id: int):
     return {"ok": True, **result}
 
 
+@app.get("/api/accounts/{account_id}/impact")
+def account_impact(account_id: int):
+    from db.models import CloneTask, ListenerTask, NotificationAccountSetting, SearchBot
+
+    account = require_visible_account(account_id)
+    with user_store.SessionLocal() as db:
+        def related(model):
+            return db.query(model).filter_by(owner_user_id=account.owner_user_id, account_id=account_id)
+
+        listeners = related(ListenerTask)
+        clones = related(CloneTask)
+        return {
+            "is_default": account.is_default,
+            "listeners": listeners.count(),
+            "active_listeners": listeners.filter_by(enabled=True).count(),
+            "clones": clones.count(),
+            "active_clones": clones.filter_by(status="running").count(),
+            "search_bots": related(SearchBot).count(),
+            "push_enabled": related(NotificationAccountSetting).filter_by(enabled=True).first() is not None,
+        }
+
+
 @app.put("/api/accounts/{account_id}")
 def edit_account(account_id: int, data: AccountUpdate):
     updates = data.model_dump(exclude_unset=True, exclude={"greeting_message", "greeting_messages"})
@@ -4594,7 +4724,11 @@ def edit_account(account_id: int, data: AccountUpdate):
 
 @app.delete("/api/accounts/{account_id}")
 def remove_account(account_id: int):
-    delete_account(account_id)
+    impact = account_impact(account_id)
+    if impact["listeners"] or impact["clones"] or impact["search_bots"]:
+        raise HTTPException(status_code=409, detail="账号仍有关联任务或搜索机器人，请先解除关联或改为停用")
+    if not delete_account(account_id):
+        raise HTTPException(status_code=404, detail="账号不存在")
 
     return {
         "message": "ok",
@@ -4697,8 +4831,13 @@ def api_get_clone_tasks(request: Request):
     tasks = visible_tasks(get_all_clone_tasks(), request)
     stats, _ = event_overview(tasks, listener=False)
 
+    can_view = user_has_feature(getattr(request.state, "current_user", None), "listener_tasks")
+    listeners = visible_tasks(get_all_listener_tasks(), request) if can_view else []
+    states = listener_states(listeners, get_registered_listener_snapshot(), visible_account_clients()) if listeners else {}
     return [
-        {**clone_task_to_dict(task), "today": stats[task.id]} for task in tasks
+        {**clone_task_to_dict(task), "today": stats[task.id],
+         "handoff": clone_handoff(task, listeners, states) if can_view else None}
+        for task in tasks
     ]
 
 
@@ -4757,7 +4896,7 @@ def api_update_clone_task(task_id: int, data: CloneTaskUpdate, request: Request)
             "message": "clone task not found",
         }
 
-    sync_result = sync_clone_task_to_listener_tasks(task)
+    sync_result = sync_clone_task_to_listener_tasks(task, previous=existing_task)
     legacy_sync_result = sync_clone_task_to_channel_rules(task)
 
     request_reload_handlers()
@@ -5482,8 +5621,10 @@ def api_control_alerts(
     q: str = "",
     limit: int = 100,
     offset: int = 0,
+    grouped: bool = False,
 ):
     result = list_control_alerts(
+        grouped=grouped,
         status=status,
         level=level,
         module=module,
@@ -5497,6 +5638,12 @@ def api_control_alerts(
         "stats": get_control_alert_stats(),
         "telegram_notifications_enabled": False,
     }
+
+
+@app.post("/api/control-alerts/acknowledge-selected")
+def api_acknowledge_selected_control_alerts(alert_ids: List[int]):
+    count = acknowledge_all_control_alerts("web_admin", alert_ids=alert_ids)
+    return {"ok": True, "message": f"已确认 {count} 条告警", "acknowledged_count": count}
 
 
 @app.post("/api/control-alerts/acknowledge-all")

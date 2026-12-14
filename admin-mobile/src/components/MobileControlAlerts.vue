@@ -36,6 +36,7 @@
       />
     </div>
 
+    <el-checkbox v-if="status === 'pending' && !keyword.trim()" v-model="grouped" @change="loadAlerts">合并同类告警，显示最新详情</el-checkbox>
     <el-alert v-if="error" type="error" show-icon :closable="false" :title="error">
       <request-button link type="primary" @click="loadAlerts">重新加载</request-button>
     </el-alert>
@@ -45,7 +46,7 @@
       <article v-for="item in items" :key="item.id" class="alert-item">
         <button type="button" class="alert-summary" @click="toggle(item.id)">
           <span class="summary-main">
-            <span class="summary-title">{{ item.title || "未命名告警" }}</span>
+            <span class="summary-title">{{ item.title || "未命名告警" }}{{ item.alert_ids?.length > 1 ? " (" + item.alert_ids.length + " 条)" : "" }}</span>
             <span class="summary-meta">{{ item.module || "系统" }} · {{ formatTime(item.updated_at) }}</span>
           </span>
           <span class="summary-side">
@@ -59,7 +60,7 @@
             <div><dt>任务</dt><dd>{{ item.task_id ? `#${item.task_id}` : "-" }}</dd></div>
             <div><dt>频道</dt><dd>{{ item.channel || item.target || "-" }}</dd></div>
             <div><dt>Bot</dt><dd>{{ item.bot_name || item.support_bot_id || "-" }}</dd></div>
-            <div><dt>次数</dt><dd>{{ Math.max(Number(item.repeat_count || 0), 1) }}</dd></div>
+            <div><dt>次数</dt><dd>{{ item.occurrences || Math.max(Number(item.repeat_count || 0), 1) }}</dd></div>
           </dl>
           <p v-if="item.status === 'resolved' && item.context?.resolution_reason" class="resolution-reason">恢复原因：{{ item.context.resolution_reason }}</p>
           <pre>{{ item.detail || "无详细信息" }}</pre>
@@ -76,18 +77,21 @@
               :icon="CircleCheck"
               :loading="acknowledgingId === item.id"
               @click="acknowledge(item)"
-            >已读</request-button>
+            >{{ item.alert_ids?.length > 1 ? "整组已读" : "已读" }}</request-button>
           </div>
         </div>
       </article>
     </div>
 
     <request-button
-      v-if="stats.pending"
+      v-if="pendingIds.length && !error"
+      :disabled="loading"
       class="ack-all"
       :loading="acknowledgingAll"
-      @click="acknowledgeAll"
-    >全部标记为已读</request-button>
+      @click="acknowledgeAll()"
+    >本页已读 ({{ pendingIds.length }})</request-button>
+    <el-pagination v-if="total > pageSize" v-model:current-page="page" layout="prev, pager, next"
+      :pager-count="5" small :total="total" :page-size="pageSize" @current-change="loadAlerts(true)" />
   </div>
 </template>
 
@@ -96,11 +100,11 @@ import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 const requestProps = defineProps({ requestActions: { type: Object, default: () => ({}) } })
 
-import { onMounted, ref } from "vue"
+import { computed, onMounted, ref } from "vue"
 import { ArrowDownBold, ArrowUpBold, CircleCheck, Document, Refresh, Search } from "@element-plus/icons-vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import {
-  acknowledgeAllControlAlerts,
+  acknowledgeSelectedControlAlerts,
   acknowledgeControlAlert,
   getControlAlerts,
 } from "../api"
@@ -110,6 +114,12 @@ const rawEmit = defineEmits(["back", "open-task"])
 const emit = useRequestEmit(rawEmit, requestProps)
 
 const items = ref([])
+const grouped = ref(true)
+const total = ref(0)
+const page = ref(1)
+const pageSize = 15
+let requestId = 0
+const pendingIds = computed(() => items.value.filter(row => row.status === "pending").flatMap(row => row.alert_ids || [row.id]))
 const stats = ref({})
 const loading = ref(false)
 const error = ref("")
@@ -125,17 +135,24 @@ const statusOptions = [
   { label: "全部", value: "all" },
 ]
 
-async function loadAlerts() {
+async function loadAlerts(keepPage) {
+  const id = ++requestId
+  if (keepPage !== true) page.value = 1
   loading.value = true
   error.value = ""
   try {
-    const response = await getControlAlerts({ status: status.value, q: keyword.value, limit: 100 })
+    const response = await getControlAlerts({
+      status: status.value, q: keyword.value, grouped: grouped.value, limit: pageSize, offset: (page.value - 1) * pageSize,
+    })
+    if (id !== requestId) return
+    total.value = response.data?.total || 0
     items.value = response.data?.items || []
     stats.value = response.data?.stats || {}
   } catch (requestError) {
+    if (id !== requestId) return
     error.value = getErrorMessage(requestError, "加载系统告警失败")
   } finally {
-    loading.value = false
+    if (id === requestId) loading.value = false
   }
 }
 
@@ -161,6 +178,7 @@ function openTask(item) {
 }
 
 async function acknowledge(item) {
+  if (item.alert_ids?.length > 1) return acknowledgeAll(item.alert_ids)
   acknowledgingId.value = item.id
   try {
     await acknowledgeControlAlert(item.id)
@@ -173,11 +191,13 @@ async function acknowledge(item) {
   }
 }
 
-async function acknowledgeAll() {
+async function acknowledgeAll(group) {
+  const ids = group || pendingIds.value
+  if (!ids.length) return
   try {
-    await ElMessageBox.confirm("确定将全部待确认告警标记为已读吗？", "全部已读", {
+    await ElMessageBox.confirm("将" + (group ? "本组" : "本页") + "的 " + ids.length + " 条告警标记为已读？", "批量确认告警", {
       type: "warning",
-      confirmButtonText: "全部已读",
+      confirmButtonText: "确认已读",
       cancelButtonText: "取消",
     })
   } catch (dialogError) {
@@ -186,8 +206,8 @@ async function acknowledgeAll() {
   }
   acknowledgingAll.value = true
   try {
-    await acknowledgeAllControlAlerts()
-    ElMessage.success("全部告警已确认")
+    const response = await acknowledgeSelectedControlAlerts(ids)
+    ElMessage.success(response.data.message)
     await loadAlerts()
   } catch (requestError) {
     ElMessage.error(getErrorMessage(requestError, "批量确认失败"))

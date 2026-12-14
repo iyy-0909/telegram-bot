@@ -3,12 +3,12 @@
     <div class="page-header">
       <div>
         <h2>批量替换</h2>
-        <p>基于系统已保存的发送记录，批量编辑频道历史消息里的文本或媒体 caption。</p>
+        <p>基于系统已保存的发送记录，批量编辑频道历史消息里的文本或媒体说明。</p>
       </div>
     </div>
 
     <el-card class="panel-card">
-      <el-form label-position="top" class="filter-form">
+      <el-form :disabled="previewLoading || executeLoading" label-position="top" class="filter-form">
         <el-form-item label="选择频道">
           <ChannelSelect
             v-model="form.channel_ids"
@@ -38,7 +38,8 @@
             <el-input
               v-model="form.new_text"
               clearable
-              placeholder="例如 111111，留空表示删除"
+              :disabled="form.action_type === 'delete_message'"
+              placeholder="例如 111111，留空仅移除匹配文字"
             />
           </el-form-item>
 
@@ -89,19 +90,19 @@
           </request-button>
           <request-button @click="resetForm">重置</request-button>
           <request-button
-            type="success"
-            :disabled="!editableItems.length"
+            :type="form.action_type === 'delete_message' ? 'danger' : 'success'"
+            :disabled="!selectedItems.length"
             :loading="executeLoading"
             @click="handleExecute(false)"
           >
-            确认执行
+            {{ form.action_type === "delete_message" ? "删除所选" : "替换所选" }} ({{ selectedItems.length }})
           </request-button>
           <request-button
-            :disabled="!editableItems.length"
+            :disabled="!selectedItems.length"
             :loading="executeLoading"
             @click="handleExecute(true)"
           >
-            Dry Run
+            模拟执行
           </request-button>
         </div>
       </el-form>
@@ -112,7 +113,7 @@
         <div class="result-header">
           <span>预览结果</span>
           <div class="result-stats">
-            <el-tag type="success">可编辑 {{ editableItems.length }}</el-tag>
+            <el-tag type="success">已选 {{ selectedItems.length }} / 可编辑 {{ editableItems.length }}</el-tag>
             <el-tag type="info">命中 {{ previewItems.length }}</el-tag>
             <el-tag v-if="unavailableCount" type="warning">
               缺少正文 {{ unavailableCount }}
@@ -127,42 +128,45 @@
         show-icon
         :closable="false"
         class="hint"
-        title="部分旧发送记录没有保存 text/caption，Bot API 也不能反查频道历史内容，因此无法安全替换。新发送记录会从本次改造后开始保存可编辑信息。"
+        title="部分记录缺少原文，无法安全替换，已跳过。"
       />
 
       <TableSearch v-model="previewKeyword" label="搜索预览结果" placeholder="搜索频道 / 消息ID / 正文 / 类型 / 状态" :count="filteredPreviewItems.length" :total="previewItems.length" />
       <el-table
+        ref="previewTable"
         :data="filteredPreviewItems"
+        @selection-change="rows => selection = rows"
         v-loading="previewLoading"
         border
         stripe
         height="492"
         :empty-text="previewKeyword.trim() ? '没有匹配的预览记录，请调整或清空搜索。' : '暂无命中记录，请选择频道并输入旧内容后扫描。'"
       >
-        <el-table-column prop="source_type" label="来源" width="90" />
-        <el-table-column prop="channel_title" label="频道" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="target_message_id" label="消息ID" width="100" />
-        <el-table-column prop="message_type" label="类型" width="110" />
-        <el-table-column label="操作" width="120">
+        <el-table-column type="selection" :selectable="row => row.can_edit && !executeLoading" width="48" />
+        <el-table-column prop="source_type" label="来源" width="76" :formatter="sourceLabel" />
+        <el-table-column prop="channel_title" label="频道" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="target_message_id" label="消息ID" width="86" show-overflow-tooltip />
+        <el-table-column prop="message_type" label="类型" width="96" :formatter="messageLabel" />
+        <el-table-column label="操作" width="100">
           <template #default="{ row }">
             <el-tag :type="row.action_type === 'delete_message' ? 'danger' : 'info'">
               {{ row.action_label || (row.action_type === "delete_message" ? "删除整条" : "替换") }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="替换前" min-width="260" show-overflow-tooltip>
+        <el-table-column label="替换前" min-width="185" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="text-cell">{{ row.original_text }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="替换后" min-width="260" show-overflow-tooltip>
+        <el-table-column label="替换后" min-width="185" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="text-cell">
               {{ row.action_type === "delete_message" ? "将删除整条内容" : row.replaced_text }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="150">
+        <el-table-column label="状态" width="130">
           <template #default="{ row }">
             <el-tag :type="row.can_edit ? 'success' : 'warning'">
               {{ row.can_edit ? "可编辑" : "不可编辑" }}
@@ -187,9 +191,9 @@
 
       <TableSearch v-model="resultKeyword" label="搜索批量执行结果" placeholder="搜索消息ID / 来源 / 类型 / 状态 / 错误" :count="filteredResultItems.length" :total="jobResult.items?.length || 0" />
       <el-table :data="filteredResultItems" border stripe height="492" :empty-text="resultKeyword.trim() ? '没有匹配的执行结果，请调整或清空搜索。' : '暂无执行结果'">
-        <el-table-column prop="source_type" label="来源" width="90" />
-        <el-table-column prop="target_message_id" label="消息ID" width="100" />
-        <el-table-column prop="message_type" label="类型" width="110" />
+        <el-table-column prop="source_type" label="来源" width="76" :formatter="sourceLabel" />
+        <el-table-column prop="target_message_id" label="消息ID" width="86" show-overflow-tooltip />
+        <el-table-column prop="message_type" label="类型" width="96" :formatter="messageLabel" />
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <el-tag :type="resultTagType(row.status)">{{ row.status }}</el-tag>
@@ -202,7 +206,7 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from "vue"
+import { computed, reactive, ref, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import ChannelSelect from "./ChannelSelect.vue"
 import { executeBulkReplace, previewBulkReplace } from "../api/bulkReplace"
@@ -230,7 +234,29 @@ const resultKeyword = ref("")
 const filteredPreviewItems = computed(() => searchRows(previewItems.value, previewKeyword.value, "bulk", row => [row.can_edit ? '可编辑' : '不可编辑']))
 const filteredResultItems = computed(() => searchRows(jobResult.value?.items, resultKeyword.value, "bulk"))
 
-const editableItems = computed(() => previewItems.value.filter((item) => item.can_edit))
+const previewTable = ref(null)
+const selection = ref([])
+const editableItems = computed(() => filteredPreviewItems.value.filter(item => item.can_edit))
+const selectedItems = computed(() => {
+  const checked = new Set(selection.value)
+  return editableItems.value.filter(item => checked.has(item))
+})
+let revision = 0
+
+function clearSelection() {
+  selection.value = []
+  previewTable.value?.clearSelection()
+}
+
+function invalidatePreview() {
+  revision++
+  clearSelection()
+  previewItems.value = []
+  unavailableCount.value = 0
+}
+
+watch(form, invalidatePreview, { deep: true, flush: "sync" })
+watch(previewKeyword, clearSelection, { flush: "sync" })
 
 function resetForm() {
   Object.assign(form, defaultForm())
@@ -258,6 +284,8 @@ async function handlePreview(clearJob = true) {
     return
   }
 
+  invalidatePreview()
+  const requestRevision = revision
   previewLoading.value = true
   if (clearJob) {
     jobResult.value = null
@@ -270,6 +298,7 @@ async function handlePreview(clearJob = true) {
       new_text: form.new_text,
       action_type: form.action_type,
     })
+    if (requestRevision !== revision) return
     previewItems.value = res.data.items || []
     unavailableCount.value = res.data.unavailable_count || 0
     ElMessage.success(`扫描完成，命中 ${previewItems.value.length} 条`)
@@ -281,46 +310,34 @@ async function handlePreview(clearJob = true) {
 }
 
 async function handleExecute(dryRun) {
-  if (!editableItems.value.length) {
-    ElMessage.warning("没有可执行的记录")
+  const items = selectedItems.value
+  if (!items.length || executeLoading.value || !validateForm()) return
+  const version = revision
+  const deleting = form.action_type === "delete_message"
+  const action = deleting ? "删除整条消息，无法撤销" :
+    form.new_text ? "替换为「" + form.new_text + "」" : "仅移除匹配文字，保留消息"
+  if (!dryRun) {
+    try {
+      await ElMessageBox.confirm(
+        "涉及 " + new Set(items.map(item => item.channel_id)).size + " 个频道、" + items.length +
+        " 条消息。匹配「" + form.old_text + "」：" + action + "。",
+        deleting ? "确认删除所选消息" : "确认批量替换",
+        { type: "warning", confirmButtonText: deleting ? "确认删除" : "确认替换", cancelButtonText: "取消" }
+      )
+    } catch {
+      return
+    }
+  }
+  if (version !== revision || items !== selectedItems.value) {
+    ElMessage.warning("预览或勾选已变化，请重新确认")
     return
   }
-
-  try {
-    if (form.action_type === "delete_message") {
-      await ElMessageBox.confirm(
-        `将删除 ${editableItems.value.length} 条命中“${form.old_text}”的频道消息。删除后 Telegram 频道内消息不可恢复，是否继续？`,
-        "确认删除整条内容",
-        {
-          type: "warning",
-          confirmButtonText: "确认删除",
-          cancelButtonText: "取消",
-        },
-      )
-    } else if (!form.new_text) {
-      await ElMessageBox.confirm(
-        "新内容为空，这会删除命中的旧内容。是否继续？",
-        "确认删除内容",
-        { type: "warning" },
-      )
-    }
-
-    if (form.action_type === "replace") {
-      await ElMessageBox.confirm(
-      `将把 ${editableItems.value.length} 条消息中的「${form.old_text}」替换为「${form.new_text}」，是否继续？`,
-      dryRun ? "确认 Dry Run" : "确认执行",
-      { type: dryRun ? "info" : "warning" },
-      )
-    }
-  } catch {
-    return
-  }
-
   executeLoading.value = true
 
   try {
     const res = await executeBulkReplace({
-      records: editableItems.value.map((item) => ({
+      records: items.map((item) => ({
+        preview_id: item.preview_id,
         source_type: item.source_type,
         record_id: item.record_id,
         channel_id: item.channel_id,
@@ -337,14 +354,23 @@ async function handleExecute(dryRun) {
     if (jobResult.value.failed_count) {
       ElMessage.warning(`成功 ${jobResult.value.success_count} 项，失败 ${jobResult.value.failed_count} 项，请核对执行结果`)
     } else {
-      ElMessage.success(dryRun ? "Dry Run 完成" : "批量替换完成")
+      ElMessage.success(dryRun ? "模拟执行完成，未修改频道" : deleting ? "批量删除完成" : "批量替换完成")
     }
-    await handlePreview(false)
+    if (!dryRun) await handlePreview(false)
   } catch (e) {
-    ElMessage.error(e?.response?.data?.detail || "执行失败")
+    if (!dryRun) invalidatePreview()
+    ElMessage.error(e?.response?.data?.detail || "执行结果未知，请重新扫描确认")
   } finally {
     executeLoading.value = false
   }
+}
+
+function sourceLabel(row) {
+  return { listener: "监听", clone: "克隆" }[row.source_type] || "其他"
+}
+
+function messageLabel(row) {
+  return { text: "文本", caption: "媒体说明" }[row.message_type] || "其他"
 }
 
 function resultTagType(status) {

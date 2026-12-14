@@ -9,6 +9,6 @@ export function acknowledgeControlAlert(alertId) {
   return axios.post(`${API}/api/control-alerts/${alertId}/acknowledge`)
 }
 
-export function acknowledgeAllControlAlerts() {
-  return axios.post(`${API}/api/control-alerts/acknowledge-all`)
+export function acknowledgeSelectedControlAlerts(ids) {
+  return axios.post(`${API}/api/control-alerts/acknowledge-selected`, ids)
 }

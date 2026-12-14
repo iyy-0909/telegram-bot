@@ -4,7 +4,7 @@ from datetime import datetime
 from db.database import SessionLocal
 from db.channel_overview import delete_task_links, reconcile_task_links
 from db.models import ListenerTask, ListenerSentMessage
-from bot.channel_utils import is_same_channel_identifier
+from bot.channel_utils import channel_identifier_key, is_same_channel_identifier
 from db.crud_bot import normalize_target_channel
 from utils.redaction import redact_sensitive_text
 
@@ -324,7 +324,55 @@ def delete_listener_tasks_by_clone_task_id(clone_task_id: int):
         db.close()
 
 
-def sync_clone_task_to_listener_tasks(clone_task):
+def listener_route(task):
+    source = channel_identifier_key(task.source_channel)
+    targets = {channel_identifier_key(item) for item in parse_target_channels(task.target_channels)}
+    return source, targets - {source, ""}
+
+
+def clone_handoff(clone, listeners, states):
+    if not clone.enable_listener:
+        return None
+    source, targets = listener_route(clone)
+    if not targets:
+        return {"label": "无可监听目标", "warning": True}
+    linked = None
+    alternatives = []
+    for listener in listeners:
+        if listener.owner_user_id != clone.owner_user_id:
+            continue
+        other_source, other_targets = listener_route(listener)
+        if source != other_source:
+            continue
+        if listener.clone_task_id == clone.id:
+            linked = listener
+        elif listener.enabled:
+            alternatives.append((listener, other_targets))
+    # The linked listener can have its own destinations after manual adjustments.
+    watched = targets | listener_route(linked)[1] if linked else targets
+    overlap = next((other for other, routes in alternatives if watched & routes), None)
+    if overlap:
+        return {"id": overlap.id, "label": "线路重叠" if linked else "另有监听",
+                "warning": True, "detail": "同一源频道已有监听覆盖部分或全部目标，请核对后再同步"}
+    if clone.status != "done":
+        return {"label": "等待克隆"}
+    if not linked:
+        return {"label": "未关联", "warning": True}
+    differences = []
+    if linked.account_id != clone.account_id:
+        differences.append("账号")
+    if linked.bot_id != clone.bot_id:
+        differences.append("分发 Bot")
+    if listener_route(linked)[1] != targets:
+        differences.append("目标频道")
+    runtime = states.get(linked.id, {})
+    label = runtime.get("runtime_label") or ("已关联" if linked.enabled else "已停止")
+    return {"id": linked.id, "label": label,
+            "warning": bool(differences) or runtime.get("runtime_status") not in ("running", "waiting"),
+            "detail": ("与克隆配置不同：" + "、".join(differences)) if differences else label}
+
+
+def sync_clone_task_to_listener_tasks(clone_task, previous=None):
     db = SessionLocal()
 
     try:
@@ -403,6 +451,23 @@ def sync_clone_task_to_listener_tasks(clone_task):
                 "skipped_same_channel_targets": skipped_targets,
             }
 
+        # Check the effective route, including a manually edited listener resuming after a rerun.
+        keep_targets = existing is not None and (
+            previous is None or listener_route(previous)[1] == listener_route(clone_task)[1]
+        )
+        resuming = existing is not None and existing.status in {"waiting_clone", "clone_disabled"}
+        if not existing or resuming or (existing.enabled and not keep_targets):
+            source, destinations = listener_route(existing if keep_targets else clone_task)
+            active = db.query(ListenerTask).filter_by(owner_user_id=clone_task.owner_user_id, enabled=True)
+            for other in active:
+                if other.clone_task_id == clone_task.id:
+                    continue
+                other_source, other_targets = listener_route(other)
+                if source == other_source and destinations & other_targets:
+                    db.rollback()
+                    return {"ok": False, "created": 0, "conflict_id": other.id,
+                            "message": f"监听 #{other.id} 已覆盖部分或全部目标，未自动创建或恢复重复监听"}
+
         values = dict(
             owner_user_id=getattr(clone_task, "owner_user_id", None),
             name=f"{clone_task.name} 实时监听",
@@ -454,8 +519,15 @@ def sync_clone_task_to_listener_tasks(clone_task):
                     "listen_required_keywords", "album_wait_seconds", "last_error",
                 }:
                     continue
+                # A clone rename or restart must not replace independently edited delivery settings.
+                if field == "target_channels" and keep_targets:
+                    continue
+                if field in {"bot_id", "account_id"} and previous is None:
+                    continue
+                if previous is not None and hasattr(previous, field) and getattr(previous, field) == getattr(clone_task, field):
+                    continue
                 setattr(existing, field, value)
-            if existing.status in {"waiting_clone", "clone_disabled"}:
+            if resuming:
                 existing.enabled = True
                 existing.status = "running"
             existing.updated_at = datetime.utcnow()
@@ -476,6 +548,8 @@ def sync_clone_task_to_listener_tasks(clone_task):
             ),
             "created": 0 if existing else 1,
             "updated": 1 if existing else 0,
+            "listener_id": task.id,
+            "listener_enabled": task.enabled,
             "skipped_same_channel_targets": skipped_targets,
         }
 
