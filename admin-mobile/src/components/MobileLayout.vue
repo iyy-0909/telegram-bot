@@ -1,26 +1,25 @@
 <template>
   <div class="mobile-shell" :class="{ 'mobile-shell--detail': detailTitle, 'mobile-shell--chat': active === 'inbox' && detailTitle }" :style="headerHeight ? { '--mobile-header-height': headerHeight + 'px' } : undefined">
-    <header ref="header" class="top-bar">
-      <request-button v-if="detailTitle" circle plain aria-label="返回列表" title="返回列表" @click="emit('back')">
+    <header v-show="active !== 'inbox' || detailTitle" ref="header" class="top-bar">
+      <request-button v-if="detailTitle || sectionTitle" circle text :aria-label="sectionTitle ? '返回更多' : '返回列表'" @click="emit('back')">
         <el-icon><ArrowLeft /></el-icon>
       </request-button>
       <div class="top-title">
-        <strong>{{ detailTitle || currentTitle }}</strong>
+        <strong>{{ detailTitle || sectionTitle || currentTitle }}</strong>
         <span v-if="detailTitle && detailSubtitle">{{ detailSubtitle }}</span>
-        <span v-else-if="!detailTitle">{{ currentSubtitle }}<template v-if="user?.username"> · {{ user.username }}</template></span>
+        <span v-else-if="active === 'more' && !sectionTitle && user?.username">{{ user.username }}</span>
       </div>
       <div class="top-actions">
         <request-button
-          circle
-          plain
-          :disabled="refreshDisabled"
-          :aria-label="refreshDisabled ? '当前页面无需刷新' : '刷新当前页面'"
-          :title="refreshDisabled ? '当前页面无需刷新' : '刷新当前页面'"
+          v-if="!refreshDisabled"
+          circle text
+          aria-label="刷新当前页面"
+          title="刷新当前页面"
           @click="emit('refresh')"
         >
           <el-icon><Refresh /></el-icon>
         </request-button>
-        <request-button circle plain aria-label="退出登录" title="退出登录" @click="emit('logout')">
+        <request-button v-if="active === 'more' && !sectionTitle" circle text aria-label="退出登录" title="退出登录" @click="emit('logout')">
           <el-icon><SwitchButton /></el-icon>
         </request-button>
       </div>
@@ -91,6 +90,7 @@ const props = defineProps({
     default: false,
   },
   detailTitle: { type: String, default: "" },
+  sectionTitle: { type: String, default: "" },
   detailSubtitle: { type: String, default: "" },
 })
 
@@ -109,12 +109,12 @@ onMounted(() => {
 onBeforeUnmount(() => headerObserver?.disconnect())
 
 const allNavItems = [
-  { key: "home", label: "首页", title: "移动运营台", subtitle: "排队、告警和系统状态", icon: House },
-  { key: "listeners", label: "监听", title: "监听任务", subtitle: "实时监听、补齐和漏发处理", icon: Switch },
-  { key: "clones", label: "克隆", title: "克隆任务", subtitle: "克隆进度和任务控制", icon: Collection },
-  { key: "channels", label: "频道", title: "我的频道", subtitle: "频道检测、投放和收录状态", icon: Grid },
-  { key: "inbox", label: "账号", title: "账号私信", subtitle: "切换 Telegram 账号并回复私信", icon: ChatDotRound },
-  { key: "more", label: "更多", title: "更多功能", subtitle: "Bot、客服、模板和账号", icon: MoreFilled },
+  { key: "home", label: "首页", title: "移动运营台", icon: House },
+  { key: "listeners", label: "监听", title: "监听任务", icon: Switch },
+  { key: "clones", label: "克隆", title: "克隆任务", icon: Collection },
+  { key: "channels", label: "频道", title: "我的频道", icon: Grid },
+  { key: "inbox", label: "账号", title: "账号私信", icon: ChatDotRound },
+  { key: "more", label: "更多", title: "更多功能", icon: MoreFilled },
 ]
 
 const navItems = computed(() => {
@@ -125,8 +125,6 @@ const navItems = computed(() => {
 
 const activeItem = computed(() => navItems.value.find((item) => item.key === props.active) || navItems.value[0] || allNavItems[4])
 const currentTitle = computed(() => activeItem.value.title)
-const currentSubtitle = computed(() => props.active === "more" && props.user?.role === "user"
-  ? "套餐、Bot、账号与设置" : activeItem.value.subtitle)
 </script>
 
 <style scoped>
@@ -166,11 +164,15 @@ const currentSubtitle = computed(() => props.active === "more" && props.user?.ro
   width: 44px;
   height: 44px;
   margin-left: 0;
+  font-size: 20px;
+  color: var(--primary);
 }
 
 .top-actions :deep(.el-button) {
   width: 44px;
   height: 44px;
   margin-left: 0;
+  font-size: 19px;
+  color: var(--primary);
 }
 </style>

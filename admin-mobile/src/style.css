@@ -118,6 +118,9 @@ select {
 
 .top-title strong {
   display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 17px;
   line-height: 22px;
 }
@@ -657,6 +660,10 @@ select {
 }
 
 @media (min-width: 720px) {
+  .bottom-nav {
+    max-width: 560px;
+    margin-inline: auto;
+  }
   .mobile-shell {
     max-width: 560px;
     margin: 0 auto;

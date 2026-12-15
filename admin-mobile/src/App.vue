@@ -29,6 +29,7 @@
     :active="activeTab"
     :nav-keys="mobileNavKeys"
     :preview-channel="previewChannel"
+    :section-title="activeTab === 'more' ? moreTitle : ''"
     :user="currentUser"
     :refresh-disabled="!canRefreshActive"
     :detail-title="activeTab === 'channels' && selectedChannelId ? (selectedChannel?.title || selectedChannel?.username || `频道 #${selectedChannelId}`) : activeTab === 'inbox' ? inboxHeader.title : ''"
@@ -42,6 +43,8 @@
       :status="status"
       :dashboard="dashboard"
       :loading="loading.home"
+      :nav-keys="mobileNavKeys"
+      @open-list="openTaskList"
     >
       <OperationsInbox class="section" :api="operationsApi" :open="openOperation" :revision="operationsRevision" />
     </HomePage>
@@ -53,13 +56,13 @@
         class="task-view-tabs"
         @tab-change="changeTaskView('listener', $event)"
       >
-        <el-tab-pane label="监听任务" name="tasks" />
-        <el-tab-pane label="执行任务" name="logs" />
+        <el-tab-pane label="任务列表" name="tasks" />
+        <el-tab-pane label="执行记录" name="logs" />
       </el-tabs>
       <ListPage
         v-if="listenerView === 'tasks'"
         title="监听任务"
-        placeholder="搜索任务名 / 源频道 / 目标频道 / https://t.me/..."
+        placeholder="搜索任务或频道"
         empty-title="暂无监听任务"
         :keyword="keyword.listeners"
         :items="filteredListeners"
@@ -67,21 +70,21 @@
         @update:keyword="keyword.listeners = $event"
       >
         <template #actions>
-          <request-button size="small" type="primary" @click="openCreate('listener')">新增</request-button>
+          <request-button type="primary" @click="openCreate('listener')">新增</request-button>
         </template>
         <template #default="{ item }">
           <TaskCard
+            :key="item.id"
             :title="item.name || `监听任务 #${item.id}`"
-            :subtitle="item.source_channel"
+            :subtitle="'目标频道 · ' + channelLine(item.target_channels)"
+            :summary="item.last_received_at ? '最近监听 ' + formatListenerTime(item.last_received_at) : ''"
             :status="item.runtime_status || item.status"
             :status-label="item.runtime_label"
             :enabled="item.enabled"
             :meta="[
               ['任务 ID', item.id],
-              ['目标频道', channelLine(item.target_channels)],
-              ['运行状态', compactText(item.runtime_label || item.status)],
+              ['源频道', item.source_channel],
               ['启用状态', enabledLabel(item.enabled)],
-              ['最后监听', formatListenerTime(item.last_received_at)],
               ['最近动作', compactText(item.latest_event?.message || item.last_action || item.recent_action)],
               ['账号 / Bot', `${compactText(item.account_name || item.account_id)} / ${compactText(item.bot_name || item.bot_id)}`],
               ['只监听内容', channelLine(item.listen_required_keywords)],
@@ -91,10 +94,12 @@
               ['最后错误', compactText(item.last_error)],
             ]"
           >
-            <request-button size="small" type="primary" plain @click="openEdit('listener', item)">编辑</request-button>
-            <request-button size="small" :type="item.enabled ? 'warning' : 'success'" plain :disabled="item.runtime_status === 'waiting_clone'" @click="toggleListener(item)">
-              {{ item.enabled ? "停止" : "启动" }}
-            </request-button>
+            <template #quick>
+              <request-button text @click="openEdit('listener', item)">编辑</request-button>
+              <request-button text :type="item.enabled ? 'danger' : 'primary'" :disabled="item.runtime_status === 'waiting_clone'" @click="toggleListener(item)">
+                {{ item.enabled ? "停止" : "启动" }}
+              </request-button>
+            </template>
             <request-button size="small" plain :loading="catchupCheckingId === item.id" :disabled="!item.enabled || item.runtime_status === 'account_error' || catchupVisible || catchupCheckingId !== null" @click="catchupListener(item)">补齐</request-button>
             <request-button size="small" type="danger" plain @click="removeItem('listener', item)">删除</request-button>
           </TaskCard>
@@ -107,7 +112,6 @@
           :keyword="logKeyword"
           :loading="logLoading"
           @update:keyword="logKeyword = $event"
-          :request-actions="{ 'refresh': ($event) => (showLogs('listener')) }"
         />
       </div>
     </div>
@@ -119,13 +123,13 @@
         class="task-view-tabs"
         @tab-change="changeTaskView('clone', $event)"
       >
-        <el-tab-pane label="克隆任务" name="tasks" />
-        <el-tab-pane label="执行任务" name="logs" />
+        <el-tab-pane label="任务列表" name="tasks" />
+        <el-tab-pane label="执行记录" name="logs" />
       </el-tabs>
       <ListPage
         v-if="cloneView === 'tasks'"
         title="克隆任务"
-        placeholder="搜索任务名 / 源频道 / 目标频道 / https://t.me/..."
+        placeholder="搜索任务或频道"
         empty-title="暂无克隆任务"
         :keyword="keyword.clones"
         :items="filteredClones"
@@ -133,18 +137,20 @@
         @update:keyword="keyword.clones = $event"
       >
         <template #actions>
-          <request-button size="small" type="primary" @click="openCreate('clone')">新增</request-button>
+          <request-button type="primary" @click="openCreate('clone')">新增</request-button>
         </template>
         <template #default="{ item }">
           <TaskCard
+            :key="item.id"
             :title="item.name || `克隆任务 #${item.id}`"
-            :subtitle="item.source_channel"
+            :subtitle="'目标频道 · ' + channelLine(item.target_channels)"
+            :summary="item.last_message_id ? '处理至源消息 #' + item.last_message_id : ''"
             :status="item.status"
+            :status-label="cloneStateLabels[item.status] || item.status"
             :enabled="item.enabled"
             :meta="[
               ['任务 ID', item.id],
-              ['目标频道', channelLine(item.target_channels)],
-              ['运行状态', compactText(item.status)],
+              ['源频道', item.source_channel],
               ['启用状态', enabledLabel(item.enabled)],
               ['完成后监听', item.handoff ? [item.handoff.id && '#' + item.handoff.id, item.handoff.label, item.handoff.detail !== item.handoff.label && item.handoff.detail].filter(Boolean).join(' · ') : item.enable_listener ? '已设置' : '关闭'],
               ['日期与节日', item.filter_dates_holidays ? '跳过整条' : '不过滤'],
@@ -156,14 +162,16 @@
               ['最后错误', compactText(item.last_error)],
             ]"
           >
-            <request-button size="small" type="primary" plain @click="openEdit('clone', item)">编辑</request-button>
-            <request-button v-if="!item.worker_running" size="small" type="success" plain
-              @click="runAction(() => item.status === 'paused' ? resumeCloneTask(item.id) : startCloneTask(item.id), '已启动克隆任务', loadClones)">
-              {{ cloneStartLabel(item.status) }}
-            </request-button>
-            <template v-else>
-              <request-button size="small" type="warning" plain @click="runAction(() => pauseCloneTask(item.id), '已请求暂停', loadClones)">暂停</request-button>
-              <request-button size="small" type="danger" plain @click="runAction(() => stopCloneTask(item.id), '已请求停止', loadClones)">停止</request-button>
+            <template #quick>
+              <request-button text @click="openEdit('clone', item)">编辑</request-button>
+              <request-button v-if="!item.worker_running" text type="primary"
+                @click="runAction(() => item.status === 'paused' ? resumeCloneTask(item.id) : startCloneTask(item.id), '已启动克隆任务', loadClones)">
+                {{ cloneStartLabel(item.status) }}
+              </request-button>
+              <template v-else>
+                <request-button text type="primary" @click="runAction(() => pauseCloneTask(item.id), '已请求暂停', loadClones)">暂停</request-button>
+                <request-button text type="danger" @click="runAction(() => stopCloneTask(item.id), '已请求停止', loadClones)">停止</request-button>
+              </template>
             </template>
             <request-button size="small" type="danger" plain :disabled="item.worker_running" @click="removeItem('clone', item)">删除</request-button>
           </TaskCard>
@@ -176,7 +184,6 @@
           :keyword="logKeyword"
           :loading="logLoading"
           @update:keyword="logKeyword = $event"
-          :request-actions="{ 'refresh': ($event) => (showLogs('clone')) }"
         />
       </div>
     </div>
@@ -228,7 +235,12 @@
       v-else-if="activeTab === 'inbox'"
       ref="accountInboxRef"
       :accounts="accounts"
-      @conversation-change="inboxPeer = $event"
+      :drafts="inboxDrafts"
+      :initial-account-id="inboxAccountId"
+      :accounts-loading="loading.accounts"
+      @reload-accounts="loadAccounts()"
+      @account-change="inboxAccountId = $event"
+      @conversation-change="onInboxConversation"
     />
 
     <MyPlan
@@ -557,6 +569,12 @@ const selectedChannel = computed(() => channelOverview.value?.channel || channel
 const listenerView = ref("tasks")
 const cloneView = ref("tasks")
 const morePage = ref("menu")
+const moreTitle = computed(() => ({
+  accounts: "Telegram 账号",
+  bots: "Bot 管理",
+  support: "客服机器人",
+  settings: "设置",
+})[morePage.value] || "")
 const canRefreshActive = computed(() => {
   if (activeTab.value !== "more") return true
   return ["access", "bots", "support", "settings", "accounts"].includes(morePage.value)
@@ -573,7 +591,8 @@ const accountLoginLoading = ref(false)
 const accountLoginTarget = ref(null)
 const defaultAccountSettingId = ref(null)
 const logLoading = ref(false)
-const logType = ref("listener")
+let latestLogRequest = 0
+let logType = ""
 const logKeyword = ref("")
 const logItems = ref([])
 const searchBotPanelRef = ref(null)
@@ -597,6 +616,8 @@ const supportBots = ref([])
 const templates = ref([])
 const accounts = ref([])
 const accountInboxRef = ref(null)
+const inboxDrafts = reactive(new Map())
+const inboxAccountId = ref(null)
 const inboxPeer = ref(null)
 const inboxHeader = computed(() => {
   const peer = inboxPeer.value
@@ -751,6 +772,12 @@ async function handleAuthSuccess(token, mode) {
   }
 }
 
+function openTaskList(tab) {
+  if (tab === "listeners") listenerView.value = "tasks"
+  if (tab === "clones") cloneView.value = "tasks"
+  return changeTab(tab)
+}
+
 function changeTab(tab) {
   const showChannels = tab === "channels" && previewChannel.value
   if (showChannels) tab = "more"
@@ -761,6 +788,7 @@ function changeTab(tab) {
   }
   if (tab !== "channels" && selectedChannelId.value) clearChannelSelection()
   if (tab !== "inbox" && inboxPeer.value) accountInboxRef.value?.closePeer?.()
+  if (activeTab.value !== tab) window.scrollTo(0, 0)
   activeTab.value = tab
   window.localStorage.setItem("mobile_active_tab", tab)
   if (showChannels) return selectMorePage("channels")
@@ -881,10 +909,10 @@ async function refreshAccessAndData() {
 }
 
 async function selectMorePage(page) {
+  window.scrollTo(0, 0)
   planFocus.value = previews.value.some(feature => feature.key === page) ? page : ""
   if (planFocus.value) {
     page = "access"
-    window.scrollTo(0, 0)
   }
   if (!canOpenMorePage(page)) {
     ElMessage.warning("当前账号尚未开通该功能")
@@ -959,8 +987,12 @@ async function loadActive() {
     operationsRevision.value++
     return loadHome()
   }
-  if (activeTab.value === "listeners" && hasFeature(currentUser.value, "listener_tasks")) return loadListeners()
-  if (activeTab.value === "clones" && hasFeature(currentUser.value, "clone_tasks")) return loadClones()
+  if (activeTab.value === "listeners" && hasFeature(currentUser.value, "listener_tasks")) {
+    return listenerView.value === "logs" ? showLogs("listener") : loadListeners()
+  }
+  if (activeTab.value === "clones" && hasFeature(currentUser.value, "clone_tasks")) {
+    return cloneView.value === "logs" ? showLogs("clone") : loadClones()
+  }
   if (activeTab.value === "channels" && hasFeature(currentUser.value, "channels")) return refreshChannelData()
   if (activeTab.value === "inbox" && hasFeature(currentUser.value, "accounts")) {
     if (!accounts.value.length) return loadAccounts()
@@ -1336,15 +1368,29 @@ function closeChannel() {
   nextTick(() => window.scrollTo(0, channelListScrollY))
 }
 
+function onInboxConversation(peer) {
+  if (peer && !inboxPeer.value && !window.history.state?.inbox) {
+    window.history.pushState({ inbox: true }, "")
+  }
+  inboxPeer.value = peer
+}
+
 function handleLayoutBack() {
+  if (activeTab.value === "more") return selectMorePage("menu")
   if (activeTab.value === "inbox" && inboxPeer.value) {
-    accountInboxRef.value?.closePeer?.()
+    if (window.history.state?.inbox) window.history.back()
+    else accountInboxRef.value?.closePeer()
     return
   }
   closeChannel()
 }
 
 function handleChannelPopState() {
+  if (activeTab.value === "inbox" && inboxPeer.value && !window.history.state?.inbox) {
+    accountInboxRef.value?.closePeer()
+    return
+  }
+  if (window.history.state?.inbox) return
   const id = Number(new URL(window.location.href).searchParams.get("channel")) || null
   channelOverviewRequest += 1
   selectedChannelId.value = id && hasFeature(currentUser.value, "channels") ? id : null
@@ -1868,24 +1914,29 @@ async function batchCheckChannels(rows) {
 }
 
 async function showLogs(type) {
-  logType.value = type === "clone" ? "clone" : "listener"
+  const request = ++latestLogRequest
+  if (type !== logType) {
+    logType = type
+    logItems.value = []
+    logKeyword.value = ""
+  }
   logLoading.value = true
   try {
-    const res = logType.value === "listener"
+    const res = type === "listener"
       ? await getListenerSendEvents(200)
       : await getCloneSendEvents(200)
-    logItems.value = pickList(res.data)
+    if (request === latestLogRequest) logItems.value = pickList(res.data)
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "加载日志失败"))
+    if (request === latestLogRequest && !isCanceledRequest(error)) ElMessage.error(getErrorMessage(error, "加载日志失败"))
   } finally {
-    logLoading.value = false
+    if (request === latestLogRequest) logLoading.value = false
   }
 }
 
 function changeTaskView(type, name) {
-  if (name !== "logs") return
-  logKeyword.value = ""
-  return showLogs(type)
+  window.scrollTo(0, 0)
+  if (name === "logs") return showLogs(type)
+  return type === "clone" ? loadClones() : loadListeners()
 }
 
 async function uploadWelcomeMedia(file) {
@@ -2132,6 +2183,11 @@ function closeRestrictedOverlays() {
 }
 
 function clearAuthorizedData() {
+  inboxDrafts.clear()
+  inboxAccountId.value = null
+  inboxPeer.value = null
+  latestLogRequest++
+  logLoading.value = false
   planFocus.value = ""
   closeRestrictedOverlays()
   channelOverviewRequest += 1
@@ -2255,8 +2311,11 @@ const HomePage = defineComponent({
     status: Object,
     dashboard: Object,
     loading: Boolean,
+    navKeys: Array,
   },
-  setup(props, { slots }) {
+  emits: ["open-list"],
+  setup(props, { slots, emit }) {
+    const openList = tab => props.navKeys.includes(tab) ? () => emit("open-list", tab) : undefined
     const waitingKeyword = ref("")
     const recentKeyword = ref("")
     return () => {
@@ -2269,8 +2328,8 @@ const HomePage = defineComponent({
           h("div", { class: "metric-grid" }, [
             metric("系统状态", ({ running: "运行中", stopped: "已停止", error: "异常" })[props.status?.status] || props.status?.status || "未知"),
             metric("排队任务", stats.waiting_count || 0),
-            metric("克隆运行中", stats.clone_running_count || 0),
-            metric("运行中监听", stats.listener_active_count ?? stats.listener_enabled_count ?? 0),
+            metric("克隆运行中", stats.clone_running_count || 0, openList("clones")),
+            metric("监听运行中", stats.listener_active_count ?? stats.listener_enabled_count ?? 0, openList("listeners")),
           ]),
         ]),
         slots.default?.(),
@@ -2315,6 +2374,11 @@ const HomePage = defineComponent({
   },
 })
 
+const cloneStateLabels = {
+  running: "运行中", paused: "已暂停", stopped: "已停止",
+  idle: "待启动", done: "已完成", error: "异常",
+}
+
 const ListPage = defineComponent({
   props: {
     requestActions: { type: Object, default: () => ({}) },
@@ -2328,7 +2392,7 @@ const ListPage = defineComponent({
   emits: ["update:keyword"],
   setup(props, { emit: rawEmit, slots }) {
     const emit = useRequestEmit(rawEmit, props)
-    return () => h("div", [
+    return () => h("div", { class: "task-list" }, [
       h("div", { class: "search-bar" }, [
         h(resolve("el-input"), {
           modelValue: props.keyword,
@@ -2337,16 +2401,10 @@ const ListPage = defineComponent({
           "aria-label": `搜索${props.title}`,
           clearable: true,
         }),
+        slots.actions?.(),
       ]),
       h("div", { class: "page" }, [
-        h("div", { class: "section-head" }, [
-          h("div", [
-            h("div", { class: "section-title" }, props.title),
-            h("div", { class: "section-subtitle" }, `共 ${props.items?.length || 0} 条，列表按手机操作优化`),
-          ]),
-          slots.actions ? h("div", { class: "row-actions" }, slots.actions()) : null,
-        ]),
-        props.loading
+        props.loading && !props.items?.length
           ? h(resolve("el-skeleton"), { rows: 6, animated: true })
           : props.items?.length
             ? h("div", { class: "card-list" }, props.items.flatMap((item) => slots.default({ item })))
@@ -2361,6 +2419,7 @@ const TaskCard = defineComponent({
     statusLabel: String,
     title: String,
     subtitle: String,
+    summary: String,
     status: [String, Boolean],
     enabled: Boolean,
     meta: Array,
@@ -2368,22 +2427,24 @@ const TaskCard = defineComponent({
   setup(props, { slots }) {
     const expanded = ref(false)
     const visibleMeta = computed(() => expanded.value ? props.meta || [] : (props.meta || []).slice(0, 2))
+    const toggle = () => { expanded.value = !expanded.value }
 
     return () => h("article", {
-      class: ["data-card", "expandable-card", { expanded: expanded.value }],
-      onClick: () => { expanded.value = !expanded.value },
+      class: ["data-card", "expandable-card", { expanded: expanded.value, "task-item": !!slots.quick }],
+      onClick: toggle,
     }, [
       h("div", { class: "card-main" }, [
         h("div", { style: "min-width:0" }, [
           h("div", { class: "card-title" }, props.title || "-"),
           h("div", { class: "card-subtitle" }, props.subtitle || "-"),
+          props.summary && h("div", { class: "task-summary" }, props.summary),
         ]),
         h("div", { class: "card-side" }, [
           h(StatusPill, {
             status: props.status,
             label: props.statusLabel || (typeof props.enabled === "boolean" ? enabledLabel(props.enabled) : ""),
           }),
-          h("span", {
+          !slots.quick && h("span", {
             class: "card-toggle",
             "aria-label": expanded.value ? "收起" : "展开",
           }, [
@@ -2391,7 +2452,16 @@ const TaskCard = defineComponent({
           ]),
         ]),
       ]),
-      h("div", { class: "card-meta" }, visibleMeta.value.map(([label, value]) =>
+      slots.quick && h("div", { class: "task-quick", onClick: (event) => event.stopPropagation() }, [
+        h("button", {
+          type: "button",
+          class: "task-details",
+          "aria-expanded": expanded.value,
+          onClick: toggle,
+        }, [expanded.value ? "收起" : "详情", h(resolve("el-icon"), null, () => h(expanded.value ? ArrowUpBold : ArrowDownBold))]),
+        slots.quick(),
+      ]),
+      (!slots.quick || expanded.value) && h("div", { class: "card-meta" }, visibleMeta.value.map(([label, value]) =>
         h("div", { class: "meta-item", key: label }, [
           h("span", { class: "meta-label" }, label),
           h("span", { class: "meta-value" }, compactText(value)),
@@ -2406,15 +2476,13 @@ const TaskCard = defineComponent({
 
 const LogDrawer = defineComponent({
   props: {
-    requestActions: { type: Object, default: () => ({}) },
     type: String,
     items: Array,
     keyword: String,
     loading: Boolean,
   },
-  emits: ["update:keyword", "refresh"],
-  setup(props, { emit: rawEmit }) {
-    const emit = useRequestEmit(rawEmit, props)
+  emits: ["update:keyword"],
+  setup(props, { emit }) {
     return () => h("div", { class: "log-drawer" }, [
       h("div", { class: "search-bar" }, [
         h(resolve("el-input"), {
@@ -2424,11 +2492,6 @@ const LogDrawer = defineComponent({
           "aria-label": props.type === "clone" ? "搜索克隆日志" : "搜索监听日志",
           clearable: true,
         }),
-        h(resolve("request-button"), {
-          plain: true,
-          loading: props.loading,
-          onClick: () => emit("refresh"),
-        }, () => "刷新"),
       ]),
       h("div", { class: "section-head log-summary" }, [
         h("div", [
@@ -2584,9 +2647,6 @@ const MorePage = defineComponent({
       }
       if (props.page === "settings") {
         return h("div", [
-          h("div", { class: "search-bar" }, [
-            h(resolve("request-button"), { plain: true, onClick: () => emit("select", "menu") }, () => "返回"),
-          ]),
           h("div", { class: "page" }, [
             h(MobileSettingsPage, {
               settings: props.settings,
@@ -2621,26 +2681,19 @@ const MorePage = defineComponent({
         ])
       }
       return h("div", [
-        h("div", { class: "search-bar" }, [
-          h(resolve("request-button"), { plain: true, onClick: () => emit("select", "menu") }, () => "返回"),
+        h("div", { class: "search-bar more-search" }, [
           h(resolve("el-input"), {
-            style: "margin-top:8px",
             modelValue: props.keyword[config[2]],
             "onUpdate:modelValue": (value) => emit("update-keyword", config[2], value),
             placeholder: config[1],
             "aria-label": `搜索${config[0]}`,
             clearable: true,
           }),
+          props.page === "accounts"
+            ? h(resolve("request-button"), { type: "primary", onClick: () => emit("login-account", null) }, () => "登录账号")
+            : h(resolve("request-button"), { type: "primary", onClick: () => emit("create", props.page === "bots" ? "bot" : "support") }, () => "新增"),
         ]),
         h("div", { class: "page" }, [
-          h("div", { class: "section-head" }, [
-            h("div", { class: "section-title" }, config[0]),
-            h("div", { class: "row-actions" }, [
-              props.page === "accounts"
-                ? h(resolve("request-button"), { size: "small", type: "primary", onClick: () => emit("login-account", null) }, () => "登录账号")
-                : h(resolve("request-button"), { size: "small", type: "primary", onClick: () => emit("create", props.page === "bots" ? "bot" : props.page === "support" ? "support" : "template") }, () => "新增"),
-            ]),
-          ]),
           config[4]
             ? h(resolve("el-skeleton"), { rows: 6, animated: true })
             : config[3]?.length
@@ -4035,8 +4088,8 @@ function sectionList(title, items, emptyTitle, render, search = null) {
   ])
 }
 
-function metric(label, value) {
-  return h("div", { class: "metric-card" }, [
+function metric(label, value, onClick) {
+  return h(onClick ? "button" : "div", { class: "metric-card", onClick }, [
     h("div", { class: "metric-label" }, label),
     h("div", { class: "metric-value" }, compactText(value)),
   ])
@@ -4046,6 +4099,66 @@ function resolve(name) {
   return resolveComponent(name)
 }
 </script>
+
+<style>
+.more-search { display: flex; gap: 8px; }
+.more-search .el-button { min-height: 44px; }
+button.metric-card {
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+  position: relative;
+}
+button.metric-card::after {
+  content: "›";
+  position: absolute;
+  top: 8px;
+  right: 13px;
+  font-size: 20px;
+  color: var(--primary);
+}
+.task-list .search-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 8px;
+}
+.task-list .search-bar .el-button,
+.task-list .card-actions .el-button,
+.task-quick .el-button {
+  min-height: 44px;
+  margin: 0;
+}
+.task-list > .page { padding-top: 0; }
+.task-list .task-item { padding-bottom: 0; }
+.task-item .card-main { align-items: baseline; }
+.task-item .card-subtitle { color: var(--text); font-size: 13px; }
+.task-item.expanded .card-title,
+.task-item.expanded .card-subtitle { white-space: normal; overflow-wrap: anywhere; }
+.task-summary { color: var(--muted); margin-top: 4px; font-size: 12px; }
+.task-quick {
+  display: flex;
+  align-items: center;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  cursor: default;
+}
+.task-quick .el-button { padding-inline: 12px; }
+.task-details {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  margin-right: auto;
+  padding: 0 8px 0 0;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.task-item .card-actions { padding-bottom: 10px; }
+.task-item .card-meta { margin-top: 0; }
+</style>
 
 
 

@@ -1,10 +1,13 @@
 <template>
-  <request-button plain :disabled="disabled" @click="open">
-    {{ conversation ? '常用语' : '回复设置' }}
+  <request-button text :circle="!conversation" :aria-label="conversation ? '常用语' : '私信设置'"
+    :title="conversation ? '常用语' : '私信设置'" :disabled="disabled" @click="open">
+    <template v-if="conversation"><el-icon><ChatLineRound /></el-icon>常用语</template>
+    <el-icon v-else><Setting /></el-icon>
   </request-button>
   <el-drawer v-model="visible" direction="btt" size="min(82dvh, 680px)"
-    :title="(editing ? '回复设置' : '常用语') + ' · ' + accountLabel"
+    :title="(conversation ? (editing ? '回复设置' : '常用语') : '私信设置') + ' · ' + accountLabel"
     :before-close="beforeClose" append-to-body>
+    <slot v-if="!conversation" />
     <div v-if="busy" role="status">正在读取回复设置…</div>
     <div v-else-if="!ready">
       <el-alert :title="error" type="error" :closable="false" />
@@ -56,6 +59,7 @@
 
 <script setup>
 import { ref } from "vue"
+import { ChatLineRound, Setting } from "@element-plus/icons-vue"
 import { ElMessage } from "element-plus"
 import { getInboxPreferences, saveInboxPreferences, uploadPhraseMedia } from "../api"
 import PhrasePreview, { escapePhraseText } from "./PhrasePreview"
