@@ -26,7 +26,7 @@ from bot.listener_events import add_listener_send_event
 from bot.logger import logger
 from bot.message_links import build_message_url
 from bot.qr_filter import find_qr_code_files
-from bot.qr_media_policy import filter_qr_media
+from bot.qr_media_policy import filter_qr_media, is_empty_caption
 from bot.sender import (
     cleanup_prepared,
     prepare_album,
@@ -380,7 +380,7 @@ def _build_listener_target_payload(
     raw_text,
     passthrough,
 ):
-    send_payload = filter_qr_media(prepared, enabled=should_filter_qr_code(task))
+    send_payload = dict(prepared)
     source_payload = send_payload.get("_source_payload")
     format_task = _listener_passthrough_task_view(task) if passthrough else task
 
@@ -414,7 +414,7 @@ def _build_listener_target_payload(
             "dropped_entities_count",
             0,
         )
-        return send_payload
+        return filter_qr_media(send_payload, enabled=should_filter_qr_code(task))
 
     if result.get("parse_mode"):
         content_html = result.get("content_html")
@@ -435,7 +435,7 @@ def _build_listener_target_payload(
         send_payload["kept_entities_count"] = 0
         send_payload["dropped_entities_count"] = 0
         send_payload.pop("entities", None)
-        return send_payload
+        return filter_qr_media(send_payload, enabled=should_filter_qr_code(task))
 
     formatted_text = format_prepared_text(
         source_payload,
@@ -470,7 +470,7 @@ def _build_listener_target_payload(
         "dropped_entities_count",
         0,
     )
-    return send_payload
+    return filter_qr_media(send_payload, enabled=should_filter_qr_code(task))
 
 
 async def _send_listener_prepared_with_runtime_guard(
@@ -647,6 +647,13 @@ async def send_prepared_to_tasks(
             )
             continue
 
+        if (
+            is_empty_caption(result, raw_text)
+            and qr_payload["_qr_removed_files"]
+            and qr_payload["files"]
+            and should_filter_qr_code(task)
+        ):
+            result = {**result, "blocked": False, "text": ""}
         if result.get("blocked"):
             reason = result.get("reason") or "filtered"
             is_empty_after_process = reason == "empty_after_process"

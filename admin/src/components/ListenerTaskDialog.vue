@@ -174,8 +174,8 @@
             <el-switch v-model="localForm.remove_contact_lines" />
           </div>
           <div class="switch-row">
-            <span>过滤二维码图片</span>
-            <el-switch v-model="localForm.filter_qr_code" />
+            <span>仅移除二维码图片</span>
+            <el-switch v-model="localForm.filter_qr_code" aria-label="仅移除二维码图片" />
           </div>
         </div>
       </section>

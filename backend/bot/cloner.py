@@ -44,7 +44,7 @@ from bot.bot_distributor import send_prepared_by_bot
 from bot.logger import logger
 from bot.notifier import notify_error, notify_task_event
 from bot.qr_filter import find_qr_code_files
-from bot.qr_media_policy import filter_qr_media
+from bot.qr_media_policy import filter_qr_media, is_empty_caption
 from db.crud_listener import sync_clone_task_to_listener_tasks
 from db.crud_my_channels import update_my_channel_clone_status
 from db.database import SessionLocal
@@ -542,7 +542,7 @@ def _build_clone_target_payload(
     raw_text,
     passthrough,
 ):
-    target_prepared = filter_qr_media(prepared, enabled=should_filter_qr_code(task))
+    target_prepared = dict(prepared)
     format_task = _passthrough_task_view(task) if passthrough else task
 
     if passthrough:
@@ -615,7 +615,7 @@ def _build_clone_target_payload(
     else:
         target_prepared.pop("parse_mode", None)
 
-    return target_prepared
+    return filter_qr_media(target_prepared, enabled=should_filter_qr_code(task))
 
 
 async def _send_clone_prepared_with_runtime_guard(
@@ -680,6 +680,7 @@ async def send_to_targets(
     delay: int = 2,
     stop_event=None,
     skip_initial_delay=False,
+    empty_album_reason=None,
 ):
     """
     发送到多个目标频道。
@@ -790,6 +791,10 @@ async def send_to_targets(
         if not targets:
             return False
         qr_payload = filter_qr_media(prepared, enabled=should_filter_qr_code(task))
+        if empty_album_reason and not qr_payload["_qr_removed_files"]:
+            _record_clone_content_filter(task, targets, source_message_id, grouped_id, empty_album_reason)
+            mark_message_sent(task.id, source_message_id, grouped_id)
+            return "filtered"
         if qr_payload.get("_qr_filter_blocked"):
             mark_message_sent(
                 task_id=task.id,
@@ -806,6 +811,7 @@ async def send_to_targets(
         scheduled_targets = set(targets)
         for index, target in enumerate(targets):
             target_label = "主目标" if index == 0 else "附加目标"
+            target_prepared = qr_payload
 
             try:
                 if should_stop(stop_event):
@@ -879,7 +885,7 @@ async def send_to_targets(
                         "target_channel": target,
                         "source_message_id": source_message_id,
                         "grouped_id": grouped_id,
-                        "message_type": message_type,
+                        "message_type": target_prepared.get("type") or message_type,
                     },
                 )
 
@@ -943,9 +949,9 @@ async def send_to_targets(
                         target_message_url=target_message_url,
                         target_chat_id=target,
                         target_message_id=target_message_ids[0] if target_message_ids else None,
-                        message_type="caption" if prepared.get("files") else "text",
-                        text=(target_prepared.get("text") or "") if not prepared.get("files") else "",
-                        caption=(target_prepared.get("text") or "") if prepared.get("files") else "",
+                        message_type="caption" if target_prepared.get("files") else "text",
+                        text=(target_prepared.get("text") or "") if not target_prepared.get("files") else "",
+                        caption=(target_prepared.get("text") or "") if target_prepared.get("files") else "",
                         bot_id=send_result.get("bot_id") if isinstance(send_result, dict) else getattr(task, "bot_id", None),
                         bot_name=send_result.get("bot_name") if isinstance(send_result, dict) else "",
                         event_type="success",
@@ -977,9 +983,9 @@ async def send_to_targets(
                         source_message_url=source_message_url,
                         target_message_url="",
                         target_chat_id=target,
-                        message_type="caption" if prepared.get("files") else "text",
-                        text=(target_prepared.get("text") or "") if not prepared.get("files") else "",
-                        caption=(target_prepared.get("text") or "") if prepared.get("files") else "",
+                        message_type="caption" if target_prepared.get("files") else "text",
+                        text=(target_prepared.get("text") or "") if not target_prepared.get("files") else "",
+                        caption=(target_prepared.get("text") or "") if target_prepared.get("files") else "",
                         bot_id=getattr(task, "bot_id", None),
                         event_type="failed",
                         status="failed",
@@ -1003,9 +1009,9 @@ async def send_to_targets(
                     source_message_url=source_message_url,
                     target_message_url="",
                     target_chat_id=target,
-                    message_type="caption" if prepared.get("files") else "text",
-                    text=(prepared.get("text") or "") if not prepared.get("files") else "",
-                    caption=(prepared.get("text") or "") if prepared.get("files") else "",
+                    message_type="caption" if target_prepared.get("files") else "text",
+                    text=(target_prepared.get("text") or "") if not target_prepared.get("files") else "",
+                    caption=(target_prepared.get("text") or "") if target_prepared.get("files") else "",
                     bot_id=getattr(task, "bot_id", None),
                     event_type="failed",
                     status="failed",
@@ -1390,7 +1396,12 @@ async def clone_task(task, stop_event=None, *, restoring=False):
                         logger.warning(f"目标频道为空 | task_id={task.id}")
                         return
 
-                    if result.get("blocked"):
+                    # Albums are processed before download. Defer the empty-caption
+                    # decision until we know whether a mixed album has QR images.
+                    empty_album_reason = None
+                    if is_empty_caption(result, raw_text) and should_filter_qr_code(task):
+                        empty_album_reason = describe_clone_content_filter(result, album=True)
+                    elif result.get("blocked"):
                         reason = result.get("reason") or "filtered"
                         skip_message = describe_clone_content_filter(result, album=True)
                         _record_clone_content_filter(task, targets, max_id, grouped_id, skip_message)
@@ -1413,6 +1424,7 @@ async def clone_task(task, stop_event=None, *, restoring=False):
                         "album",
                         album_messages,
                         build_processed_text_payload(result),
+                        empty_album_reason=empty_album_reason,
                         delay=latest_task.target_delay,
                         stop_event=stop_event,
                         skip_initial_delay=first_send_pending,
@@ -1436,6 +1448,8 @@ async def clone_task(task, stop_event=None, *, restoring=False):
                         failed_groups.append(max_id)
                     else:
                         advance(max_id)
+                        if sent_ok == "filtered":
+                            continue
 
                         logger.info(
                             f"克隆相册处理完成 | task_id={task.id} | "

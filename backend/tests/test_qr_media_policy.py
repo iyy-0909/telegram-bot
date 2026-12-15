@@ -29,23 +29,36 @@ class QrMediaPolicyTests(unittest.TestCase):
         self.assertEqual(result["type"], "single")
         self.assertFalse(result["_qr_filter_blocked"])
 
-    def test_all_qr_blocks_regardless_of_count_or_caption(self):
+    def test_all_qr_becomes_text_when_caption_present(self):
         for count in (1, 2, 3, 5):
             with self.subTest(count=count):
                 files = [f"qr{i}.png" for i in range(count)]
-                result = filter_qr_media(self.prepared(files), qr_files=files)
-                self.assertTrue(result["_qr_filter_blocked"])
-                self.assertIn("全部", result["_qr_filter_message"])
+                source = self.prepared(files)
+                result = filter_qr_media(source, qr_files=files)
+                self.assertFalse(result["_qr_filter_blocked"])
+                self.assertEqual(result["files"], [])
+                self.assertEqual(result["type"], "text")
+                self.assertEqual(result["text"], source["text"])
+                self.assertEqual(result["entities"], source["entities"])
 
-    def test_exactly_two_media_keeps_whole_message_filter(self):
+    def test_all_qr_without_caption_skips_empty_delivery(self):
+        source = self.prepared(["qr.png", "qr2.jpg"])
+        for caption in (None, "", "   \n"):
+            result = filter_qr_media({**source, "text": caption}, qr_files=source["files"])
+            self.assertTrue(result["_qr_filter_blocked"])
+            self.assertIn("没有剩余内容", result["_qr_filter_message"])
+
+    def test_two_media_keep_non_qr_video(self):
         result = filter_qr_media(self.prepared(["qr.png", "clip.mp4"]), qr_files=["qr.png"])
-        self.assertTrue(result["_qr_filter_blocked"])
-        self.assertIn("不超过 2", result["_qr_filter_message"])
+        self.assertFalse(result["_qr_filter_blocked"])
+        self.assertEqual(result["files"], ["clip.mp4"])
+        self.assertEqual(result["type"], "single")
 
-    def test_documents_and_audio_do_not_satisfy_picture_video_threshold(self):
+    def test_documents_and_audio_are_retained(self):
         result = filter_qr_media(self.prepared(["qr.png", "clip.mp4", "a.pdf", "b.mp3"]),
                                  qr_files=["qr.png"])
-        self.assertTrue(result["_qr_filter_blocked"])
+        self.assertFalse(result["_qr_filter_blocked"])
+        self.assertEqual(result["files"], ["clip.mp4", "a.pdf", "b.mp3"])
 
     def test_disabled_filter_restores_source_for_other_tasks_and_runtime_changes(self):
         source = self.prepared(["a.jpg", "qr.png", "v.mp4"])

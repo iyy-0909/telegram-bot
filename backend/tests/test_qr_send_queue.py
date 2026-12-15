@@ -9,7 +9,7 @@ class QrSendQueueTests(unittest.IsolatedAsyncioTestCase):
     async def test_filter_cancels_queue_without_failure_retry_or_send_timestamp(self):
         queue = SendQueue()
         state = RuntimeQueueState()
-        filtered = {"filtered": True, "message": "二维码过滤：只有二维码，已过滤整条消息"}
+        filtered = {"filtered": True, "message": "已移除 1 张二维码图片，没有剩余内容，已跳过"}
         sender = AsyncMock(return_value=filtered)
         with patch("bot.send_queue.runtime_queue_state", state), patch(
             "bot.send_queue.get_send_settings",

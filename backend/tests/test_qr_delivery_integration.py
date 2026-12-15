@@ -4,7 +4,7 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from bot import cloner, handlers
+from bot import bot_sender, cloner, handlers
 
 
 def task_view(task_id=1, *, enabled=True):
@@ -19,20 +19,21 @@ def task_view(task_id=1, *, enabled=True):
     )
 
 
-def media_payload(files):
+def media_payload(files, caption="原始说明"):
     return {
         "ok": True,
         "type": "album" if len(files) > 1 else "single",
         "files": list(files),
-        "text": "原始说明",
-        "_raw_text": "原始说明",
-        "_source_payload": SimpleNamespace(message="原始说明", entities=[]),
+        "text": caption,
+        "_raw_text": caption,
+        "_source_payload": SimpleNamespace(message=caption, entities=[]),
         "temp_dir": "test-downloads",
     }
 
 
 class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def run_listener(self, prepared, tasks, *, before_queue=None, qr_files=None, during_scan=None):
+    async def run_listener(self, prepared, tasks, *, before_queue=None, qr_files=None, during_scan=None,
+                           process_result=None):
         sent_payloads = []
 
         def scan_files(_files):
@@ -58,7 +59,7 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ))
             process = stack.enter_context(patch.object(
                 handlers, "process_content_async",
-                AsyncMock(return_value={"text": "改写说明", "blocked": False}),
+                AsyncMock(return_value=process_result or {"text": "改写说明", "blocked": False}),
             ))
             stack.enter_context(patch.object(
                 handlers, "format_prepared_text",
@@ -75,7 +76,8 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         return SimpleNamespace(result=result, payloads=sent_payloads, scan=scan,
                                process=process, mark=mark, events=events, network=network)
 
-    async def run_clone(self, prepared, task, *, before_queue=None, qr_files=None, during_scan=None):
+    async def run_clone(self, prepared, task, *, before_queue=None, qr_files=None, during_scan=None,
+                        from_history=False):
         sent_payloads = []
 
         def scan_files(_files):
@@ -100,7 +102,9 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 cloner, "find_qr_code_files", side_effect=scan_files,
             ))
             stack.enter_context(patch.object(cloner, "is_album_sent", return_value=False))
+            stack.enter_context(patch.object(cloner, "is_message_sent", return_value=False))
             stack.enter_context(patch.object(cloner, "prepare_album", AsyncMock(return_value=prepared)))
+            stack.enter_context(patch.object(cloner, "prepare_single_message", AsyncMock(return_value=prepared)))
             stack.enter_context(patch.object(
                 cloner, "format_prepared_text",
                 side_effect=lambda _source, text, **_kwargs: {"text": text, "plain_text": text},
@@ -110,10 +114,31 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             cleanup = stack.enter_context(patch.object(cloner, "cleanup_prepared"))
             stack.enter_context(patch.object(cloner.send_queue, "send", side_effect=queue))
             network = stack.enter_context(patch.object(cloner, "send_prepared_by_bot", side_effect=network_send))
-            result = await cloner.send_to_targets(
-                None, task, ["@target"], 10, 20, "album", [],
-                {"text": "改写说明", "_runtime_raw_text": "原始说明"}, delay=0,
-            )
+            if from_history:
+                async def messages(*_args, **_kwargs):
+                    for mid in (9, 10):
+                        yield SimpleNamespace(id=mid, grouped_id=20, message=prepared["_raw_text"])
+
+                task.last_message_id = 0
+                task.single_delay = task.target_delay = 1
+                task.remove_contact_lines = False
+                client = SimpleNamespace(iter_messages=messages)
+                stack.enter_context(patch.object(cloner.account_manager, "get_client", return_value=client))
+                stack.enter_context(patch.object(cloner, "notify_task_event"))
+                stack.enter_context(patch.object(cloner, "notify_error"))
+                stack.enter_context(patch.object(cloner, "update_clone_task"))
+                progress = stack.enter_context(patch.object(cloner, "update_clone_progress"))
+                stack.enter_context(patch.object(cloner, "enter_listener_after_clone", return_value={}))
+                result = await cloner.clone_task(task)
+                progress.assert_called_once_with(task.id, 10)
+            else:
+                album = prepared["type"] == "album"
+                result = await cloner.send_to_targets(
+                    None, task, ["@target"], 10, 20 if album else None, prepared["type"],
+                    [] if album else prepared["_source_payload"],
+                    {"text": "改写说明" if prepared["text"] else "", "_runtime_raw_text": prepared["_raw_text"]},
+                    delay=0,
+                )
 
         return SimpleNamespace(result=result, payloads=sent_payloads, scan=scan,
                                mark=mark, events=events, cleanup=cleanup, network=network)
@@ -131,16 +156,62 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prepared["files"], original)
         outcome.scan.assert_called_once_with(original)
 
-    async def test_listener_qr_only_caption_is_filtered_without_ai_or_network(self):
+    async def test_listener_qr_caption_is_sent_as_text(self):
         outcome = await self.run_listener(media_payload(["qr.jpg"]), [task_view()])
+        self.assertEqual(outcome.payloads[0]["files"], [])
+        self.assertEqual(outcome.payloads[0]["type"], "text")
+        self.assertEqual(outcome.payloads[0]["text"], "改写说明")
+        outcome.mark.assert_called_once()
+        self.assertEqual(outcome.events.call_args.kwargs["event_type"], "success")
+
+    async def test_all_qr_formatted_caption_uses_text_endpoint(self):
+        result = {"text": "<b>保留文字</b>", "parse_mode": "HTML", "blocked": False}
+        outcome = await self.run_listener(
+            media_payload(["qr.jpg", "qr2.jpg"]), [task_view()],
+            qr_files=["qr.jpg", "qr2.jpg"], process_result=result,
+        )
+        with (
+            patch.object(bot_sender, "bot_send_text") as send_text,
+            patch.object(bot_sender, "bot_send_single_file") as send_file,
+            patch.object(bot_sender, "bot_send_album") as send_album,
+        ):
+            await bot_sender.bot_send_prepared("test", "@target", outcome.payloads[0])
+        send_text.assert_awaited_once()
+        self.assertEqual(send_text.await_args.kwargs["text"], result["text"])
+        self.assertEqual(send_text.await_args.kwargs["parse_mode"], "HTML")
+        send_file.assert_not_awaited()
+        send_album.assert_not_awaited()
+
+    async def test_all_qr_skip_if_final_formatting_empties_caption(self):
+        outcome = await self.run_listener(
+            media_payload(["qr.jpg"]), [task_view()],
+            process_result={"text": "", "blocked": False},
+        )
+        outcome.network.assert_not_awaited()
+        outcome.mark.assert_not_called()
+        self.assertEqual(outcome.events.call_args.kwargs["event_type"], "filtered")
+
+    async def test_listener_qr_only_without_caption_skips_ai_and_network(self):
+        outcome = await self.run_listener(media_payload(["qr.jpg"], ""), [task_view()])
         self.assertEqual(outcome.result, 0)
         outcome.process.assert_not_awaited()
         outcome.network.assert_not_awaited()
         outcome.mark.assert_not_called()
         self.assertEqual(outcome.events.call_args.kwargs["event_type"], "filtered")
 
-    async def test_listener_two_media_with_qr_keeps_existing_whole_message_filter(self):
+    async def test_listener_two_media_keep_photo_and_caption(self):
         outcome = await self.run_listener(media_payload(["qr.jpg", "photo.jpg"]), [task_view()])
+        self.assertEqual(outcome.payloads[0]["files"], ["photo.jpg"])
+        self.assertEqual(outcome.payloads[0]["text"], "改写说明")
+
+    async def test_listener_captionless_mixed_album_preserves_media_but_not_keyword_rejections(self):
+        prepared = media_payload(["qr.jpg", "video.mp4"], "")
+        outcome = await self.run_listener(prepared, [task_view()],
+            process_result={"blocked": True, "reason": "empty_after_process", "text": ""})
+        self.assertEqual(outcome.payloads[0]["files"], ["video.mp4"])
+        self.assertEqual(outcome.payloads[0]["text"], "")
+        outcome = await self.run_listener(prepared, [task_view()],
+            process_result={"blocked": True, "reason": "required_keyword_missing", "text": ""})
         outcome.network.assert_not_awaited()
         self.assertEqual(outcome.events.call_args.kwargs["event_type"], "filtered")
 
@@ -153,17 +224,17 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.payloads[0]["type"], "single")
         self.assertEqual(outcome.payloads[0]["text"], "改写说明")
 
-    async def test_listener_queue_enable_filters_without_success_or_failure_event(self):
+    async def test_listener_queue_enable_keeps_caption(self):
         task = task_view(enabled=False)
         outcome = await self.run_listener(
             media_payload(["qr.jpg"]), [task],
             before_queue=lambda: setattr(task, "filter_qr_code", True),
         )
-        outcome.network.assert_not_awaited()
-        outcome.mark.assert_not_called()
-        self.assertEqual(outcome.result, 0)
+        self.assertEqual(outcome.payloads[0]["files"], [])
+        self.assertEqual(outcome.payloads[0]["text"], "原始说明")
+        outcome.mark.assert_called_once()
         self.assertEqual([c.kwargs["event_type"] for c in outcome.events.call_args_list],
-                         ["sending", "filtered"])
+                         ["sending", "success"])
         outcome.scan.assert_called_once()
 
     async def test_listener_queue_disable_restores_original_media_and_caption(self):
@@ -190,9 +261,43 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.cleanup.call_args.args[0]["files"], original)
         self.assertEqual(outcome.mark.call_args.kwargs["grouped_id"], 20)
 
-    async def test_clone_qr_only_is_filtered_and_deduped_even_with_caption(self):
+    async def test_clone_single_qr_caption_is_recorded_as_text(self):
         prepared = media_payload(["qr.jpg"])
         outcome = await self.run_clone(prepared, task_view())
+        self.assertEqual(outcome.payloads[0]["files"], [])
+        self.assertEqual(outcome.payloads[0]["text"], "改写说明")
+        event = outcome.events.call_args.kwargs
+        self.assertEqual(event["event_type"], "success")
+        self.assertEqual(event["message_type"], "text")
+        self.assertEqual(event["text"], "改写说明")
+        self.assertEqual(event["caption"], "")
+        outcome.cleanup.assert_called_once_with(prepared)
+
+    async def test_clone_history_keeps_only_non_qr_media_without_caption(self):
+        prepared = media_payload(["qr.jpg", "photo.jpg"], "")
+        outcome = await self.run_clone(prepared, task_view(), from_history=True)
+        self.assertEqual(outcome.payloads[0]["files"], ["photo.jpg"])
+        self.assertEqual(outcome.payloads[0]["text"], "")
+        self.assertEqual(outcome.events.call_args.kwargs["event_type"], "success")
+
+    async def test_clone_history_no_qr_preserves_original_empty_text_filter(self):
+        prepared = media_payload(["normal.jpg", "photo.jpg"], "")
+        outcome = await self.run_clone(prepared, task_view(), from_history=True, qr_files=[])
+        outcome.network.assert_not_awaited()
+        self.assertEqual(outcome.events.call_args.kwargs["event_type"], "filtered")
+
+    async def test_clone_history_still_applies_keyword_rules_before_download(self):
+        task = task_view()
+        task.blocked_keywords = '["广告"]'
+        prepared = media_payload(["qr.jpg", "photo.jpg"], "广告")
+        outcome = await self.run_clone(prepared, task, from_history=True)
+        outcome.scan.assert_not_called()
+        outcome.network.assert_not_awaited()
+        self.assertEqual(outcome.events.call_args.kwargs["event_type"], "filtered")
+
+    async def test_clone_all_qr_no_caption_is_filtered_and_deduped(self):
+        prepared = media_payload(["qr.jpg", "qr2.jpg"], "")
+        outcome = await self.run_clone(prepared, task_view(), qr_files=prepared["files"])
         self.assertEqual(outcome.result, "filtered")
         outcome.network.assert_not_awaited()
         outcome.mark.assert_called_once()
@@ -201,7 +306,7 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_clone_queue_enable_detects_and_filters_with_no_false_success(self):
         task = task_view(enabled=False)
-        prepared = media_payload(["qr.jpg"])
+        prepared = media_payload(["qr.jpg"], "")
         outcome = await self.run_clone(
             prepared, task, before_queue=lambda: setattr(task, "filter_qr_code", True),
         )

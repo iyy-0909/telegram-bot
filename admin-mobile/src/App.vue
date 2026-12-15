@@ -87,7 +87,7 @@
               ['只监听内容', channelLine(item.listen_required_keywords)],
               ['过滤词', channelLine(item.blocked_keywords)],
               ['删除联系方式', item.remove_contact_lines ? '是' : '否'],
-              ['过滤二维码', item.filter_qr_code ? '是' : '否'],
+              ['移除二维码图片', item.filter_qr_code ? '是' : '否'],
               ['最后错误', compactText(item.last_error)],
             ]"
           >
@@ -151,7 +151,7 @@
               ['账号 / Bot', `${compactText(item.account_name || item.account_id)} / ${compactText(item.bot_name || item.bot_id)}`],
               ['过滤词', channelLine(item.blocked_keywords)],
               ['删除联系方式', item.remove_contact_lines ? '是' : '否'],
-              ['过滤二维码', item.filter_qr_code ? '是' : '否'],
+              ['移除二维码图片', item.filter_qr_code ? '是' : '否'],
               ['最后错误', compactText(item.last_error)],
             ]"
           >
@@ -3163,7 +3163,7 @@ function formSummaryRows(type, form, props) {
   const targets = taskChannels(form.target_channels).join("\n")
   const commonContent = [
     ["删除联系方式", form.remove_contact_lines ? "开启" : "关闭"],
-    ["过滤二维码", form.filter_qr_code ? "开启" : "关闭"],
+    ["仅移除二维码图片", form.filter_qr_code ? "开启" : "关闭"],
     ["过滤规则", filterName || "未选择"],
     ["链接规则", linkName || "未选择"],
     ["联系方式规则", contactName || "默认配置"],
@@ -3266,7 +3266,7 @@ function formSections(type, isCreate, form) {
     ...(type === "listener" ? [{ key: "listen_required_keywords", label: "只监听内容", input: "lines" }] : []),
     { key: "blocked_keywords", label: "补充过滤词", input: "lines" },
     { key: "remove_contact_lines", label: "删除联系方式", input: "switch" },
-    { key: "filter_qr_code", label: "过滤二维码图片", input: "switch" },
+    { key: "filter_qr_code", label: "仅移除二维码图片", input: "switch" },
   ]
   const aiRewriteFields = [
     { key: "ai_rewrite_enabled", label: "启用 AI 改写", input: "switch" },
