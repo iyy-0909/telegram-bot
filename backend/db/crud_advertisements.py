@@ -1,10 +1,13 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 
 from auth.access import PLAN_FREE
+from bot.channel_utils import channel_identifier_key
+from db.channel_overview import disabled_target_keys
+from db.crud_users import lock_access_changes
 from db.database import SessionLocal
 from db.crud_bot import build_target_lookup_keys
 from db.models import (
@@ -19,6 +22,19 @@ from utils.redaction import redact_sensitive_text
 
 
 MAX_DAILY_ATTEMPTS = 5
+
+
+def _eligible_users(db, now):
+    return db.query(UserAccount).filter(
+        UserAccount.role == "user", UserAccount.status == "active",
+        UserAccount.plan_tier == PLAN_FREE,
+        or_(UserAccount.access_expires_at.is_(None), UserAccount.access_expires_at > now),
+    )
+
+
+def _existing_deliveries(db, user_id, date):
+    # A channel can appear in several tasks or switch Bot during the day.
+    return db.query(DailyAdvertisementDelivery).filter_by(user_id=user_id, delivery_date=date)
 
 
 def _parse_targets(value):
@@ -82,53 +98,31 @@ def list_due_advertisement_targets(now=None):
     current_date = current.strftime("%Y-%m-%d")
     db = SessionLocal()
     try:
-        users = (
-            db.query(UserAccount)
-            .filter(
-                UserAccount.role != "admin",
-                UserAccount.status == "active",
-                UserAccount.plan_tier == PLAN_FREE,
-                or_(
-                    UserAccount.access_expires_at.is_(None),
-                    UserAccount.access_expires_at > access_current,
-                ),
-                UserAccount.advertisement_send_time <= current_time,
-            )
-            .all()
-        )
+        users = _eligible_users(db, access_current).filter(
+            UserAccount.advertisement_send_time <= current_time,
+        ).all()
         items = []
         for user in users:
-            task_rows = []
-            task_rows.extend(
-                db.query(
-                    ListenerTask.bot_id,
-                    ListenerTask.target_channels,
-                )
-                .filter(
-                    ListenerTask.owner_user_id == user.id,
-                    ListenerTask.enabled == True,
-                )
-                .all()
-            )
-            task_rows.extend(
-                db.query(
-                    CloneTask.bot_id,
-                    CloneTask.target_channels,
-                )
-                .filter(
-                    CloneTask.owner_user_id == user.id,
-                    CloneTask.enabled == True,
-                )
-                .all()
-            )
-
-            seen = set()
-            for bot_id, target_channels in task_rows:
-                for target_channel in _parse_targets(target_channels):
+            task_rows = [
+                (kind, task)
+                for kind, model in (("listener", ListenerTask), ("clone", CloneTask))
+                for task in db.query(model.id, model.owner_user_id, model.bot_id, model.target_channels)
+                .filter_by(owner_user_id=user.id, enabled=True)
+            ]
+            seen = {
+                channel_identifier_key(row.target_channel)
+                for row in _existing_deliveries(db, user.id, current_date)
+                if row.status == "sent" or row.attempt_count >= MAX_DAILY_ATTEMPTS
+            }
+            for kind, task in task_rows:
+                for target_channel in _parse_targets(task.target_channels):
+                    target_key = channel_identifier_key(target_channel)
+                    if not target_key or target_key in seen:
+                        continue
                     bot = _resolve_owned_bot(
                         db,
                         owner_user_id=user.id,
-                        bot_id=bot_id,
+                        bot_id=task.bot_id,
                         target_channel=target_channel,
                     )
                     if (
@@ -140,30 +134,13 @@ def list_due_advertisement_targets(now=None):
                         continue
 
                     resolved_bot_id = int(bot.id)
-                    target_key = (resolved_bot_id, target_channel)
-                    if target_key in seen:
-                        continue
                     seen.add(target_key)
-
-                    delivery = (
-                        db.query(DailyAdvertisementDelivery)
-                        .filter(
-                            DailyAdvertisementDelivery.user_id == user.id,
-                            DailyAdvertisementDelivery.delivery_date == current_date,
-                            DailyAdvertisementDelivery.bot_id == resolved_bot_id,
-                            DailyAdvertisementDelivery.target_channel == target_channel,
-                        )
-                        .first()
-                    )
-                    if delivery and (
-                        delivery.status == "sent"
-                        or int(delivery.attempt_count or 0) >= MAX_DAILY_ATTEMPTS
-                    ):
-                        continue
 
                     items.append(
                         {
                             "user_id": user.id,
+                            "task_type": kind,
+                            "task_id": task.id,
                             "delivery_date": current_date,
                             "bot_id": resolved_bot_id,
                             "bot_token": bot.token,
@@ -179,21 +156,33 @@ def list_due_advertisement_targets(now=None):
 def reserve_advertisement_delivery(item):
     db = SessionLocal()
     try:
-        delivery = (
-            db.query(DailyAdvertisementDelivery)
-            .filter(
-                DailyAdvertisementDelivery.user_id == item["user_id"],
-                DailyAdvertisementDelivery.delivery_date == item["delivery_date"],
-                DailyAdvertisementDelivery.bot_id == item["bot_id"],
-                DailyAdvertisementDelivery.target_channel == item["target_channel"],
-            )
-            .first()
-        )
-        if delivery and (
-            delivery.status == "sent"
-            or int(delivery.attempt_count or 0) >= MAX_DAILY_ATTEMPTS
-        ):
+        lock_access_changes(db)
+        now = datetime.utcnow()
+        user = _eligible_users(db, now).filter_by(id=item["user_id"]).first()
+        if not user or user.advertisement_text != item["advertisement_text"]:
             return None
+        model = ListenerTask if item["task_type"] == "listener" else CloneTask
+        task = db.query(model).filter_by(
+            id=item["task_id"], owner_user_id=user.id, enabled=True,
+        ).first()
+        target = item["target_channel"]
+        key = channel_identifier_key(target)
+        if not task or target not in _parse_targets(task.target_channels):
+            return None
+        if key in disabled_target_keys(item["task_type"], task, SessionLocal):
+            return None
+        bot = _resolve_owned_bot(db, owner_user_id=user.id, bot_id=task.bot_id, target_channel=target)
+        if not bot or bot.id != item["bot_id"] or bot.token != item["bot_token"]:
+            return None
+        deliveries = [
+            row for row in _existing_deliveries(db, user.id, item["delivery_date"])
+            if channel_identifier_key(row.target_channel) == key
+        ]
+        if any(row.status == "sent" or (
+            row.status == "pending" and row.updated_at > now - timedelta(minutes=10)
+        ) for row in deliveries) or sum(row.attempt_count for row in deliveries) >= MAX_DAILY_ATTEMPTS:
+            return None
+        delivery = next((row for row in deliveries if row.bot_id == bot.id), None)
         if not delivery:
             delivery = DailyAdvertisementDelivery(
                 user_id=item["user_id"],

@@ -48,7 +48,7 @@ class CloneWorkerRecoveryTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await manager.restore_running_tasks()
 
-        manager.start.assert_awaited_once_with(7)
+        manager.start.assert_awaited_once_with(7, restoring=True)
         self.assertEqual(result["found"], 1)
         self.assertEqual(result["restored"], 1)
         self.assertEqual(result["restored_task_ids"], [7])

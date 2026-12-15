@@ -12,8 +12,16 @@ RUNTIME_ACCESS_CHECK_SECONDS = 5
 _guard_task = None
 
 
-def _runtime_stop_error(decision):
-    return decision.message
+def _task_block(task, decision, accounts):
+    if not decision.allowed:
+        return decision.reason, decision.message
+    # A disconnected client may recover. Only persist a stop for invalid bindings.
+    key = (task.owner_user_id, task.account_id)
+    if key not in accounts:
+        return "account_missing", "采集账号不存在或归属不符，请更换账号后重新启动"
+    if not accounts[key]:
+        return "account_disabled", "采集账号已停用，请更换或启用账号后重新启动"
+    return None, ""
 
 
 def enforce_runtime_access_state(*, now=None):
@@ -24,6 +32,10 @@ def enforce_runtime_access_state(*, now=None):
         users = {
             int(user.id): user
             for user in db.query(UserAccount).all()
+        }
+        accounts = {
+            (owner, account_id): enabled for owner, account_id, enabled in
+            db.query(Account.owner_user_id, Account.id, Account.enabled)
         }
         stopped_clone_ids = []
         stopped_listener_ids = []
@@ -43,11 +55,18 @@ def enforce_runtime_access_state(*, now=None):
                 "clone_tasks",
                 now=current_time,
             )
-            if decision.allowed:
+            reason, _ = _task_block(task, decision, accounts)
+            if not reason:
                 continue
-            task.status = "stopped"
+            # A legacy invalid foreign binding fails ORM validation even on a
+            # stop. Only stop the exact route inspected, never a reassigned task.
+            changed = db.query(CloneTask).filter_by(
+                id=task.id, owner_user_id=owner_user_id, account_id=task.account_id, status="running",
+            ).update({"status": "stopped"}, synchronize_session=False)
+            if not changed:
+                continue
             stopped_clone_ids.append(int(task.id))
-            reasons[f"clone:{task.id}"] = decision.reason
+            reasons[f"clone:{task.id}"] = reason
 
         enabled_listeners = (
             db.query(ListenerTask)
@@ -62,15 +81,19 @@ def enforce_runtime_access_state(*, now=None):
                 "listener_tasks",
                 now=current_time,
             )
-            if decision.allowed:
+            reason, message = _task_block(task, decision, accounts)
+            if not reason:
                 continue
-            task.enabled = False
-            task.status = "stopped"
-            task.last_error = _runtime_stop_error(decision)
-            if hasattr(task, "updated_at"):
-                task.updated_at = current_time
+            changed = db.query(ListenerTask).filter_by(
+                id=task.id, owner_user_id=owner_user_id, account_id=task.account_id, enabled=True,
+            ).update({
+                "enabled": False, "status": "stopped", "last_error": message,
+                "updated_at": current_time,
+            }, synchronize_session=False)
+            if not changed:
+                continue
             stopped_listener_ids.append(int(task.id))
-            reasons[f"listener:{task.id}"] = decision.reason
+            reasons[f"listener:{task.id}"] = reason
 
         polling_support_bots = (
             db.query(SupportBot)
@@ -88,7 +111,7 @@ def enforce_runtime_access_state(*, now=None):
             if decision.allowed:
                 continue
             support_bot.polling_enabled = False
-            support_bot.last_error = _runtime_stop_error(decision)
+            support_bot.last_error = decision.message
             if hasattr(support_bot, "updated_at"):
                 support_bot.updated_at = current_time
             stopped_support_bot_ids.append(int(support_bot.id))

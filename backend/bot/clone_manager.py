@@ -30,7 +30,7 @@ class CloneWorkerManager:
         worker = self.workers.get(task_id)
         return bool(worker and not worker.done())
 
-    async def start(self, task_id: int):
+    async def start(self, task_id: int, *, restoring=False):
         task = get_clone_task(task_id)
 
         if not task:
@@ -82,7 +82,7 @@ class CloneWorkerManager:
                 )
 
         worker = asyncio.create_task(
-            self._run(task_id, stop_event)
+            self._run(task_id, stop_event, restoring=restoring)
         )
 
         self.workers[task_id] = worker
@@ -113,7 +113,7 @@ class CloneWorkerManager:
 
         for task in running_tasks:
             try:
-                result = await self.start(task.id)
+                result = await self.start(task.id, restoring=True)
             except Exception as exc:
                 safe_error = redact_sensitive_text(exc)
                 logger.exception(
@@ -145,7 +145,7 @@ class CloneWorkerManager:
         logger.info(f"clone worker startup restore completed | {summary}")
         return summary
 
-    async def _run(self, task_id: int, stop_event: asyncio.Event):
+    async def _run(self, task_id: int, stop_event: asyncio.Event, *, restoring=False):
         tenant_tokens = None
         try:
             task = get_clone_task(task_id)
@@ -158,7 +158,7 @@ class CloneWorkerManager:
                 getattr(task, "owner_user_id", None),
                 is_admin=False,
             )
-            await clone_task(task, stop_event=stop_event)
+            await clone_task(task, stop_event=stop_event, restoring=restoring)
 
         except asyncio.CancelledError:
             # 服务正常退出时 asyncio 会取消未完成的 worker。此时保留

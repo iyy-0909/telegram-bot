@@ -19,7 +19,7 @@
           <div class="current-user">
             <div class="current-user__identity">
               <strong>{{ currentUser?.username || "后台用户" }}</strong>
-              <span>{{ roleLabel }} · {{ accessValidityLabel }}</span>
+              <span>{{ accessValidityLabel }}</span>
             </div>
             <el-tag :type="roleTagType" size="small" effect="plain">{{ roleLabel }}</el-tag>
             <request-button size="small" plain :loading="loggingOut" @click="emit('logout')">退出</request-button>
@@ -27,7 +27,7 @@
         </div>
       </el-header>
 
-      <div class="mobile-menu">
+      <div ref="mobileMenu" class="mobile-menu">
         <AppMenu :active-menu="activeMenu" :items="visibleMenuItems" :request-actions="{ 'select': handleSelect }" />
       </div>
 
@@ -41,11 +41,12 @@
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
-import { computed, defineComponent, h, resolveComponent } from "vue"
+import { computed, defineComponent, h, onMounted, onUnmounted, ref, resolveComponent, watch } from "vue"
 import {
   Bell,
   ChatDotRound,
   Collection,
+  CreditCard,
   Connection,
   Grid,
   Guide,
@@ -73,6 +74,7 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
+  previewMenus: { type: Array, default: () => [] },
   currentUser: {
     type: Object,
     default: null,
@@ -99,11 +101,28 @@ const menuItems = [
   ["alerts", "系统告警", Warning],
   ["ai-settings", "AI 配置", MagicStick],
   ["settings", "系统设置", Setting],
+  ["plan", "我的套餐", CreditCard],
   ["guide", "使用教程", Guide],
   ["user-access", "后台管理", UserFilled],
 ]
-const visibleMenuItems = computed(() => menuItems.filter(([key]) => props.allowedMenus.includes(key)))
-const roleLabel = computed(() => props.currentUser?.role === "admin" ? "管理员" : "普通用户")
+const visibleMenuItems = computed(() => menuItems
+  .filter(([key]) => props.allowedMenus.includes(key) || props.previewMenus.includes(key))
+  .map(([key, label, icon]) => [key, label, icon, props.previewMenus.includes(key)]))
+const mobileMenu = ref(null)
+function revealActiveItem() {
+  const bar = mobileMenu.value
+  if (!bar?.clientWidth) return
+  const item = bar.querySelector(".is-active")
+  if (item) bar.scrollLeft = item.offsetLeft - (bar.clientWidth - item.offsetWidth) / 2
+}
+let menuObserver
+onMounted(() => {
+  menuObserver = new ResizeObserver(revealActiveItem)
+  menuObserver.observe(mobileMenu.value)
+})
+onUnmounted(() => menuObserver?.disconnect())
+watch(() => props.activeMenu, revealActiveItem, { flush: "post" })
+const roleLabel = computed(() => props.currentUser?.role === "admin" ? "管理员" : props.currentUser?.plan_tier === "paid" ? "付费版" : "免费版")
 const roleTagType = computed(() => props.currentUser?.role === "admin" ? "warning" : "info")
 const accessValidityLabel = computed(() => {
   if (props.currentUser?.role === "admin") return "全部权限"
@@ -144,12 +163,13 @@ const AppMenu = defineComponent({
       textColor: "#cbd5e1",
       activeTextColor: "#ffffff",
       onSelect: (menu) => emit("select", menu),
-    }, () => props.items.map(([index, label, icon]) => h(resolveComponent("el-menu-item"), {
+    }, () => props.items.map(([index, label, icon, preview]) => h(resolveComponent("el-menu-item"), {
       index,
       key: index,
     }, () => [
       h(resolveComponent("el-icon"), null, () => h(icon)),
       h("span", label),
+      preview && h("span", { class: "paid-badge" }, "付费版"),
     ])))
   },
 })
@@ -183,6 +203,16 @@ const AppMenu = defineComponent({
 
 .menu {
   border-right: none;
+}
+
+.layout :deep(.paid-badge) {
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--el-color-warning-dark-2);
+  border-radius: var(--el-border-radius-base);
+  color: var(--el-color-warning-light-5);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .content-shell {
@@ -315,6 +345,10 @@ const AppMenu = defineComponent({
 
   .mobile-menu {
     display: block;
+  }
+
+  .mobile-menu :deep(.paid-badge) {
+    margin-left: 8px;
   }
 
   .mobile-menu :deep(.el-menu) {

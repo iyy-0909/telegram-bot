@@ -1041,6 +1041,9 @@ class UserSessionTests(unittest.TestCase):
         self_service = {
             ("GET", "/api/auth/me"),
             ("POST", "/api/auth/logout"),
+            ("GET", "/api/plan-requests"),
+            ("POST", "/api/plan-requests"),
+            ("POST", "/api/plan-requests/{request_id}/cancel"),
         }
         unclassified = []
         for route in server.app.routes:
@@ -1165,6 +1168,11 @@ class AuthMigrationTests(unittest.TestCase):
             self.assertIn("plan_tier", columns)
             self.assertIn("advertisement_text", columns)
             self.assertIn("advertisement_send_time", columns)
+            self.assertIn("plan_requests", inspect(engine).get_table_names())
+            self.assertTrue(any(
+                index["name"] == "uq_plan_requests_pending_user" and index["unique"]
+                for index in inspect(engine).get_indexes("plan_requests")
+            ))
             with engine.connect() as connection:
                 row = connection.execute(text("""
                     SELECT username, plan_tier, feature_keys_json, access_expires_at

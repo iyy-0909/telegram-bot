@@ -41,6 +41,7 @@ from db.models import SupportBot
 from db.models import SystemSetting
 from db.models import TargetBotBinding
 from db.models import UserAccount
+from db.models import PlanRequest
 from db.models import UserSession
 
 
@@ -76,6 +77,7 @@ _REGISTERED_MODELS = (
     SystemSetting,
     TargetBotBinding,
     UserAccount,
+    PlanRequest,
     UserSession,
 )
 

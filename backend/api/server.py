@@ -59,6 +59,7 @@ from bot.handlers import (
 from bot.clone_manager import clone_manager
 
 from db import crud_users as user_store
+from db import plan_requests
 from db.crud_bot import get_bot, get_bot_for_target
 from bot.bot_sender import (
     BotApiError,
@@ -875,6 +876,8 @@ async def require_admin_auth(request: Request, call_next):
     self_service_request = (
         (method == "GET" and path == "/api/auth/me")
         or (method == "POST" and path == "/api/auth/logout")
+        or (method in {"GET", "POST"} and path == "/api/plan-requests")
+        or (method == "POST" and re.fullmatch(r"/api/plan-requests/[0-9]+/cancel", path))
     )
     if self_service_request or is_admin_user(current_user):
         return await call_next_with_tenant(request, call_next, current_user)
@@ -952,11 +955,21 @@ class RegisterRequest(BaseModel):
 
 
 class UserAccessUpdate(BaseModel):
+    expected_revision: Optional[str] = None
     plan_tier: Optional[str] = None
     access_expires_at: Optional[datetime] = None
     status: Optional[str] = None
     advertisement_text: Optional[str] = None
     advertisement_send_time: Optional[str] = None
+
+
+class PaidPlanApplication(BaseModel):
+    days: Literal[30, 90, 365]
+
+
+class PlanReview(BaseModel):
+    action: Literal["approved", "rejected"]
+    reason: str = Field(default="", max_length=200)
 
 
 class RuleCreate(BaseModel):
@@ -2677,13 +2690,8 @@ async def api_auth_login(payload: LoginRequest, request: Request):
         record_login_failure(user.id)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
-    if user_to_dict(user)["access_state"] == "expired":
-        return api_auth_error(
-            403,
-            "ACCESS_EXPIRED",
-            "账号使用期限已到期，请联系管理员续期",
-        )
-
+    # Expired members can authenticate for self-service only. Business routes
+    # and background tasks still require a current entitlement.
     user = record_login_success(user.id)
     token, expires_at = create_user_session(user.id, AUTH_SESSION_DAYS)
     return {
@@ -2708,6 +2716,54 @@ async def api_auth_logout(request: Request):
     if token and not is_legacy_admin_token(token):
         revoke_user_session(token)
     return {"ok": True}
+
+
+@app.exception_handler(user_store.AccessConflict)
+async def access_conflict(request: Request, exc: user_store.AccessConflict):
+    return api_auth_error(409, "ACCESS_CONFLICT", str(exc))
+
+
+@app.get("/api/plan-requests")
+def api_my_plan_requests(request: Request):
+    user = request.state.current_user
+    return {
+        "user": user,
+        "features": [item["name"] for item in FEATURE_DEFINITIONS if item["key"] in user["feature_keys"]],
+        "items": plan_requests.my_requests(user["id"]),
+    }
+
+
+@app.post("/api/plan-requests")
+def api_request_paid_plan(payload: PaidPlanApplication, request: Request):
+    user_id = request.state.current_user["id"]
+    _apply_auth_rate_limit(f"plan:{user_id}", 10, 3600)
+    return {"item": plan_requests.create_request(user_id, payload.days)}
+
+
+@app.post("/api/plan-requests/{request_id}/cancel")
+def api_cancel_paid_plan(request_id: int, request: Request):
+    return {"item": plan_requests.decide_request(
+        request_id, "cancelled", request.state.current_user["id"],
+    )}
+
+
+@app.get("/api/admin/plan-requests")
+def api_admin_plan_requests(request: Request):
+    require_access_admin(request)
+    return {"items": plan_requests.admin_requests()}
+
+
+@app.post("/api/admin/plan-requests/{request_id}/review")
+def api_admin_review_plan(request_id: int, payload: PlanReview, request: Request):
+    require_access_admin(request)
+    if payload.action == "rejected" and not payload.reason.strip():
+        raise HTTPException(status_code=422, detail="请填写拒绝原因")
+    item = plan_requests.decide_request(
+        request_id, payload.action, request.state.current_user["id"], payload.reason,
+    )
+    if payload.action == "approved":
+        request_reload_handlers()
+    return {"item": item}
 
 
 @app.get("/api/admin/features")
@@ -2741,6 +2797,7 @@ def api_admin_update_user_access(
         if hasattr(payload, "model_dump")
         else payload.dict(exclude_unset=True)
     )
+    expected_revision = updates.pop("expected_revision", None)
     if not updates:
         raise HTTPException(status_code=422, detail="至少需要提交一项权限设置")
 
@@ -2780,6 +2837,7 @@ def api_admin_update_user_access(
     try:
         user = update_user_access(
             user_id,
+            expected_revision=expected_revision,
             plan_tier=plan_tier,
             advertisement_text=advertisement_text,
             advertisement_text_provided=advertisement_text_provided,
@@ -2789,6 +2847,8 @@ def api_admin_update_user_access(
             access_expires_at_provided=access_expires_at_provided,
             status=status,
         )
+    except user_store.AccessConflict:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 

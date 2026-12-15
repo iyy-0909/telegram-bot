@@ -1,5 +1,7 @@
 ﻿import asyncio
 import json
+from datetime import datetime
+from math import ceil
 from types import SimpleNamespace
 
 from auth.access import FREE_PLAN_TASK_OVERRIDES, plan_content_processing_enabled
@@ -46,7 +48,7 @@ from bot.qr_media_policy import filter_qr_media
 from db.crud_listener import sync_clone_task_to_listener_tasks
 from db.crud_my_channels import update_my_channel_clone_status
 from db.database import SessionLocal
-from db.models import CloneTask, UserAccount
+from db.models import CloneSendEvent, CloneTask, SentMessage, UserAccount
 from utils.redaction import redact_sensitive_text
 
 
@@ -395,6 +397,29 @@ def build_clone_limit_waiting_meta(task, targets, next_item, wait_seconds):
         "reason": "克隆任务限流等待中",
         "estimated_send_remaining_seconds": wait_seconds,
     }
+
+
+def remaining_clone_interval(task, *, now=None):
+    """Only restore the gap after a completed item, not a partially sent batch."""
+    if not task.last_message_id:
+        return 0
+    with SessionLocal() as db:
+        completed = db.query(SentMessage.created_at).filter_by(
+            owner_user_id=task.owner_user_id, task_id=task.id,
+            source_message_id=task.last_message_id,
+        ).order_by(SentMessage.created_at.desc()).first()
+        if not completed or not completed.created_at:
+            return 0
+        # Keyword skips advance the cursor without a cooldown. The event cache
+        # is bounded, so keep the durable receipt as fallback after eviction.
+        statuses = {status for status, in db.query(CloneSendEvent.status).filter_by(
+            owner_user_id=task.owner_user_id, task_id=task.id,
+            source_message_id=task.last_message_id,
+        )}
+        if statuses == {"filtered"}:
+            return 0
+    elapsed = max(0, ((now or datetime.utcnow()) - completed.created_at).total_seconds())
+    return max(0, ceil(max(int(task.single_delay or 1), 1) - elapsed))
 
 
 async def wait_clone_limit_for_next_item(task, targets, next_item, wait_seconds, stop_event=None):
@@ -1014,7 +1039,7 @@ async def send_to_targets(
             cleanup_prepared(prepared)
 
 
-async def clone_task(task, stop_event=None):
+async def clone_task(task, stop_event=None, *, restoring=False):
     """执行克隆任务"""
 
     if should_stop(stop_event):
@@ -1192,6 +1217,13 @@ async def clone_task(task, stop_event=None):
             return
 
         groups = group_messages(messages)
+        if restoring and groups:
+            remaining = remaining_clone_interval(task)
+            if remaining:
+                logger.info(f"恢复克隆发送间隔 | task_id={task.id} | remaining_seconds={remaining}")
+                if await wait_clone_limit_for_next_item(task, targets, groups[0], remaining, stop_event):
+                    mark_stopped(task.id)
+                    return
         first_send_pending = True
         failed_groups = []
 

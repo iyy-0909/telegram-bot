@@ -28,6 +28,7 @@
     v-else
     :active="activeTab"
     :nav-keys="mobileNavKeys"
+    :preview-channel="previewChannel"
     :user="currentUser"
     :refresh-disabled="!canRefreshActive"
     :detail-title="activeTab === 'channels' && selectedChannelId ? (selectedChannel?.title || selectedChannel?.username || `频道 #${selectedChannelId}`) : activeTab === 'inbox' ? inboxHeader.title : ''"
@@ -229,6 +230,12 @@
       @conversation-change="inboxPeer = $event"
     />
 
+    <MyPlan
+      v-else-if="morePage === 'access' && currentUser.role === 'user'"
+      ref="planPage" :key="currentUser.id" :user="currentUser" :api="myPlan"
+      v-model:focus-feature="planFocus"
+      mobile @updated="syncPlan"
+    />
     <MobileAccessOverview
       v-else-if="morePage === 'access'"
       :user="currentUser"
@@ -264,6 +271,7 @@
       :loading="loading"
       :keyword="keyword"
       :allowed-features="featureKeys"
+      :previews="previews"
       :is-admin="currentUser?.role === 'admin'"
       :request-actions="{ 'select': selectMorePage, 'update-keyword': updateKeyword, 'edit': openEdit, 'delete': removeItem, 'test-bot': testBotAction, 'manage-profile': openBotProfile, 'test-support': testSupportAction, 'toggle-account': toggleAccount, 'set-default-account': setDefaultAccount, 'toggle-bot': toggleBot, 'toggle-support': toggleSupportBot, 'toggle-template': toggleTemplate, 'save-settings': saveMobileSendSettings, 'save-ai-settings': saveMobileAiSettings, 'create': openCreate, 'login-account': openAccountLogin }"
 
@@ -383,6 +391,7 @@
 
 <script setup>
 import { confirmAccountChange } from "../../frontend-shared/accountImpact.mjs"
+import { paidPreviews } from "../../frontend-shared/paidFeatures.mjs"
 import { taskName, needsSubscriptionCheck, cloneStartLabel, taskChannels, normalizeChannelInput, findListenerChannelConflict, taskFieldErrors } from "../../frontend-shared/taskSetup.mjs"
 import { useRequestEmit } from '../../frontend-shared/requestActions.mjs'
 import { monospace, formatSelection } from '../../frontend-shared/telegramFormat.mjs'
@@ -404,6 +413,8 @@ import GreetingEditor from "../../frontend-shared/GreetingEditor.vue"
 import { greetingDrafts, greetingPayload } from "../../frontend-shared/greetings.mjs"
 import MobileBotProfileEditor from "./components/MobileBotProfileEditor.vue"
 const MobileAccessOverview = defineAsyncComponent(() => import("./components/MobileAccessOverview.vue"))
+const MyPlan = defineAsyncComponent(() => import("../../frontend-shared/MyPlan.vue"))
+import { myPlan } from "./api"
 import MobileAccountInbox from "./components/MobileAccountInbox.vue"
 import { disconnectPushDevice } from "./utils/inboxPush"
 import AuthPanel from "./components/AuthPanel.vue"
@@ -499,8 +510,12 @@ const authenticated = ref(Boolean(getToken()))
 const authReady = ref(false)
 const authLoadError = ref("")
 const currentUser = ref(null)
+const planPage = ref(null)
+const planFocus = ref("")
+const previews = computed(() => paidPreviews(currentUser.value))
+const previewChannel = computed(() => previews.value.some(feature => feature.key === "channels"))
 const permissionRefreshing = ref(false)
-const featureKeys = computed(() => userFeatureKeys(currentUser.value))
+const featureKeys = computed(() => currentUser.value?.available === false ? [] : userFeatureKeys(currentUser.value))
 const mobileNavKeys = computed(() => {
   const items = []
   if (hasFeature(currentUser.value, "dashboard")) items.push("home")
@@ -734,6 +749,8 @@ async function handleAuthSuccess(token, mode) {
 }
 
 function changeTab(tab) {
+  const showChannels = tab === "channels" && previewChannel.value
+  if (showChannels) tab = "more"
   if (!mobileNavKeys.value.includes(tab)) {
     ElMessage.warning("当前账号尚未开通该功能")
     ensureAccessibleRoute()
@@ -742,8 +759,10 @@ function changeTab(tab) {
   if (tab !== "channels" && selectedChannelId.value) clearChannelSelection()
   if (tab !== "inbox" && inboxPeer.value) accountInboxRef.value?.closePeer?.()
   activeTab.value = tab
-  if (tab === "more") morePage.value = "menu"
   window.localStorage.setItem("mobile_active_tab", tab)
+  if (showChannels) return selectMorePage("channels")
+  planFocus.value = ""
+  if (tab === "more") morePage.value = "menu"
   return loadActive()
 }
 
@@ -842,6 +861,15 @@ async function logoutCurrentUser() {
   ElMessage.success("已退出登录")
 }
 
+function syncPlan(user) {
+  if (user.id !== currentUser.value?.id) return
+  if (currentUser.value.available !== user.available || currentUser.value.plan_tier !== user.plan_tier) {
+    clearAuthorizedData()
+  }
+  currentUser.value = user
+  ensureAccessibleRoute()
+}
+
 async function refreshAccessAndData() {
   const ready = await refreshCurrentUser()
   if (!ready) return
@@ -850,12 +878,18 @@ async function refreshAccessAndData() {
 }
 
 async function selectMorePage(page) {
+  planFocus.value = previews.value.some(feature => feature.key === page) ? page : ""
+  if (planFocus.value) {
+    page = "access"
+    window.scrollTo(0, 0)
+  }
   if (!canOpenMorePage(page)) {
     ElMessage.warning("当前账号尚未开通该功能")
     morePage.value = "access"
     return
   }
   morePage.value = page
+  if (page === "access" && currentUser.value?.role === "user") return
   await loadActive()
 }
 
@@ -934,7 +968,7 @@ async function loadActive() {
       : accountInboxRef.value?.loadChats?.()
   }
   if (activeTab.value !== "more") return
-  if (morePage.value === "access") return refreshAccessAndData()
+  if (morePage.value === "access") return planPage.value ? planPage.value.load(true) : refreshAccessAndData()
   if (morePage.value === "bots" && hasFeature(currentUser.value, "bots")) return loadBots()
   if (morePage.value === "support" && hasFeature(currentUser.value, "support")) return loadSupportBots()
   if (morePage.value === "settings") {
@@ -2088,6 +2122,7 @@ function closeRestrictedOverlays() {
 }
 
 function clearAuthorizedData() {
+  planFocus.value = ""
   closeRestrictedOverlays()
   channelOverviewRequest += 1
   channelOverview.value = null
@@ -2465,6 +2500,7 @@ const LogCard = defineComponent({
 const MorePage = defineComponent({
   props: {
     requestActions: { type: Object, default: () => ({}) },
+    previews: { type: Array, default: () => [] },
     page: String,
     bots: Array,
     supportBots: Array,
@@ -2510,7 +2546,7 @@ const MorePage = defineComponent({
             ? "维护 AI 服务和内容改写配置"
             : "维护发送设置和内容规则"
         const entries = [
-          ["access", "授权信息", "查看账号状态、已开通功能和使用期限", null],
+          ["access", props.isAdmin ? "授权信息" : "我的套餐", "查看使用期限、开通和续期记录", null],
           ["alerts", "系统告警", "查看错误、警告并在系统内确认", "alerts"],
           ["notifications", "消息通知", "Bark 和 ntfy 账号推送", "notifications"],
           ["bots", "Bot 管理", "测试、启用和维护分发 Bot", "bots"],
@@ -2523,9 +2559,15 @@ const MorePage = defineComponent({
           const required = Array.isArray(feature) ? feature : [feature]
           return required.some((key) => allowed.has(key))
         })
-        return h("div", { class: "page card-list" }, visibleEntries.map(([key, title, text]) =>
-          h(resolve("request-button"), { native: true, type: "button", class: "data-card more-entry", onClick: () => emit("select", key) }, () => [
-            h("div", { class: "card-title" }, title),
+        for (const feature of props.previews) {
+          if (feature.key !== "channels") visibleEntries.push([feature.key, feature.title, feature.headline, null, true])
+        }
+        return h("div", { class: "page card-list" }, visibleEntries.map(([key, title, text, , preview]) =>
+          h(resolve("request-button"), { key, native: true, type: "button", class: "data-card more-entry", onClick: () => emit("select", key) }, () => [
+            h("div", { class: "card-title" }, [
+              h("span", title),
+              preview && h(resolve("el-tag"), { type: "warning", size: "small", effect: "plain" }, () => "付费版"),
+            ]),
             h("div", { class: "card-subtitle" }, text),
           ]),
         ))

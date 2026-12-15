@@ -42,10 +42,12 @@
         type="button"
         class="nav-item"
         :class="{ active: active === item.key }"
+        :aria-label="item.key === 'channels' && previewChannel ? '频道管理，付费版' : undefined"
         :aria-current="active === item.key ? 'page' : undefined"
         @click="emit('change', item.key)"
       >
         <el-icon><component :is="item.icon" /></el-icon>
+        <el-icon v-if="item.key === 'channels' && previewChannel" class="paid-lock" aria-hidden="true"><Lock /></el-icon>
         <span>{{ item.label }}</span>
       </request-button>
     </nav>
@@ -62,6 +64,7 @@ import {
   Collection,
   Grid,
   House,
+  Lock,
   MoreFilled,
   Refresh,
   Switch,
@@ -78,6 +81,7 @@ const props = defineProps({
     type: Array,
     default: () => ["home", "listeners", "clones", "channels", "inbox", "more"],
   },
+  previewChannel: Boolean,
   user: {
     type: Object,
     default: null,
@@ -115,15 +119,27 @@ const allNavItems = [
 
 const navItems = computed(() => {
   const allowed = new Set(props.navKeys)
+  if (props.previewChannel) allowed.add("channels")
   return allNavItems.filter((item) => allowed.has(item.key))
 })
 
 const activeItem = computed(() => navItems.value.find((item) => item.key === props.active) || navItems.value[0] || allNavItems[4])
 const currentTitle = computed(() => activeItem.value.title)
-const currentSubtitle = computed(() => activeItem.value.subtitle)
+const currentSubtitle = computed(() => props.active === "more" && props.user?.role === "user"
+  ? "套餐、Bot、账号与设置" : activeItem.value.subtitle)
 </script>
 
 <style scoped>
+.nav-item { position: relative; }
+.nav-item .paid-lock {
+  position: absolute;
+  left: calc(50% + 9px);
+  top: 3px;
+  font-size: 14px;
+  color: var(--el-color-warning-dark-2);
+  background: var(--el-bg-color);
+}
+
 .mobile-shell--chat {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);

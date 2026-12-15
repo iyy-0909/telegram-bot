@@ -22,6 +22,8 @@ from db.models import (
     CloneTask,
     DailyAdvertisementDelivery,
     ListenerTask,
+    MyChannel,
+    TaskChannelLink,
     TargetBotBinding,
     UserAccount,
 )
@@ -45,6 +47,8 @@ class PlanEditionTests(unittest.TestCase):
             BotAccount.__table__,
             TargetBotBinding.__table__,
             ListenerTask.__table__,
+            MyChannel.__table__,
+            TaskChannelLink.__table__,
             CloneTask.__table__,
             DailyAdvertisementDelivery.__table__,
         ):
@@ -213,6 +217,32 @@ class PlanEditionTests(unittest.TestCase):
         delivery_id = crud_advertisements.reserve_advertisement_delivery(due[0])
         self.assertTrue(delivery_id)
         crud_advertisements.finish_advertisement_delivery(delivery_id, sent=True)
+        self.assertEqual(crud_advertisements.list_due_advertisement_targets(now=now), [])
+
+    def test_ads_recheck_plan_channel_and_deduplicate_across_bots(self):
+        owner = self.add_user("changed")
+        with self.session_local.begin() as db:
+            for index, target in enumerate(("@target", "https://t.me/Target"), start=1):
+                bot = BotAccount(owner_user_id=owner, name=str(index), token=f"1:test{index}")
+                db.add(bot)
+                db.flush()
+                db.add(ListenerTask(owner_user_id=owner, name=str(index), source_channel="@src",
+                                    target_channels=f'["{target}"]', bot_id=bot.id, enabled=True))
+        now = datetime(2026, 8, 27, 12)
+        due = crud_advertisements.list_due_advertisement_targets(now=now)
+        self.assertEqual(len(due), 1)
+        with self.session_local.begin() as db:
+            db.add(MyChannel(owner_user_id=owner, username="@target", status="disabled"))
+        self.assertIsNone(crud_advertisements.reserve_advertisement_delivery(due[0]))
+        with self.session_local.begin() as db:
+            db.query(MyChannel).one().status = "enabled"
+        crud_users.update_user_access(owner, plan_tier="paid")
+        self.assertIsNone(crud_advertisements.reserve_advertisement_delivery(due[0]))
+        crud_users.update_user_access(owner, plan_tier="free")
+        delivery = crud_advertisements.reserve_advertisement_delivery(due[0])
+        self.assertTrue(delivery)
+        self.assertIsNone(crud_advertisements.reserve_advertisement_delivery(due[0]))
+        crud_advertisements.finish_advertisement_delivery(delivery, sent=True)
         self.assertEqual(crud_advertisements.list_due_advertisement_targets(now=now), [])
 
     def test_daily_ads_resolve_null_bot_only_inside_task_owner(self):

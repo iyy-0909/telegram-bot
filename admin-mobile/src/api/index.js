@@ -1,7 +1,9 @@
 import { http } from "./client"
 import { notificationApi } from "../../../frontend-shared/notificationApi.mjs"
+import { planApi } from "../../../frontend-shared/planApi.mjs"
 
 export const notifications = notificationApi(http)
+export const myPlan = planApi(http)
 
 export function loginAdmin(password, username = "") {
   return http.post("/api/auth/login", { username, password })

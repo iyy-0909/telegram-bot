@@ -214,6 +214,28 @@ class RuntimeAccessPersistenceTests(unittest.TestCase):
         finally:
             db.close()
 
+    def test_disabled_and_other_owners_accounts_stop_tasks_without_auto_restart(self):
+        free_id, *_ = self.seed_runtime()
+        with self.session_local.begin() as db:
+            db.get(Account, 101).enabled = False
+            # Simulate legacy bindings that predate ORM ownership checks.
+            db.execute(ListenerTask.__table__.insert().values(
+                owner_user_id=free_id, account_id=102, name="wrong-owner",
+                source_channel="@source", enabled=True, status="running"))
+        result = runtime_access_guard.enforce_runtime_access_state()
+        with self.session_local.begin() as db:
+            task = db.query(ListenerTask).filter_by(name="free-listener").one()
+            self.assertFalse(task.enabled)
+            self.assertIn("已停用", task.last_error)
+            self.assertEqual(result["reasons"][f"listener:{task.id}"], "account_disabled")
+            self.assertEqual(db.query(CloneTask).filter_by(name="free-clone").one().status, "stopped")
+            other = db.query(ListenerTask).filter_by(name="wrong-owner").one()
+            self.assertEqual(result["reasons"][f"listener:{other.id}"], "account_missing")
+            db.get(Account, 101).enabled = True
+        self.assertFalse(runtime_access_guard.enforce_runtime_access_state()["stopped_listener_task_ids"])
+        with self.session_local() as db:
+            self.assertFalse(db.query(ListenerTask).filter_by(name="free-listener").one().enabled)
+
     def test_guard_persists_stopped_state_and_keeps_free_clone_listener(self):
         self.seed_runtime()
 

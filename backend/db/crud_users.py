@@ -1,6 +1,9 @@
+import hashlib
+import json
 import secrets
 from datetime import datetime, timedelta
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from auth.access import (
@@ -14,6 +17,7 @@ from auth.access import (
     normalize_plan_tier,
     normalize_utc_datetime,
     plan_feature_keys,
+    utc_datetime_text,
 )
 from auth.security import hash_session_token
 from db.database import SessionLocal
@@ -22,6 +26,27 @@ from db.models import CloneTask, ListenerTask, UserAccount, UserSession
 
 class UsernameAlreadyExists(ValueError):
     pass
+
+
+class AccessConflict(ValueError):
+    pass
+
+
+def lock_access_changes(db):
+    # SQLite has no SELECT FOR UPDATE. Serialize the read/check/write sequence.
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(text("BEGIN IMMEDIATE"))
+
+
+def _access_revision(user):
+    # Login and lockout bookkeeping also update updated_at; neither should
+    # invalidate an administrator's open plan form.
+    fields = (
+        user.id, user.role, user.status, getattr(user, "plan_tier", None),
+        utc_datetime_text(getattr(user, "access_expires_at", None)),
+        getattr(user, "advertisement_text", None), getattr(user, "advertisement_send_time", None),
+    )
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
 def user_to_dict(user):
@@ -37,6 +62,7 @@ def user_to_dict(user):
         "role": user.role,
         "status": user.status,
         "plan_tier": plan_tier,
+        "access_revision": _access_revision(user),
         "feature_keys": feature_keys,
         "advertisement_text": (
             getattr(user, "advertisement_text", "")
@@ -52,7 +78,7 @@ def user_to_dict(user):
             feature_keys=feature_keys,
             access_expires_at=getattr(user, "access_expires_at", None),
         ),
-        "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
+        "last_login_at": utc_datetime_text(user.last_login_at),
         "created_at": user.created_at.isoformat() if user.created_at else None,
     }
 
@@ -243,14 +269,18 @@ def update_user_access(
     access_expires_at=None,
     access_expires_at_provided=False,
     status=None,
+    expected_revision=None,
 ):
     db = SessionLocal()
     try:
-        user = db.query(UserAccount).filter(UserAccount.id == user_id).first()
+        lock_access_changes(db)
+        user = db.query(UserAccount).filter(UserAccount.id == user_id).with_for_update().first()
         if not user:
             return None
         if str(user.role or "").strip().lower() == "admin":
             raise ValueError("管理员账号的权限和使用期限不可在此修改")
+        if expected_revision and expected_revision != _access_revision(user):
+            raise AccessConflict("账号信息已变化，请刷新后核对版本和使用期限")
 
         if plan_tier is not None:
             normalized_plan = normalize_plan_tier(plan_tier, strict=True)

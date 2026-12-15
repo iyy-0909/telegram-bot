@@ -152,6 +152,43 @@ class DeliveryReliabilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await cloner.enter_listener_after_clone(self.clone))["cancelled"])
         update.assert_not_called()
 
+    def test_restore_interval_is_scoped_to_completed_cursor_and_excludes_filters(self):
+        task = self.clone
+        task.single_delay = 36000
+        task.last_message_id = 40
+        self.assertEqual(cloner.remaining_clone_interval(task), 0)
+        sent = crud_sent.mark_message_sent(task.id, 40, 12345)
+        now = sent.created_at + timedelta(seconds=15, milliseconds=500)
+        self.assertEqual(cloner.remaining_clone_interval(task, now=now), 35985)
+        self.assertEqual(cloner.remaining_clone_interval(task, now=now + timedelta(hours=10)), 0)
+        task.last_message_id = 41
+        self.assertEqual(cloner.remaining_clone_interval(task), 0)
+        crud_sent.mark_message_sent(task.id, 41)
+        cloner._record_clone_content_filter(task, ["@target1"], 41, None, "filtered")
+        self.assertEqual(cloner.remaining_clone_interval(task), 0)
+
+    async def test_restored_clone_wait_is_interruptible_before_first_send(self):
+        async def messages(*args, **kwargs):
+            yield SimpleNamespace(id=42, message="test", grouped_id=None)
+
+        self.client.iter_messages = messages
+        task = SimpleNamespace(id=5, owner_user_id=1, name="clone", account_id=1,
+                               source_channel="@src1", target_channels=self.clone.target_channels,
+                               last_message_id=41, single_delay=36000, target_delay=1)
+        crud_sent.mark_message_sent(task.id, 41)
+        with (
+            patch.object(cloner, "send_to_targets") as send,
+            patch.object(cloner, "wait_or_stop", return_value=True) as wait,
+            patch.object(cloner, "notify_task_event"),
+            patch.object(cloner, "update_clone_task"),
+            patch.object(cloner, "mark_stopped") as stopped,
+        ):
+            await cloner.clone_task(task, restoring=True)
+        wait.assert_awaited_once()
+        self.assertGreater(wait.await_args.args[0], 35990)
+        stopped.assert_called_once_with(task.id)
+        send.assert_not_awaited()
+
     async def test_clone_cursor_does_not_jump_past_failure(self):
         async def messages(*args, **kwargs):
             for mid in (1, 2, 3):

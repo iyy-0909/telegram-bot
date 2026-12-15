@@ -5,6 +5,7 @@ from sqlalchemy import Boolean
 from sqlalchemy import Text
 from sqlalchemy import DateTime
 from sqlalchemy import UniqueConstraint
+from sqlalchemy import Index, text
 from datetime import datetime
 from db.database import Base
 from sqlalchemy import JSON
@@ -927,6 +928,26 @@ class UserAccount(Base):
         onupdate=datetime.utcnow,
         nullable=False,
     )
+
+
+class PlanRequest(Base):
+    __tablename__ = "plan_requests"
+    __table_args__ = (
+        Index("uq_plan_requests_pending_user", "owner_user_id", unique=True,
+              sqlite_where=text("status = 'pending'")),
+    )
+
+    id = Column(Integer, primary_key=True)
+    owner_user_id = Column(Integer, nullable=False, index=True)
+    previous_plan = Column(String(16), nullable=False)
+    previous_expiry = Column(DateTime)
+    days = Column(Integer, nullable=False)
+    status = Column(String(16), nullable=False, default="pending", index=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    reviewed_at = Column(DateTime)
+    reviewer_id = Column(Integer)
+    reason = Column(String(200), nullable=False, default="")
+    granted_until = Column(DateTime)
 
 
 class UserSession(Base):

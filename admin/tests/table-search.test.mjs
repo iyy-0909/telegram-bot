@@ -97,5 +97,5 @@ test('all desktop data tables use a searched or server-filtered data source', ()
       assert.match(attributes, /:data="(?:filtered\w*|visible\w*|runtimeEvents|alerts|pagedUsers)"/, file)
     }
   }
-  assert.equal(tableCount, 29)
+  assert.equal(tableCount, 30)
 })

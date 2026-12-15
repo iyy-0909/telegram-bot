@@ -13,12 +13,20 @@
 
     <el-alert type="warning" show-icon :closable="false" title="克隆任务和监听任务都必须具备：可用采集账号 + 可用分发 Bot + Bot 拥有目标频道发帖权限" />
 
+    <section v-if="allowedMenus.includes('plan')" class="block">
+      <Heading eyebrow="版本与期限" title="开通与续期">
+        <request-button type="primary" @click="navigate('plan')">我的套餐</request-button>
+      </Heading>
+      <p class="lead">免费版不限任务、账号和 Bot 数量，按原文分发，每个目标频道每天发送一次广告。付费版开放内容处理、AI 改写、频道管理和系统设置，免每日广告。</p>
+      <p class="lead">在「我的套餐」选择时长并提交申请，手机端从「更多」进入。管理员审核后刷新查看结果。未到期的付费版从原到期日顺延，首次开通或已到期从审核通过时起算。已停止的任务需手动启动。</p>
+    </section>
+
     <section class="block">
       <Heading eyebrow="开始前" title="先准备 3 项基础资产" text="缺少任意一项都不要急着建任务，先按顺序检测通过。" />
       <div class="prep-grid">
         <article v-for="item in preparations" :key="item.no" class="prep-card">
           <i>{{ item.no }}</i><div><h3>{{ item.title }}</h3><p>{{ item.desc }}</p><strong>配置位置：{{ item.location }}</strong></div>
-          <request-button link type="primary" @click="navigate(item.menu)">去配置 →</request-button>
+          <request-button v-if="allowedMenus.includes(item.menu)" link type="primary" @click="navigate(item.menu)">去配置 →</request-button>
         </article>
       </div>
       <div class="checks"><b>上线前检查</b><span>账号状态正常且 session 有效</span><span>Bot Token 测试成功</span><span>Bot 已加入目标频道并可发帖</span></div>
@@ -26,7 +34,7 @@
 
     <section class="block">
       <Heading eyebrow="日常运营" title="首页 → 运营待办">
-        <request-button @click="navigate('home')">打开首页</request-button>
+        <request-button v-if="allowedMenus.includes('home')" @click="navigate('home')">打开首页</request-button>
       </Heading>
       <ol class="steps">
         <li><b>当前待办：</b>优先查看离线账号、未注册的监听和克隆异常。需要更改配置时，点“查看任务”直接打开对应任务。</li>
@@ -38,38 +46,38 @@
     </section>
 
     <section id="clone" class="block">
-      <Heading eyebrow="功能 1" title="克隆任务：批量同步历史内容"><request-button type="primary" @click="navigate('clone')">打开克隆任务</request-button></Heading>
+      <Heading eyebrow="功能 1" title="克隆任务：批量同步历史内容"><request-button v-if="allowedMenus.includes('clone')" type="primary" @click="navigate('clone')">打开克隆任务</request-button></Heading>
       <p class="lead">适合搬运源频道已经发布的历史消息。可用开始/结束消息链接限定范围，并按原顺序发送到一个或多个目标频道。</p>
       <LocationMap mode="clone" />
       <ol class="steps">
         <li><b>选择采集账号：</b>必须能打开源频道；留空时只会使用“账号管理”里的全局默认账号。</li>
         <li><b>填写源频道与历史范围：</b>源频道可填 @username 或 t.me 链接；开始/结束内容链接用于限定消息区间。</li>
         <li><b>选择分发 Bot 和目标频道：</b>指定 Bot 后，所有目标都由它发送；留空时按各频道的绑定发送，不会随机选用其他 Bot。请确认发帖权限。</li>
-        <li><b>按需配置内容处理：</b>不加工就保持关闭；需要清洗、改写或加推广文案时按下节配置。</li>
+        <li><b>按需配置内容处理：</b>免费版按原文分发。付费版可按下节配置清洗、改写或推广文案。</li>
         <li><b>选择启动时间：</b>“仅保存”不会立即发送；“保存并启动”会开始克隆。可在“执行任务”中核对结果。</li>
       </ol>
       <el-alert type="success" show-icon :closable="false" title="开启自动监听后，克隆完成时会检查同源、同目标的监听。若显示“另有监听”或“线路重叠”，点击任务编号核对，避免重复发送。" />
     </section>
 
     <section class="block">
-      <Heading eyebrow="内容加工" title="内容处理在哪里配置、分别有什么用" />
+      <Heading eyebrow="付费版 · 内容加工" title="内容处理在哪里配置、分别有什么用" />
       <div class="path"><b>配置入口</b><span>克隆任务 / 监听任务 → 新增或编辑 → 内容处理、AI 改写、内容模板规则</span></div>
       <div class="process-grid">
         <article v-for="item in processing" :key="item.title"><h3>{{ item.title }}</h3><p>{{ item.use }}</p><div><b>怎么配：</b>{{ item.how }}</div><small>{{ item.note }}</small></article>
       </div>
       <div class="sequence"><b>执行顺序</b><span>条件筛选</span><i>→</i><span>过滤清洗</span><i>→</i><span>替换</span><i>→</i><span>AI 改写</span><i>→</i><span>Head / Body / Footer</span></div>
-      <div class="actions"><request-button @click="navigate('settings')">配置内容模板与全局规则</request-button><request-button @click="navigate('ai-settings')">配置 AI 密钥与提示词</request-button></div>
+      <div class="actions"><request-button v-if="allowedMenus.includes('settings')" @click="navigate('settings')">配置内容模板与全局规则</request-button><request-button v-if="allowedMenus.includes('ai-settings')" @click="navigate('ai-settings')">配置 AI 密钥与提示词</request-button></div>
     </section>
 
     <section id="listener" class="block">
-      <Heading eyebrow="功能 2" title="监听任务：持续同步新内容"><request-button type="primary" @click="navigate('rules')">打开监听任务</request-button></Heading>
+      <Heading eyebrow="功能 2" title="监听任务：持续同步新内容"><request-button v-if="allowedMenus.includes('rules')" type="primary" @click="navigate('rules')">打开监听任务</request-button></Heading>
       <p class="lead">实时监听由采集账号读取新消息，再由分发 Bot 发送。历史消息可用克隆任务或一键补齐处理。</p>
       <LocationMap mode="listener" />
       <div class="deps"><div><b>① 采集账号</b><span>能访问源频道，session 有效</span></div><strong>＋</strong><div><b>② 分发 Bot</b><span>在目标频道且可发帖</span></div><strong>＋</strong><div><b>③ 目标频道</b><span>接收监听到的新内容</span></div></div>
       <ol class="steps">
         <li><b>从克隆任务开启监听：</b>首次创建时沿用克隆设置。仅重跑克隆不会改回手动调整的账号、Bot 或目标，也不会重启手动停止的监听。</li>
-        <li><b>单独新增：</b>在“我的频道”打开“查看 → 关联任务 → 新增监听”，会预填目标。复制已有任务规则不会覆盖账号、Bot 和频道。</li>
-        <li><b>精准监听：</b>“只监听内容”填写多个关键词时，命中任意一个才继续；留空表示监听全部。</li>
+        <li><b>单独新增：</b>从“监听任务”点“新增监听”，填写目标频道。已开通频道管理时，也可从“我的频道 → 查看 → 关联任务”新增并预填目标。</li>
+        <li><b>付费版精准监听：</b>“只监听内容”填写多个关键词时，命中任意一个才继续；留空表示监听全部。</li>
         <li><b>多个源频道：</b>每个源单独保存为一条任务。中途出错时，表单只保留未确认的源，先核对任务列表再重试。</li>
         <li><b>漏发排查：</b>先查看“执行任务”的过滤或失败原因，需要补发时使用当前任务的“一键补齐”。</li>
       </ol>
@@ -86,17 +94,22 @@
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
-const requestProps = defineProps({ requestActions: { type: Object, default: () => ({}) } })
+const requestProps = defineProps({
+  requestActions: { type: Object, default: () => ({}) },
+  allowedMenus: { type: Array, required: true },
+})
 
-import { defineComponent, h } from "vue"
+import { computed, defineComponent, h } from "vue"
 import heroImage from "../assets/guide/system-flow.png"
 const rawEmit = defineEmits(["navigate"])
 const emit = useRequestEmit(rawEmit, requestProps)
-const preparations = [
+const preparations = computed(() => [
   { no: 1, title: "采集账号", desc: "Telegram 用户号，负责读取源频道历史消息和实时新消息。", location: "账号管理 → 登录账号", menu: "accounts" },
   { no: 2, title: "分发 Bot", desc: "官方 Bot API 账号，负责把处理后的内容发送到目标频道。", location: "Bot 管理 → 新增 Bot → 测试", menu: "bots" },
-  { no: 3, title: "目标频道", desc: "接收内容的频道；把分发 Bot 加为管理员并授予发帖权限。", location: "频道管理 → 我的频道 → 新增 / 检测", menu: "my-channels" },
-]
+  { no: 3, title: "目标频道", desc: "接收内容的频道；把分发 Bot 加为管理员并授予发帖权限。",
+    location: requestProps.allowedMenus.includes("my-channels") ? "频道管理 → 我的频道 → 新增 / 检测" : "新增任务 → 目标频道，输入 @用户名 或 t.me 链接",
+    menu: requestProps.allowedMenus.includes("my-channels") ? "my-channels" : "clone" },
+])
 const processing = [
   { title: "过滤与清洗", use: "阻止不需要的内容，或删除链接、联系方式、二维码图片。", how: "选择通用过滤规则，再填当前任务专用过滤词；监听任务还可设置“只监听内容”。", note: "命中过滤会整条跳过；清洗后没有正文也会跳过。" },
   { title: "替换词", use: "把原文中的品牌、联系方式、链接或固定文案换成自己的内容。", how: "在任务“替换词”中填写查找内容和替换内容；通用规则可先在系统设置维护。", note: "适合统一替换品牌名、联系方式和落地链接。" },

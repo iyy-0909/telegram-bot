@@ -12,7 +12,8 @@ export async function confirmAccountChange(loadImpact, id, deleting = false) {
     return false
   }
   const action = deleting ? "删除" : "停用"
-  const note = data.is_default ? "默认账号会重新分配，已有任务不会自动换号。" : "已有任务不会自动换号。"
+  const note = (data.is_default ? "默认账号会重新分配。" : "") +
+    (data.active_listeners || data.active_clones ? "关联的运行中任务将停止，不会自动换号或恢复。" : "已有任务不会自动换号。")
   return ElMessageBox.confirm(summary + note, "确认" + action + "账号 #" + id, {
     type: "warning", confirmButtonText: "确认" + action, cancelButtonText: "取消",
   }).then(() => true, () => false)

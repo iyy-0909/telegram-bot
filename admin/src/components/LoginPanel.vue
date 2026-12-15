@@ -5,7 +5,7 @@
         <div class="product-mark">TG</div>
         <div>
           <h1 id="auth-title">Telegram 运营后台</h1>
-          <p>{{ mode === "login" ? "正常登录请输入用户名和密码" : "注册后由管理员分配功能和使用期限" }}</p>
+          <p>{{ mode === "login" ? "正常登录请输入用户名和密码" : "注册即开通免费版。按原文分发，每个目标频道每天发送一次广告。" }}</p>
         </div>
       </header>
 
@@ -40,7 +40,7 @@
             placeholder="4-24 位，以字母开头"
             clearable
           />
-          <div class="field-help">支持字母、数字和下划线，注册后不可修改。注册后由管理员分配功能和使用期限。</div>
+          <div class="field-help">支持字母、数字和下划线，注册后不可修改。</div>
         </el-form-item>
 
         <el-form-item v-else label="用户名" prop="loginUsername">

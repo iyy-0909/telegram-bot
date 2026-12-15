@@ -36,8 +36,9 @@
   <div v-else>
     <MainLayout
       :status="status.status"
-      :active-menu="activeMenu"
+      :active-menu="previewMenu || activeMenu"
       :allowed-menus="availableMenus"
+      :preview-menus="previewMenus"
       :current-user="currentUser"
       :logging-out="loggingOut"
       :request-actions="{ 'change-menu': handleMenuChange, 'logout': handleLogout }"
@@ -132,12 +133,14 @@
         :title="accessNotice"
         class="access-notice"
       />
-      <UserGuide :request-actions="{ 'navigate': handleMenuChange }" />
+      <UserGuide :allowed-menus="availableMenus" :request-actions="{ 'navigate': handleMenuChange }" />
     </div>
 
     <div v-if="activeMenu === 'user-access'">
       <UserAccessManagement />
     </div>
+    <MyPlan v-if="activeMenu === 'plan'" :key="currentUser.id" :api="myPlan" :user="currentUser"
+      v-model:focus-feature="planFocus" @updated="syncPlan" />
 
     <div v-if="activeMenu === 'accounts'">
       <AccountTable
@@ -345,6 +348,7 @@
 <script setup>
 import { ElMessage, ElMessageBox } from "element-plus"
 import { confirmAccountChange } from "../../frontend-shared/accountImpact.mjs"
+import { paidPreviews } from "../../frontend-shared/paidFeatures.mjs"
 import { taskName, needsSubscriptionCheck, taskChannels as normalizeChannelList, normalizeChannelInput, findListenerChannelConflict } from "../../frontend-shared/taskSetup.mjs"
 import { Loading } from "@element-plus/icons-vue"
 import { computed, defineAsyncComponent, ref, reactive, onMounted, onUnmounted } from "vue"
@@ -359,6 +363,8 @@ const SystemSettingsWorkspace = defineAsyncComponent(() => import("./components/
 const UserGuide = defineAsyncComponent(() => import("./components/UserGuide.vue"))
 import LoginPanel from "./components/LoginPanel.vue"
 const UserAccessManagement = defineAsyncComponent(() => import("./components/UserAccessManagement.vue"))
+const MyPlan = defineAsyncComponent(() => import("../../frontend-shared/MyPlan.vue"))
+import { myPlan } from "./api/userAccess"
 const ContentTemplateDialog = defineAsyncComponent(() => import("./components/ContentTemplateDialog.vue"))
 import { knownContentRuleTypes } from "./config/contentRuleSections"
 import {
@@ -613,6 +619,7 @@ const MENU_FEATURES = {
   "ai-settings": "ai_settings",
   settings: "system_settings",
   guide: "guide",
+  plan: "plan",
   "user-access": "user_management",
 }
 const FEATURE_DEPENDENCIES = {
@@ -620,7 +627,7 @@ const FEATURE_DEPENDENCIES = {
   clone_tasks: ["accounts", "bots"],
   notifications: ["accounts"],
 }
-const VALID_MENUS = ["home", "rules", "clone", "bots", "my-channels", "bulk-replace", "support", "accounts", "notifications", "alerts", "ai-settings", "settings", "guide", "user-access"]
+const VALID_MENUS = Object.keys(MENU_FEATURES)
 const VALID_CHANNEL_TABS = ["targets", "disabled", "sources", "collections", "search-bots"]
 
 function hasUsableAccess(user = currentUser.value) {
@@ -630,6 +637,7 @@ function hasUsableAccess(user = currentUser.value) {
 }
 
 function hasFeature(featureKey) {
+  if (featureKey === "plan") return currentUser.value?.role === "user"
   if (featureKey === "guide") return true
   if (featureKey === "user_management") return currentUser.value?.role === "admin"
   if (currentUser.value?.role === "admin") return true
@@ -644,6 +652,13 @@ function canOpenMenu(menu) {
 }
 
 const availableMenus = computed(() => VALID_MENUS.filter(canOpenMenu))
+const planFocus = ref("")
+const previewMenus = computed(() => {
+  const previews = paidPreviews(currentUser.value)
+  return VALID_MENUS.filter(menu => previews.some(feature => feature.key === MENU_FEATURES[menu]))
+})
+const previewMenu = computed(() => activeMenu.value === "plan"
+  && previewMenus.value.find(menu => MENU_FEATURES[menu] === planFocus.value))
 const contentProcessingEnabled = computed(() => (
   currentUser.value?.role === "admin" || currentUser.value?.plan_tier === "paid"
 ))
@@ -655,7 +670,7 @@ const accessNotice = computed(() => {
   if (currentUser.value?.role === "admin") return ""
   const state = String(currentUser.value?.access_state || "active").toLowerCase()
   if (state === "disabled") return "当前账号已停用，仅可查看使用教程，请联系管理员恢复使用。"
-  if (state === "expired") return "当前账号已超过使用期限，仅可查看使用教程，请联系管理员延长使用时间。"
+  if (state === "expired") return "账号已到期，请前往「我的套餐」申请续期。"
   if (["pending", "waiting"].includes(state)) return "当前账号尚待管理员授权，仅可查看使用教程，请联系管理员分配功能和使用期限。"
   if (!availableBusinessMenus.value.length) return "当前账号尚未开通业务功能，仅可查看使用教程，请联系管理员分配功能和使用期限。"
   return ""
@@ -1152,6 +1167,7 @@ let menuRetryOwner = null
 async function loadMenuData(menu, generation) {
   const isCurrent = () => isAuthGenerationCurrent(generation)
   if (!isCurrent()) return false
+  if (menu === "plan") return true
 
   if (menu === "home") {
     await Promise.all([loadStatus(), loadRuntimeDashboard()])
@@ -1210,6 +1226,11 @@ async function loadMenuData(menu, generation) {
 
 async function handleMenuChange(menu, options = {}) {
   const generation = getAuthGeneration()
+  planFocus.value = previewMenus.value.includes(menu) ? MENU_FEATURES[menu] : ""
+  if (planFocus.value) {
+    menu = "plan"
+    window.scrollTo(0, 0)
+  }
   if (!canOpenMenu(menu)) {
     if (!options.silent && currentUser.value && VALID_MENUS.includes(menu)) {
       ElMessage.warning("当前账号未开通该功能，请联系管理员授权")
@@ -3131,7 +3152,19 @@ function startRefreshTimers() {
   }
 }
 
+function syncPlan(user) {
+  if (user.id !== currentUser.value?.id) return
+  const previous = currentUser.value
+  currentUser.value = user
+  if (previous.available !== user.available || previous.plan_tier !== user.plan_tier) {
+    clearSessionData()
+    startRefreshTimers()
+    if (hasFeature("dashboard")) loadStatus().catch(() => {})
+  }
+}
+
 async function initializeAuthorizedApp(generation = getAuthGeneration()) {
+  if (currentUser.value?.access_state === "expired") activeMenu.value = "plan"
   const loaded = await handleMenuChange(activeMenu.value, { silent: true })
   if (!loaded || !isAuthGenerationCurrent(generation)) return false
   startRefreshTimers()
@@ -3175,7 +3208,7 @@ async function handleAccessRestricted(event) {
     }
     stopRefreshTimers()
     clearSessionData()
-    await handleMenuChange("guide", { silent: true })
+    await handleMenuChange("plan", { silent: true })
     if (!isAuthGenerationCurrent(generation)) return
     ElMessage.warning(message)
     return
