@@ -45,7 +45,7 @@
             type="button"
             class="channel-row"
             :aria-label="`查看${item.title || item.username || `频道 ${item.id}`}的详情`"
-            @click="emit('open', item.id)"
+            @click="openChannel(item, false)"
           >
             <span class="channel-avatar" aria-hidden="true">{{ avatarText(item) }}</span>
             <span class="channel-row-body">
@@ -64,6 +64,9 @@
             </span>
             <el-icon class="channel-chevron" aria-hidden="true"><ArrowRight /></el-icon>
           </button>
+          <div class="channel-tasks">
+            <ChannelTaskLink :channel="item" @open="openChannel(item, true)" />
+          </div>
           <div v-if="item.collected_bots?.length" class="channel-collections">
             <span class="collection-pair collection-labels"><span>收录机器人 ID</span><span>提交账号</span></span>
             <span v-for="record in item.collected_bots" :key="record.search_bot_id" class="collection-pair">
@@ -116,26 +119,32 @@
 
         <div class="detail-summary" aria-label="频道概况">
           <div><span>关联任务</span><strong>{{ overview?.tasks?.length || 0 }}</strong></div>
-          <div><span>运行中</span><strong>{{ runningCount }}</strong></div>
+          <div><span>运行中</span><strong>{{ canViewTasks ? runningTasks.length : '-' }}</strong></div>
           <div><span>收录机器人</span><strong>{{ collectedCount }}/{{ overview?.collections?.length || 0 }}</strong></div>
         </div>
 
-        <section class="detail-section">
-          <h2>任务与进度</h2>
+        <section ref="taskSection" class="detail-section channel-task-section">
+          <div class="section-heading">
+            <h2>任务与进度</h2>
+            <el-segmented v-if="canViewTasks" v-model="taskScope" aria-label="任务范围" :options="[
+              { label: '全部 ' + overview.tasks.length, value: 'all' },
+              { label: '运行中 ' + runningTasks.length, value: 'running' },
+            ]" />
+          </div>
           <div v-if="channel.status !== 'disabled' && (channel.username || channel.chat_id)" class="detail-actions">
             <request-button v-if="overview?.permissions?.listener_tasks" @click="emit('create-task', 'listener', channel)">新增监听</request-button>
             <request-button v-if="overview?.permissions?.clone_tasks" @click="emit('create-task', 'clone', channel)">新增克隆</request-button>
           </div>
           <p class="section-note">显示当前频道作为来源或目标的任务；累计发送量为整项任务的记录。</p>
-          <div v-if="overview?.tasks?.length" class="detail-list">
-            <article v-for="task in overview.tasks" :key="`${task.type}-${task.id}`" class="detail-list-item task-item">
+          <div v-if="visibleTasks.length" class="detail-list">
+            <article v-for="task in visibleTasks" :key="`${task.type}-${task.id}`" class="detail-list-item task-item">
               <div class="item-main">
                 <span class="item-icon" aria-hidden="true">{{ task.type === 'clone' ? '克' : '听' }}</span>
                 <div class="item-text">
                   <strong>{{ task.name }}</strong>
-                  <span>{{ task.type === 'clone' ? '克隆任务' : '监听任务' }} · {{ task.roles.includes('target') ? '目标频道' : '来源频道' }}</span>
+                  <span>{{ task.type === 'clone' ? '克隆' : '监听' }} #{{ task.id }} · {{ taskRoleText(task) }}</span>
                 </div>
-                <StatusPill :status="task.status" :label="taskStatus(task)" />
+                <StatusPill :status="task.runtime_status || task.status" :label="task.runtime_label || taskStatus(task)" />
               </div>
               <div class="item-detail">
                 <span>发送 Bot：{{ task.bot_name || '按目标频道绑定' }}</span>
@@ -147,8 +156,10 @@
               <request-button plain size="small" @click="emit('open-task', task)">查看任务</request-button>
             </article>
           </div>
+          <EmptyState v-else-if="!canViewTasks" title="当前账号无权查看任务" text="" />
+          <EmptyState v-else-if="taskScope === 'running'" title="该频道暂无运行中的任务" text="" />
           <EmptyState v-else title="暂无关联任务" text="在监听或克隆任务中选择此频道后，会显示在这里。" />
-          <p v-if="restrictedTasks" class="permission-note">当前账号无权查看部分任务，任务数量仅统计有权限查看的部分。</p>
+          <p v-if="canViewTasks && restrictedTasks" class="permission-note">仅统计有权限查看的任务。</p>
         </section>
 
         <section class="detail-section">
@@ -206,13 +217,14 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ArrowRight, CopyDocument, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import EmptyState from './EmptyState.vue'
 import StatusPill from './StatusPill.vue'
 import { formatDate } from '../utils/format'
-import { botIdentifier, channelLabels, memberCountText, missingSubmitterLabel, submitterIdentifier } from '../../../frontend-shared/channelCard.mjs'
+import { botIdentifier, channelLabels, memberCountText, missingSubmitterLabel, runningChannelTasks, submitterIdentifier, taskRoleText } from '../../../frontend-shared/channelCard.mjs'
+import ChannelTaskLink from '../../../frontend-shared/ChannelTaskLink.vue'
 import { copyText } from '../../../frontend-shared/clipboard.mjs'
 
 const props = defineProps({
@@ -250,7 +262,18 @@ const visibleChannels = computed(() => props.items.filter((item) => {
   const rightTime = Date.parse(right.last_content_at || right.updated_at || right.last_check_at || '') || 0
   return rightTime - leftTime || Number(right.id) - Number(left.id)
 }))
-const runningCount = computed(() => (props.overview?.tasks || []).filter(task => task.status === 'running' || task.worker_running).length)
+const taskScope = ref('all')
+const taskSection = ref(null)
+const runningTasks = computed(() => runningChannelTasks(props.overview))
+const visibleTasks = computed(() => taskScope.value === 'running' ? runningTasks.value : props.overview?.tasks || [])
+const canViewTasks = computed(() => props.overview?.permissions?.listener_tasks || props.overview?.permissions?.clone_tasks)
+function openChannel(item, runningOnly) {
+  taskScope.value = runningOnly ? 'running' : 'all'
+  emit('open', item.id)
+}
+watch(taskSection, section => {
+  if (section && taskScope.value === 'running') section.scrollIntoView({ block: 'start' })
+}, { flush: 'post' })
 const collectedCount = computed(() => (props.overview?.collections || []).filter(row => row.collection_status === 'collected' && row.block_status !== 'blocked').length)
 const restrictedTasks = computed(() => props.overview && (!props.overview.permissions?.listener_tasks || !props.overview.permissions?.clone_tasks))
 
@@ -318,6 +341,13 @@ function recordTag(record) {
 .channel-entry { border-bottom: 1px solid var(--border); }
 .channel-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 88px; padding: 10px 16px; border: 0; background: var(--panel); color: var(--text); text-align: left; font: inherit; }
 .channel-row:hover { background: var(--bg); }
+.channel-tasks { display: flex; align-items: center; margin: 0 16px 2px 72px; min-height: 40px; }
+.channel-entry .channel-row { padding-bottom: 2px; }
+.channel-task-section { scroll-margin-top: 80px; }
+.channel-task-section .section-heading { flex-wrap: wrap; margin-bottom: 14px; }
+.channel-task-section h2 { margin: 0; }
+.channel-task-section .el-segmented { min-height: 40px; }
+.task-item .item-detail { overflow-wrap: anywhere; }
 .channel-avatar { display: inline-flex; flex: 0 0 50px; align-items: center; justify-content: center; width: 50px; height: 50px; border-radius: 50%; background: var(--primary); color: white; font-size: 20px; font-weight: 700; }
 .channel-row-body { display: block; min-width: 0; }
 .channel-row-top, .channel-row-bottom { display: flex; align-items: center; justify-content: space-between; gap: 9px; }
@@ -366,7 +396,7 @@ function recordTag(record) {
 .item-main :deep(.el-tag), .bot-item :deep(.el-tag), .collection-item :deep(.el-tag) { flex: 0 0 auto; }
 .item-detail { display: grid; gap: 3px; margin: 9px 0 8px 48px; color: var(--muted); font-size: 12px; }
 .item-error, .item-text .item-error { color: var(--danger); overflow-wrap: anywhere; }
-.task-item > :deep(.el-button) { margin-left: 48px; }
+.task-item > :deep(.el-button) { margin-left: 48px; min-height: 40px; padding-inline: 14px; }
 .channel-facts dl { margin: 0 0 16px; }
 .channel-facts dl div { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--border); font-size: 13px; }
 .channel-facts dt { flex: 0 0 auto; color: var(--muted); }

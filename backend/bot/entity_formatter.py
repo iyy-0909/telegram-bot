@@ -10,9 +10,11 @@ from bot.link_rules import (
     ACTION_KEEP,
     ACTION_REPLACE,
     ACTION_TARGET_LINK,
+    VISIBLE_URL,
     find_target_message_url,
     get_link_rules,
     get_rule_key_for_url,
+    normalize_channel_key,
 )
 from db.crud_templates import get_contact_rule_config
 
@@ -169,6 +171,8 @@ def build_text_edits(old_text: str, new_text: str):
 
 
 def map_range_by_diff(old_text: str, new_text: str, start: int, end: int):
+    if old_text == new_text:
+        return (start, end) if start < end else None
     matcher = SequenceMatcher(None, old_text or "", new_text or "", autojunk=False)
     segments = []
     touched_replace = False
@@ -454,15 +458,29 @@ def map_range_after_deletions(start: int, end: int, delete_ranges):
     return new_start, new_end
 
 
-def resolve_link_action(task, target, rules, url):
-    rule_key, parsed = get_rule_key_for_url(url, task, target)
+def _source_keys(message):
+    # A public channel may also use private /c/ links to the same posts.
+    chat_id = getattr(message, "chat_id", None)
+    username = getattr(getattr(message, "chat", None), "username", None)
+    return {normalize_channel_key(key) for key in (chat_id, username) if key}
+
+
+def resolve_link_action(task, target, rules, url, source_keys=()):
+    rule_key, parsed = get_rule_key_for_url(url, task, target, source_keys)
+    if "unmatched_action" in rules:
+        if rule_key == "source_message_link":
+            mapped = find_target_message_url(task, parsed["message_id"], target)
+            if mapped:
+                return ACTION_TARGET_LINK, mapped, rule_key
+        return rules["unmatched_action"], "", rule_key
+
     action = rules.get(rule_key, ACTION_DOWNGRADE)
     resolved_url = ""
 
     if action == ACTION_TARGET_LINK:
         if parsed.get("kind") == "message_link":
             resolved_url = find_target_message_url(
-                getattr(task, "id", None),
+                task,
                 parsed.get("message_id"),
                 target,
             )
@@ -538,7 +556,7 @@ def _rewrite_matching_anchors(
     return anchor_pattern.sub(replace_anchor, html_text or ""), matched
 
 
-def _replace_first_visible_text(html_text, label, replacement):
+def _replace_first_visible_text(html_text, label, replacement, *, exact_url=False):
     if not label:
         return html_text or "", False
 
@@ -559,7 +577,12 @@ def _replace_first_visible_text(html_text, label, replacement):
             continue
 
         for needle in (escaped_label, label):
-            position = part.find(needle)
+            if exact_url:
+                position = next(
+                    (m.start() for m in VISIBLE_URL.finditer(part) if m.group() == needle), -1
+                )
+            else:
+                position = part.find(needle)
             if position < 0:
                 continue
             parts[index] = (
@@ -846,18 +869,122 @@ def _normalize_one_contact_anchor_line(html_text, item):
     )
 
 
-def restore_source_links_as_html(source, processed_html: str, task=None, target=None):
+def _post_links(text, entities):
+    """Use original Telegram ranges, including repeated labels and hidden links."""
+    links = []
+    for entity in entities:
+        if is_link_entity(entity):
+            start, end = entity_to_py_range(text, entity)
+            url = link_entity_url(text, entity)
+            if url and start < end:
+                links.append((start, end, url))
+    for match in VISIBLE_URL.finditer(text):
+        if not any(a < match.end() and b > match.start() for a, b, _ in links):
+            links.append((*match.span(), match.group()))
+    return sorted(links)
+
+
+def _post_link_edits(original, processed, entities, task, target, rules, source_keys):
+    parts, links = [], []
+    cursor = 0
+    offset = 0
+    for start, end, url in _post_links(original, entities):
+        span = map_range_by_diff(original, processed, start, end)
+        if not span or span[0] < cursor or processed[slice(*span)] != original[start:end]:
+            continue
+        action, mapped, _ = resolve_link_action(task, target, rules, url, source_keys)
+        before = processed[cursor:span[0]]
+        parts.append(before)
+        offset += utf16_len(before)
+        cursor = span[1]
+        if action == ACTION_DELETE:
+            continue
+        label = original[start:end]
+        if mapped and (label == url or VISIBLE_URL.fullmatch(label)):
+            label = mapped
+        length = utf16_len(label)
+        parts.append(label)
+        links.append({"offset": offset, "length": length, "url": mapped or url, "type": "text_link"})
+        offset += length
+    parts.append(processed[cursor:])
+    return "".join(parts), links
+
+
+def _post_links_html(source, html, task, target, rules, cleaned_text):
+    message = pick_source_message(source)
+    original = get_message_text(message)
+    entities = get_message_entities(message)
+    source_keys = _source_keys(message)
+    # Unchanged HTML-escaped body: use exact offsets, not a label search.
+    body = original if cleaned_text is None else cleaned_text
+    if html == escape(body):
+        text, links = _post_link_edits(original, body, entities, task, target, rules, source_keys)
+        return render_bot_entities_as_html(text, links)
+
+    contact = None
+    if cleaned_text is None and getattr(task, "remove_contact_lines", True):
+        contact = get_contact_rule_config(
+            getattr(task, "selected_contact_template_group_id", None),
+            owner_user_id=getattr(task, "owner_user_id", None),
+        )
+    missing = []
+    for start, end, url in _post_links(original, entities):
+        if cleaned_text is not None:
+            span = map_range_by_diff(original, cleaned_text, start, end)
+            if not span or cleaned_text[slice(*span)] != original[start:end]:
+                continue
+        if contact:
+            from bot.content_processor import should_remove_line
+            line = original[original.rfind("\n", 0, start) + 1:].split("\n", 1)[0]
+            if should_remove_line(VISIBLE_URL.sub(" ", line), contact):
+                continue
+        label = original[start:end]
+        action, mapped, _ = resolve_link_action(task, target, rules, url, source_keys)
+        final_url = mapped or url
+        if mapped and (label == url or VISIBLE_URL.fullmatch(label)):
+            label = mapped
+        anchor = "" if action == ACTION_DELETE else (
+            f'<a href="{escape(final_url, quote=True)}">{escape(label)}</a>'
+        )
+        # AI can rewrite a label while keeping the href. Never match a
+        # different (e.g. footer) anchor merely because it has the same label.
+        matched = False
+
+        def replace_anchor(match):
+            nonlocal matched
+            if matched or _anchor_href(match.group()) != url:
+                return match.group()
+            matched = True
+            return anchor
+
+        # The model receives plain source labels but may also see pre-existing
+        # template anchors with the same destination. Prefer the source text.
+        raw = original[start:end]
+        html, matched = _replace_first_visible_text(
+            html, raw, anchor, exact_url=bool(VISIBLE_URL.fullmatch(raw)),
+        )
+        if not matched:
+            html = re.sub(r"<a\b[^>]*>.*?</a>", replace_anchor, html, flags=re.I | re.S)
+        if not matched and anchor:
+            missing.append(anchor)
+    result = "\n".join([html.rstrip(), *missing]).strip()
+    return result if html_to_plain_text(result).strip() else ""
+
+
+def restore_source_links_as_html(source, processed_html: str, task=None, target=None, *, cleaned_text=None):
     """Restore source hidden links after AI changed text positions.
 
     Link-template actions are still honored. Kept links are reattached by their
     exact visible label; links omitted by AI are appended in a compact list.
     """
+    selected_group_id = getattr(task, "selected_link_template_group_id", None) if task else None
+    rules = get_link_rules(selected_group_id)
+    if rules and "unmatched_action" in rules:
+        return _post_links_html(source, processed_html or "", task, target, rules, cleaned_text)
     link_items = extract_source_link_items(source)
     if not link_items:
         return processed_html or ""
 
-    selected_group_id = getattr(task, "selected_link_template_group_id", None) if task else None
-    rules = get_link_rules(selected_group_id)
     remove_source_contacts = bool(
         task and getattr(task, "remove_contact_lines", True)
     )
@@ -1026,12 +1153,14 @@ def restore_source_links_as_html(source, processed_html: str, task=None, target=
     return restored_html
 
 
-def apply_link_rules_to_text(original_text: str, processed_text: str, entities, task=None, target=None):
+def apply_link_rules_to_text(original_text: str, processed_text: str, entities, task=None, target=None, source_keys=()):
     selected_group_id = getattr(task, "selected_link_template_group_id", None) if task else None
     rules = get_link_rules(selected_group_id)
 
     if not rules:
         return processed_text or "", None
+    if "unmatched_action" in rules:
+        return _post_link_edits(original_text, processed_text, entities or [], task, target, rules, source_keys)
 
     task_id = getattr(task, "id", None) if task else None
     link_entity_count = sum(1 for entity in entities or [] if is_link_entity(entity))
@@ -1215,6 +1344,7 @@ def format_prepared_text(source, processed_text: str, task=None, target=None):
             original_entities,
             task=task,
             target=target,
+            source_keys=_source_keys(message),
         )
         text_edits = build_text_edits(original_text, plain_text)
 

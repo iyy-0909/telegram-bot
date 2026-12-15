@@ -95,6 +95,7 @@
 </template>
 
 <script setup>
+import { linkSummary } from "../../../frontend-shared/linkRules.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, reactive, ref, watch } from "vue"
@@ -118,7 +119,7 @@ const sectionRegistry = [
   { key: "contact", title: "联系方式配置", subtitle: "手机号、链接、用户名和关键词删除", types: ["contact"] },
   { key: "filter", title: "关键词过滤配置", subtitle: "任务可选择的通用过滤关键词", types: ["filter"] },
   { key: "content", title: "内容模板", subtitle: "头部、正文和底部内容", types: ["head", "body", "footer"] },
-  { key: "link", title: "链接配置", subtitle: "链接保留、替换和删除动作", types: ["link"] },
+  { key: "link", title: "链接配置", subtitle: "将源频道帖子链接替换为对应的目标帖链接", types: ["link"] },
 ]
 
 const sendForm = reactive({
@@ -193,8 +194,7 @@ function ruleSummary(rule) {
     return `已配置 ${count} 个关键词`
   }
   if (rule.type === "link") {
-    const config = parseJson(contents[0])
-    return `已配置 ${Object.keys(config).filter((key) => !key.endsWith("_replacement")).length} 类链接`
+    return linkSummary(contents[0])
   }
   if (rule.type === "filter") {
     const count = contents.flatMap((content) => content.split(/\r?\n/).filter((item) => item.trim())).length

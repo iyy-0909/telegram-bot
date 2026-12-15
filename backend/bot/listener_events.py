@@ -253,6 +253,7 @@ def add_listener_send_event(
     grouped_id=None,
     source_message_url="",
     target_message_url="",
+    album_source_ids="",
     status="success",
     message="",
     error="",
@@ -290,6 +291,8 @@ def add_listener_send_event(
         elif event.owner_user_id is None:
             event.owner_user_id = owner_user_id
 
+        if album_source_ids:
+            event.album_source_ids = album_source_ids
         event.created_at = datetime.utcnow()
         apply_event_fields(
             event,

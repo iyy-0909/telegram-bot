@@ -87,6 +87,7 @@
                     {{ activityLabels[row.update_status] || activityLabels.unknown }}
                   </span>
                 </el-tooltip>
+                <ChannelTaskLink :channel="row" @open="openChannelSubmissionStatus(row, 'running')" />
               </div>
               <div v-if="row.collected_bots?.length" class="channel-card__collections">
                 <div class="channel-card__pair channel-card__label">
@@ -247,37 +248,63 @@
         </el-tag>
       </div>
 
-      <el-tabs v-model="detailTab">
+      <el-tabs v-model="detailTab" @tab-change="loadDetailTab">
         <el-tab-pane label="收录状态" name="submissions" />
         <el-tab-pane label="关联任务" name="tasks" />
       </el-tabs>
-      <div v-if="detailTab === 'tasks'" v-loading="submissionStatusLoading">
-        <el-alert v-if="taskLoadError" type="error" :title="taskLoadError" :closable="false" />
+      <div v-if="detailTab === 'tasks'">
+        <el-skeleton v-if="taskLoading" :rows="3" animated aria-label="正在加载关联任务" />
+        <div v-else-if="taskLoadError" class="task-entry">
+          <el-alert type="error" :title="taskLoadError" :closable="false" />
+          <request-button @click="loadDetailTab('tasks')">重试</request-button>
+        </div>
         <template v-else-if="overview">
-          <div v-if="submissionStatusChannel.status !== 'disabled'" class="task-entry">
-            <request-button v-if="overview.permissions.listener_tasks" type="primary" plain @click="createForChannel('listener')">新增监听</request-button>
-            <request-button v-if="overview.permissions.clone_tasks" type="primary" plain @click="createForChannel('clone')">新增克隆</request-button>
+          <div class="task-entry">
+            <el-segmented v-model="taskScope" aria-label="任务范围" :options="[
+              { label: '全部 ' + overview.tasks.length, value: 'all' },
+              { label: '运行中 ' + runningTasks.length, value: 'running' },
+            ]" />
+            <template v-if="submissionStatusChannel.status !== 'disabled'">
+              <request-button v-if="overview.permissions.listener_tasks" type="primary" plain @click="createForChannel('listener')">新增监听</request-button>
+              <request-button v-if="overview.permissions.clone_tasks" type="primary" plain @click="createForChannel('clone')">新增克隆</request-button>
+            </template>
           </div>
-          <TableSearch v-model="taskKeyword" label="搜索关联任务" placeholder="搜索任务 / 源频道 / Bot" :count="filteredRelatedTasks.length" :total="overview.tasks.length" />
-          <el-table :data="filteredRelatedTasks" border stripe max-height="390" :empty-text="taskKeyword ? '没有匹配的关联任务' : '暂无可查看的关联任务'">
-            <el-table-column label="任务" min-width="190" show-overflow-tooltip>
-              <template #default="{ row }">{{ row.type === "clone" ? "克隆" : "监听" }} #{{ row.id }} · {{ row.name }}</template>
+          <p v-if="!overview.permissions.clone_tasks || !overview.permissions.listener_tasks" class="task-permissions">
+            {{ overview.permissions.clone_tasks || overview.permissions.listener_tasks ? '仅统计有权限查看的任务' : '当前账号无权查看任务' }}
+          </p>
+          <TableSearch v-model="taskKeyword" label="搜索关联任务" placeholder="搜索任务 / 源频道 / Bot" :count="filteredRelatedTasks.length" :total="scopedTasks.length" />
+          <el-table class="channel-task-table" :data="filteredRelatedTasks" border stripe max-height="390" :empty-text="taskEmptyText">
+            <el-table-column label="任务" :min-width="isNarrow ? 118 : 164" :show-overflow-tooltip="!isNarrow">
+              <template #default="{ row }">
+                <div :class="{ 'task-compact': isNarrow }">
+                  {{ row.type === "clone" ? "克隆" : "监听" }} #{{ row.id }} · {{ row.name }}
+                  <template v-if="isNarrow">
+                    <span>{{ taskRoleText(row) }} · 已发 {{ row.sent_count }} 条</span>
+                    <span>{{ row.bot_name || (row.bot_id ? '#' + row.bot_id : '按频道绑定') }}</span>
+                    <StatusTag :status="row.runtime_status || row.status" :labels="taskLabels(row)" />
+                  </template>
+                </div>
+              </template>
             </el-table-column>
-            <el-table-column label="频道角色" width="110">
-              <template #default="{ row }">{{ row.roles.map(role => role === 'source' ? '源' : '目标').join(' / ') }}</template>
+            <el-table-column v-if="!isNarrow" label="频道角色" width="108" show-overflow-tooltip>
+              <template #default="{ row }">{{ taskRoleText(row) }}</template>
             </el-table-column>
-            <el-table-column label="任务状态" width="116" align="center">
-              <template #default="{ row }"><StatusTag :status="row.status" /></template>
+            <el-table-column v-if="!isNarrow" label="任务状态" width="108" align="center">
+              <template #default="{ row }"><StatusTag :status="row.runtime_status || row.status" :labels="taskLabels(row)" /></template>
             </el-table-column>
-            <el-table-column label="累计发送" prop="sent_count" width="94" align="center" />
-            <el-table-column label="分发 Bot" min-width="138" show-overflow-tooltip>
+            <el-table-column v-if="!isNarrow" label="累计发送" prop="sent_count" width="94" align="center" />
+            <el-table-column v-if="!isNarrow" label="分发 Bot" min-width="108" show-overflow-tooltip>
               <template #default="{ row }">{{ row.bot_name || (row.bot_id ? '#' + row.bot_id : '按频道绑定') }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="92" fixed="right">
+            <el-table-column label="操作" width="108" fixed="right" align="center">
               <template #default="{ row }"><request-button size="small" @click="emit('open-task', row)">查看任务</request-button></template>
             </el-table-column>
           </el-table>
         </template>
+      </div>
+      <div v-else-if="submissionLoadError" class="task-entry">
+        <el-alert type="error" :title="submissionLoadError" :closable="false" />
+        <request-button @click="loadDetailTab('submissions')">重试</request-button>
       </div>
       <template v-else>
       <TableSearch v-model="submissionKeyword" label="搜索频道提交状态" placeholder="搜索机器人 / 提交账号 / 审核或收录状态" :count="filteredChannelSubmissions.length" :total="channelSubmissionRows.length" />
@@ -522,7 +549,8 @@
 
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
-import { activityLabels, botIdentifier, channelLabels, channelsForTab, collectionSearchValues, memberCountText, missingSubmitterLabel, submitterIdentifier } from '../../../frontend-shared/channelCard.mjs'
+import { activityLabels, botIdentifier, channelLabels, channelsForTab, collectionSearchValues, memberCountText, missingSubmitterLabel, runningChannelTasks, submitterIdentifier, taskRoleText } from '../../../frontend-shared/channelCard.mjs'
+import ChannelTaskLink from '../../../frontend-shared/ChannelTaskLink.vue'
 
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
@@ -646,8 +674,19 @@ const filteredCloneChannels = computed(() => searchRows(cloneChannels.value, clo
 const detailTab = ref("submissions")
 const overview = ref(null)
 const taskLoadError = ref("")
+const submissionLoadError = ref("")
+const taskLoading = ref(false)
+const taskScope = ref("all")
+let detailRequest = 0
 const taskKeyword = ref("")
-const filteredRelatedTasks = computed(() => searchRows(overview.value?.tasks || [], taskKeyword.value, "tasks", row => [row.bot_name]))
+const runningTasks = computed(() => runningChannelTasks(overview.value))
+const scopedTasks = computed(() => taskScope.value === "running" ? runningTasks.value : overview.value?.tasks || [])
+const filteredRelatedTasks = computed(() => searchRows(scopedTasks.value, taskKeyword.value, "tasks", row => [row.bot_name, row.runtime_label]))
+const taskEmptyText = computed(() => taskKeyword.value.trim() ? "没有匹配的关联任务"
+  : taskScope.value === "running" ? "该频道暂无运行中的任务" : "暂无可查看的关联任务")
+function taskLabels(row) {
+  return row.runtime_label ? { [row.runtime_status]: row.runtime_label } : {}
+}
 const submissionKeyword = ref("")
 const filteredChannelSubmissions = computed(() => searchRows(channelSubmissionRows.value, submissionKeyword.value, "submissions"))
 const emptyFilters = () => ({
@@ -763,26 +802,41 @@ function openChannelSubmit(row, bot = null) {
   return searchBotPanelRef.value.openSubmitForChannel(row, bot)
 }
 
-async function openChannelSubmissionStatus(row) {
+function openChannelSubmissionStatus(row, scope = "all") {
   taskKeyword.value = ""
-  detailTab.value = "submissions"
+  taskScope.value = scope
+  detailTab.value = scope === "running" ? "tasks" : "submissions"
   overview.value = null
-  taskLoadError.value = ""
   submissionKeyword.value = ""
   submissionStatusChannel.value = row
   channelSubmissionRows.value = []
   submissionStatusDialogVisible.value = true
-  submissionStatusLoading.value = true
+  return loadDetailTab(detailTab.value)
+}
 
-  const [submissions, tasks] = await Promise.allSettled([
-    getSearchBotSubmissions({ my_channel_id: row.id }), getChannelOverview(row.id),
-  ])
-  if (submissionStatusChannel.value?.id !== row.id) return
-  if (submissions.status === "fulfilled") channelSubmissionRows.value = submissions.value.data.items || []
-  else ElMessage.error(readError(submissions.reason, "加载频道提交状态失败"))
-  if (tasks.status === "fulfilled") overview.value = tasks.value.data
-  else taskLoadError.value = readError(tasks.reason, "加载关联任务失败")
-  submissionStatusLoading.value = false
+async function loadDetailTab(tab) {
+  const request = ++detailRequest
+  const row = submissionStatusChannel.value
+  const tasks = tab === "tasks"
+  taskLoading.value = tasks
+  submissionStatusLoading.value = !tasks
+  taskLoadError.value = submissionLoadError.value = ""
+  try {
+    const { data } = tasks ? await getChannelOverview(row.id) : await getSearchBotSubmissions({ my_channel_id: row.id })
+    if (request !== detailRequest) return
+    if (tasks) {
+      overview.value = data
+      row.running_task_count = data.permissions.listener_tasks || data.permissions.clone_tasks ? runningTasks.value.length : null
+    } else {
+      channelSubmissionRows.value = data.items || []
+    }
+  } catch (error) {
+    if (request !== detailRequest) return
+    if (tasks) taskLoadError.value = readError(error, "加载关联任务失败")
+    else submissionLoadError.value = readError(error, "加载频道提交状态失败")
+  } finally {
+    if (request === detailRequest) taskLoading.value = submissionStatusLoading.value = false
+  }
 }
 
 function createForChannel(type) {
@@ -1234,7 +1288,14 @@ function readError(error, fallback) {
 </script>
 
 <style scoped>
-.task-entry { display: flex; gap: 8px; margin-bottom: 12px; }
+.task-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.task-entry .el-segmented { margin-right: auto; }
+.task-entry :deep(.el-button) { margin: 0; }
+.task-permissions, .task-compact > span { color: var(--el-text-color-regular); font-size: 12px; }
+.task-compact { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 4px; overflow-wrap: anywhere; white-space: normal; }
+.task-compact > span { max-width: 100%; }
+.submission-dialog-heading strong { overflow-wrap: anywhere; }
+.channel-card__summary :deep(.channel-task-link) { margin-left: auto; }
 .page {
   display: flex;
   flex-direction: column;
@@ -1423,10 +1484,16 @@ function readError(error, fallback) {
   .actions > .el-button:last-child { grid-column: 1 / -1; }
 }
 
+@media (max-width: 900px) {
+  .channel-task-table :deep(.el-button) { min-height: 40px; }
+}
 @media (max-width: 520px) {
+  .task-entry .el-segmented { width: 100%; min-height: 40px; }
+  .task-entry :deep(.el-button) { flex: 1; min-height: 40px; }
   .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .channel-card { padding: 12px; }
   .channel-card__summary { column-gap: 10px; }
+  .channel-card__summary :deep(.channel-task-link) { margin-left: 0; }
   .channel-card__pair, .channel-card__details { column-gap: 10px; }
   .channel-card__details { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
   .channel-card__actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }

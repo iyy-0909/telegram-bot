@@ -40,3 +40,11 @@ export function collectionSearchValues(channel) {
 export function channelsForTab(channels, disabled) {
   return channels.filter(channel => (channel.status === "disabled") === disabled)
 }
+
+export function runningChannelTasks(overview) {
+  return (overview?.tasks || []).filter(task => task.is_running === true)
+}
+
+export function taskRoleText(task) {
+  return task.roles.map(role => role === "source" ? "源频道" : "目标频道").join(" / ")
+}

@@ -106,6 +106,7 @@ class PlanEditionTests(unittest.TestCase):
                 "footer": "尾注",
                 "remove_contact_lines": True,
                 "filter_qr_code": True,
+                "filter_dates_holidays": True,
                 "ai_rewrite_enabled": True,
                 "use_random_head": True,
             },
@@ -116,6 +117,8 @@ class PlanEditionTests(unittest.TestCase):
         self.assertEqual(constrained["footer"], "")
         self.assertFalse(constrained["remove_contact_lines"])
         self.assertFalse(constrained["filter_qr_code"])
+        self.assertFalse(constrained["filter_dates_holidays"])
+        self.assertNotIn("listen_required_keywords", constrained)
         self.assertFalse(constrained["ai_rewrite_enabled"])
         self.assertFalse(constrained["use_random_head"])
 
@@ -139,6 +142,7 @@ class PlanEditionTests(unittest.TestCase):
                 ),
                 CloneTask(
                     owner_user_id=free_user_id,
+                    filter_dates_holidays=True,
                     name="clone",
                     source_channel="@source",
                     target_channels='["@target"]',
@@ -169,6 +173,7 @@ class PlanEditionTests(unittest.TestCase):
             listener = db.query(ListenerTask).filter(ListenerTask.owner_user_id == free_user_id).one()
             clone = db.query(CloneTask).filter(CloneTask.owner_user_id == free_user_id).one()
             other = db.query(ListenerTask).filter(ListenerTask.owner_user_id == other_user_id).one()
+            self.assertFalse(clone.filter_dates_holidays)
             for task in (listener, clone):
                 self.assertEqual(task.blocked_keywords, "[]")
                 self.assertEqual(task.replace_words, "{}")

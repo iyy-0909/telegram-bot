@@ -3,6 +3,7 @@ import re
 from html import escape, unescape
 
 from bot.logger import logger
+from bot.link_rules import VISIBLE_URL, get_link_rules
 from db.crud_templates import get_contact_rule_config, get_filter_keywords, pick_template_content
 
 
@@ -186,14 +187,14 @@ def compact_blank_lines(text: str) -> str:
     return "\n".join(result_lines).strip()
 
 
-def remove_contact_lines(text: str, config=None) -> str:
+def remove_contact_lines(text: str, config=None, *, preserve_links=False) -> str:
     if not text:
         return ""
 
     clean_lines = [
         line
         for line in text.splitlines()
-        if not should_remove_line(line, config)
+        if not should_remove_line(VISIBLE_URL.sub(" ", line) if preserve_links else line, config)
     ]
     return compact_blank_lines("\n".join(clean_lines))
 
@@ -597,18 +598,23 @@ def process_content(raw_text: str, task, apply_templates: bool = True):
         return blocked_keyword_result(text, matched_keyword, "before_cleanup")
 
     remove_contact_content = bool(getattr(task, "remove_contact_lines", True))
+    preserve_links = False
     if remove_contact_content:
         before_contact_cleanup = text
         contact_rule_config = get_contact_rule_config(
             getattr(task, "selected_contact_template_group_id", None),
             owner_user_id=getattr(task, "owner_user_id", None),
         )
-        text = remove_contact_lines(text, contact_rule_config)
+        # Link destinations depend on the target, which is not yet known here.
+        if VISIBLE_URL.search(text):
+            rules = get_link_rules(getattr(task, "selected_link_template_group_id", None))
+            preserve_links = bool(rules and "unmatched_action" in rules)
+        text = remove_contact_lines(text, contact_rule_config, preserve_links=preserve_links)
         contact_cleanup_changed = text != before_contact_cleanup
     else:
         contact_cleanup_changed = False
 
-    if remove_contact_content:
+    if remove_contact_content and not preserve_links:
         before_url_cleanup = text
         text = remove_standalone_url_lines(text)
         url_cleanup_changed = text != before_url_cleanup
@@ -690,6 +696,9 @@ async def process_content_async(raw_text: str, task):
     result = process_content(raw_text, task, apply_templates=False)
     if result.get("blocked"):
         return result
+    # Only links surviving the user's cleanup rules may be recovered after AI.
+    if getattr(task, "selected_link_template_group_id", None):
+        result["_link_source_text"] = result["text"]
 
     from bot.grok_rewriter import is_rewrite_enabled, rewrite_text
 
@@ -779,6 +788,7 @@ async def process_content_async(raw_text: str, task):
 
     final_html = trim_to_telegram_limit(sanitize_template_html(rewritten))
     return {
+        "_link_source_text": result.get("_link_source_text"),
         "blocked": False,
         "text": final_html,
         "plain_text": strip_html_tags(final_html),

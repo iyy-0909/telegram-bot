@@ -189,6 +189,40 @@ class DeliveryReliabilityTests(unittest.IsolatedAsyncioTestCase):
         stopped.assert_called_once_with(task.id)
         send.assert_not_awaited()
 
+    async def test_dates_and_later_album_caption_filter_without_stopping_clone(self):
+        async def messages(*args, **kwargs):
+            for mid, caption, group in (
+                (1, "12.1 特惠", None), (2, "今晚见", 22), (3, "春节快乐", 22),
+                (4, "今天正常营业", None),
+            ):
+                yield SimpleNamespace(id=mid, message=caption, grouped_id=group)
+
+        self.client.iter_messages = messages
+        self.clone.filter_dates_holidays = True
+        self.clone.enable_listener = False
+        with self.sessions.begin() as db:
+            db.merge(self.clone)
+        with (
+            patch.object(cloner, "process_content_async", return_value={"text": "今天正常营业"}) as process,
+            patch.object(cloner, "send_to_targets", return_value=True) as send,
+            patch.object(cloner, "notify_task_event"),
+            patch.object(cloner, "update_my_channel_clone_status"),
+            patch.object(cloner, "update_clone_progress") as progress,
+            patch.object(cloner, "update_clone_task"),
+            patch.object(cloner, "wait_clone_limit_for_next_item", return_value=False),
+        ):
+            await cloner.clone_task(self.clone)
+        process.assert_awaited_once()
+        send.assert_awaited_once()
+        self.assertEqual(send.await_args.args[3], 4)
+        self.assertEqual([c.args[1] for c in progress.call_args_list], [1, 3, 4])
+        with self.sessions() as db:
+            events = db.query(cloner.CloneSendEvent).all()
+            self.assertCountEqual([e.source_message_id for e in events], [1, 1, 3, 3])
+            for event in events:
+                self.assertEqual(event.status, "filtered")
+                self.assertIn("12.1" if event.source_message_id == 1 else "春节", event.message)
+
     async def test_clone_cursor_does_not_jump_past_failure(self):
         async def messages(*args, **kwargs):
             for mid in (1, 2, 3):

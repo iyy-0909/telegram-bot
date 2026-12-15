@@ -268,7 +268,7 @@ from db.crud_my_channels import (
     set_my_channel_check_result,
     update_my_channel,
 )
-from db.channel_overview import get_channel_overview
+from db.channel_overview import channel_task_activity, get_channel_overview
 from db.crud_search_bots import (
     create_search_bot,
     create_submission,
@@ -1197,6 +1197,7 @@ class CloneTaskCreate(BaseModel):
     bot_id: Optional[int] = None
 
     clone_limit: int = 100
+    filter_dates_holidays: bool = False
     start_message_url: str = ""
     end_message_url: str = ""
     single_delay: int = 3
@@ -1243,6 +1244,7 @@ class CloneTaskUpdate(BaseModel):
     bot_id: Optional[int] = None
 
     clone_limit: Optional[int] = None
+    filter_dates_holidays: bool = False
     start_message_url: Optional[str] = None
     end_message_url: Optional[str] = None
     single_delay: Optional[int] = None
@@ -1599,6 +1601,7 @@ def clone_task_to_dict(task):
         "status": task.status,
         "last_message_id": task.last_message_id,
         "clone_limit": task.clone_limit,
+        "filter_dates_holidays": bool(getattr(task, "filter_dates_holidays", False)),
         "start_message_url": getattr(task, "start_message_url", "") or "",
         "end_message_url": getattr(task, "end_message_url", "") or "",
         "single_delay": task.single_delay,
@@ -3067,8 +3070,24 @@ def api_runtime_dashboard(request: Request):
     }
 
 
+def channel_task_snapshot(request, channel_ids):
+    user = getattr(request.state, "current_user", None)
+    permissions = {
+        "include_listener": user_has_feature(user, "listener_tasks"),
+        "include_clone": user_has_feature(user, "clone_tasks"),
+    }
+    activity = channel_task_activity(
+        channel_ids, **permissions,
+        registrations=get_registered_listener_snapshot() if permissions["include_listener"] else [],
+        client_for_account=account_manager.get_client,
+        workers=set(clone_manager.snapshot()["running_task_ids"]) if permissions["include_clone"] else set(),
+    )
+    return permissions, activity
+
+
 @app.get("/api/my-channels")
 def api_get_my_channels(
+    request: Request,
     keyword: str = "",
     status: str = "",
     group_name: str = "",
@@ -3099,12 +3118,17 @@ def api_get_my_channels(
             if collections[channel.id]["collection_status"] == expected_collection_status
         ]
     from db.crud_managed_channels import enrich_channels
-    return {
-        "items": enrich_channels(channels, [
-            {**my_channel_to_dict(channel), **collections[channel.id]}
-            for channel in channels
-        ], account_id=managed_account_id, role=managed_role, account_manager=account_manager),
-    }
+    items = enrich_channels(channels, [
+        {**my_channel_to_dict(channel), **collections[channel.id]}
+        for channel in channels
+    ], account_id=managed_account_id, role=managed_role, account_manager=account_manager)
+    permissions, activity = channel_task_snapshot(request, [item["id"] for item in items])
+    for item in items:
+        item["running_task_count"] = (
+            sum(state["is_running"] for state in activity.get(item["id"], {}).values())
+            if any(permissions.values()) else None
+        )
+    return {"items": items}
 
 
 class ManagedChannelImport(BaseModel):
@@ -3410,12 +3434,8 @@ def api_get_my_channel(channel_id: int):
 
 @app.get("/api/my-channels/{channel_id}/overview")
 def api_get_my_channel_overview(channel_id: int, request: Request):
-    current_user = getattr(request.state, "current_user", None)
-    overview = get_channel_overview(
-        channel_id,
-        include_listener=user_has_feature(current_user, "listener_tasks"),
-        include_clone=user_has_feature(current_user, "clone_tasks"),
-    )
+    permissions, activity = channel_task_snapshot(request, [channel_id])
+    overview = get_channel_overview(channel_id, **permissions, activity=activity.get(channel_id))
     if overview is None:
         raise HTTPException(status_code=404, detail="频道不存在或无权查看")
     channel = get_my_channel(channel_id)

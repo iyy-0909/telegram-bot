@@ -5,6 +5,14 @@ from typing import Any, Iterable
 MESSAGE_ID_PATTERN = re.compile(r"/(\d+)(?:\?.*)?$")
 
 
+def album_source_ids(source):
+    """Bound each ID by delimiters for exact lookup, even in non-contiguous albums."""
+    if not isinstance(source, (tuple, list)):
+        return ""
+    ids = [str(msg.id) for msg in source if getattr(msg, "id", None)]
+    return "," + ",".join(ids) + "," if ids else ""
+
+
 def parse_message_url(value: str):
     """
     Extract a Telegram message_id from common message link formats.

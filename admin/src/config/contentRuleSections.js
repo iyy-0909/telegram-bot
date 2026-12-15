@@ -25,7 +25,7 @@ export const CONTENT_RULE_SECTIONS = [
   {
     key: "link",
     title: "链接配置",
-    subtitle: "配置不同链接类型的保留、替换和删除动作",
+    subtitle: "将源频道帖子链接替换为对应的目标帖链接",
     types: ["link"],
     placement: "rules",
   },

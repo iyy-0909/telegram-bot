@@ -14,6 +14,7 @@ from db.crud_clone import update_clone_progress, update_clone_task
 from db.crud_bot import normalize_target_channel
 from bot.channel_utils import channel_identifier_key
 from bot.clone_send_events import delivered_targets
+from bot.date_holiday_filter import find_date_or_holiday
 from db.channel_overview import disabled_target_keys
 from db.crud_sent import (
     is_message_sent,
@@ -30,7 +31,7 @@ from bot.entity_formatter import (
     html_to_plain_text,
     restore_source_links_as_html,
 )
-from bot.message_links import build_message_url, parse_message_url
+from bot.message_links import album_source_ids, build_message_url, parse_message_url
 from bot.clone_send_events import add_clone_send_event
 from bot.handlers import reload_handlers
 from bot.listener_catchup import check_latest_content_consistency
@@ -85,9 +86,12 @@ def _apply_runtime_content_policy(task, user):
 
 
 def _clone_content_policy_signature(task):
+    # A date match is rechecked against the source at send time. Toggling it
+    # must not invalidate cleaned text or cause a fallback to the raw caption.
     return (
         bool(getattr(task, "_runtime_content_processing_enabled", True)),
-        *(getattr(task, field, None) for field in FREE_PLAN_TASK_OVERRIDES),
+        *(getattr(task, field, None) for field in FREE_PLAN_TASK_OVERRIDES
+          if field != "filter_dates_holidays"),
     )
 
 
@@ -190,7 +194,22 @@ def _passthrough_content_result(raw_text, *, policy_signature=None):
     }
 
 
-async def process_current_clone_content(raw_text, task):
+def _clone_date_filter(task, raw_text, album_messages=None):
+    if not getattr(task, "filter_dates_holidays", False):
+        return None
+    # The outgoing caption uses only the first text, but the entire album is one post.
+    texts = (get_message_text(m) for m in album_messages) if album_messages else (raw_text,)
+    for text in texts:
+        keyword = find_date_or_holiday(text)
+        if keyword:
+            return {
+                "blocked": True, "reason": "date_or_holiday", "text": raw_text,
+                "filter_keyword": keyword, "filter_detail": f"命中日期或节日“{keyword}”",
+            }
+    return None
+
+
+async def process_current_clone_content(raw_text, task, *, album_messages=None):
     """Process content against fresh policy and revalidate after awaited AI."""
     current_task = load_current_clone_runtime_task(task, persist_stop=True)
     if current_task is None:
@@ -204,6 +223,10 @@ async def process_current_clone_content(raw_text, task):
             raw_text,
             policy_signature=signature,
         )
+
+    blocked = _clone_date_filter(current_task, raw_text, album_messages)
+    if blocked:
+        return current_task, blocked
 
     with tenant_scope(
         getattr(current_task, "owner_user_id", None),
@@ -298,6 +321,12 @@ def build_processed_text_payload(result):
         }
 
     for key in (
+        "_link_source_text",
+        "content_html",
+        "template_head_html",
+        "template_body_html",
+        "template_footer_html",
+        "footer_leading_blank_line",
         "_runtime_raw_text",
         "_runtime_passthrough",
         "_runtime_policy_signature",
@@ -564,6 +593,7 @@ def _build_clone_target_payload(
             or "",
             task=task,
             target=target,
+            cleaned_text=target_formatted_text.get("_link_source_text"),
         )
         restored_html = compose_content_templates_html(
             target_formatted_text,
@@ -587,9 +617,7 @@ def _build_clone_target_payload(
 
     target_send_text = target_formatted_text.get("text") or ""
     target_prepared["text"] = target_send_text
-    target_prepared["plain_text"] = (
-        target_formatted_text.get("plain_text") or target_send_text or ""
-    )
+    target_prepared["plain_text"] = target_formatted_text.get("plain_text", target_send_text)
     target_prepared["format_level"] = target_formatted_text.get("format_level")
     target_prepared["kept_entities_count"] = target_formatted_text.get(
         "kept_entities_count",
@@ -647,6 +675,12 @@ async def _send_clone_prepared_with_runtime_guard(
     if channel_identifier_key(target) in disabled_target_keys("clone", current_task):
         return {"filtered": True, "disabled": True, "message": "频道已停用，跳过发送"}
 
+    # The flag can be enabled while waiting in the global send queue.
+    album = source_payload if isinstance(source_payload, (list, tuple)) else None
+    blocked = _clone_date_filter(current_task, raw_text, album)
+    if blocked:
+        return {"filtered": True, "content_filter": describe_clone_content_filter(blocked, album=bool(album))}
+
     actual_payload = _build_clone_target_payload(
         source_prepared,
         source_payload,
@@ -660,6 +694,12 @@ async def _send_clone_prepared_with_runtime_guard(
     target_prepared.update(actual_payload)
     if target_prepared.get("_qr_filter_blocked"):
         return {"filtered": True, "message": target_prepared.get("_qr_filter_message")}
+    if (
+        getattr(current_task, "selected_link_template_group_id", None)
+        and not target_prepared.get("files")
+        and not (target_prepared.get("plain_text") or "").strip()
+    ):
+        return {"filtered": True, "content_filter": "链接处理后无可发送内容"}
     with tenant_scope(getattr(current_task, "owner_user_id", None)):
         return await send_prepared_by_bot(
             target,
@@ -906,6 +946,11 @@ async def send_to_targets(
 
                 if isinstance(send_result, dict) and send_result.get("filtered"):
                     filtered_count += 1
+                    if send_result.get("content_filter"):
+                        _record_clone_content_filter(
+                            task, [target], source_message_id, grouped_id, send_result["content_filter"],
+                        )
+                        continue
                     if send_result.get("disabled"):
                         add_clone_send_event(
                             task_id=task.id, target=target, source_message_id=source_message_id,
@@ -947,6 +992,7 @@ async def send_to_targets(
                         grouped_id=grouped_id,
                         source_message_url=source_message_url,
                         target_message_url=target_message_url,
+                        album_source_ids=album_source_ids(source_payload),
                         target_chat_id=target,
                         target_message_id=target_message_ids[0] if target_message_ids else None,
                         message_type="caption" if target_prepared.get("files") else "text",
@@ -1387,6 +1433,7 @@ async def clone_task(task, stop_event=None, *, restoring=False):
                     latest_task, result = await process_current_clone_content(
                         raw_text,
                         latest_task,
+                        album_messages=album_messages,
                     )
                     if latest_task is None:
                         return

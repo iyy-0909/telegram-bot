@@ -143,6 +143,7 @@ def add_clone_send_event(
     grouped_id,
     source_message_url,
     target_message_url,
+    album_source_ids="",
     target_chat_id="",
     target_message_id=None,
     message_type="",
@@ -182,6 +183,8 @@ def add_clone_send_event(
 
         if event.status == "success" and status != "success":
             return event_to_dict(event)
+        if album_source_ids:
+            event.album_source_ids = album_source_ids
         event.created_at = datetime.utcnow()
         apply_event_fields(
             event,

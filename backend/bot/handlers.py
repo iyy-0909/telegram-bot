@@ -24,7 +24,7 @@ from bot.entity_formatter import (
 )
 from bot.listener_events import add_listener_send_event
 from bot.logger import logger
-from bot.message_links import build_message_url
+from bot.message_links import album_source_ids, build_message_url
 from bot.qr_filter import find_qr_code_files
 from bot.qr_media_policy import filter_qr_media, is_empty_caption
 from bot.sender import (
@@ -425,6 +425,7 @@ def _build_listener_target_payload(
             else result.get("html_text") or result.get("text") or "",
             task=format_task,
             target=target,
+            cleaned_text=result.get("_link_source_text"),
         )
         formatted_html = compose_content_templates_html(result, formatted_html)
         send_payload["text"] = formatted_html
@@ -444,11 +445,7 @@ def _build_listener_target_payload(
         target=target,
     )
     send_payload["text"] = formatted_text.get("text") or ""
-    send_payload["plain_text"] = (
-        formatted_text.get("plain_text")
-        or result.get("text")
-        or ""
-    )
+    send_payload["plain_text"] = formatted_text.get("plain_text", send_payload["text"])
     if formatted_text.get("parse_mode"):
         send_payload["parse_mode"] = formatted_text.get("parse_mode")
     else:
@@ -515,6 +512,12 @@ async def _send_listener_prepared_with_runtime_guard(
     send_payload.update(actual_payload)
     if send_payload.get("_qr_filter_blocked"):
         return {"filtered": True, "message": send_payload.get("_qr_filter_message")}
+    if (
+        getattr(current_task, "selected_link_template_group_id", None)
+        and not send_payload.get("files")
+        and not (send_payload.get("plain_text") or "").strip()
+    ):
+        return {"filtered": True, "skip": "filtered", "message": "链接处理后无可发送内容"}
     with tenant_scope(getattr(current_task, "owner_user_id", None)):
         return await send_prepared_by_bot(
             target,
@@ -825,6 +828,7 @@ async def send_prepared_to_tasks(
                         grouped_id=grouped_id,
                         source_message_url=task_source_url(task, source_message_id),
                         target_message_url=target_url,
+                        album_source_ids=album_source_ids(prepared.get("_source_payload")),
                         status="success",
                         message=(
                             "Bot API 已成功发送到目标频道"

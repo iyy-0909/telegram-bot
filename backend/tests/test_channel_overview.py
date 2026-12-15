@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from sqlalchemy import create_engine
@@ -103,6 +104,57 @@ class ChannelOverviewTests(unittest.TestCase):
 
         with tenant_scope(2):
             self.assertIsNone(channel_overview.get_channel_overview(channel_id))
+
+    def test_channel_activity_uses_live_workers_and_registered_listeners(self):
+        with self.factory.begin() as db:
+            db.add_all([
+                Account(id=1, owner_user_id=1, name="采集", session_path="test"),
+                MyChannel(id=1, owner_user_id=1, username="@source"),
+                MyChannel(id=2, owner_user_id=1, username="@target"),
+                MyChannel(id=3, owner_user_id=1, username="@disabled", status="disabled"),
+            ])
+            db.flush()
+            def add(model, mid, **fields):
+                task = model(
+                    id=mid, owner_user_id=1, account_id=1, name=f"任务{mid}", source_channel="@source",
+                    target_channels=json.dumps(["@target", "@disabled"] + (["@source"] if model == CloneTask else [])),
+                    **fields,
+                )
+                db.add(task)
+                db.flush()
+                channel_overview.reconcile_task_links(db, "clone" if model == CloneTask else "listener", task)
+            add(CloneTask, 1, status="running")
+            add(CloneTask, 2, status="running")
+            add(CloneTask, 3, status="done")
+            add(CloneTask, 4, status="paused")
+            add(ListenerTask, 1, status="running", clone_task_id=3)
+            add(ListenerTask, 2, status="running")
+            add(ListenerTask, 3, status="stopped", enabled=False)
+
+        def get(connected=True, listener=True, clone=True):
+            return channel_overview.channel_task_activity(
+                [1, 2, 3], include_listener=listener, include_clone=clone,
+                registrations=[{"source": "@source", "account_id": 1, "task_ids": [1, 3]}],
+                client_for_account=lambda _: SimpleNamespace(is_connected=lambda: connected),
+                workers={1, 4},
+            )
+
+        with tenant_scope(1):
+            activity = get()
+            for cid in (1, 2):
+                active = {key for key, row in activity[cid].items() if row["is_running"]}
+                self.assertEqual(active, {("listener", 1), ("clone", 1)})
+                overview = channel_overview.get_channel_overview(cid, activity=activity[cid])
+                self.assertEqual([(r["type"], r["id"]) for r in overview["tasks"] if r["is_running"]],
+                                 [("listener", 1), ("clone", 1)])
+            self.assertEqual(activity[1][("listener", 1)]["runtime_status"], "waiting")
+            self.assertFalse(any(row["is_running"] for row in activity[3].values()))
+            self.assertFalse(get(connected=False)[1][("listener", 1)]["is_running"])
+            self.assertNotIn(("listener", 1), get(listener=False)[2])
+            self.assertNotIn(("clone", 1), get(clone=False)[2])
+            self.assertFalse(get(listener=False, clone=False))
+        with tenant_scope(2):
+            self.assertFalse(get())
 
     def test_card_matches_bot_to_submitter_without_reviving_old_or_blocked_results(self):
         with self.factory() as db:

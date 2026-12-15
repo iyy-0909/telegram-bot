@@ -144,6 +144,13 @@
             <span>仅移除二维码图片</span>
             <el-switch v-model="localForm.filter_qr_code" aria-label="仅移除二维码图片" />
           </div>
+          <div class="switch-row">
+            <span>跳过含日期或节日的内容</span>
+            <el-switch v-model="localForm.filter_dates_holidays" aria-label="跳过含日期或节日的内容" />
+          </div>
+        </div>
+        <div v-if="localForm.filter_dates_holidays" class="field-help">
+          仅历史克隆：正文或图注含 12.1、12月15日、春节等，跳过整条消息或整组相册。“今天”“今晚”不触发。
         </div>
       </section>
 
@@ -264,6 +271,7 @@ const localForm = reactive({
   enabled: true,
   enable_listener: false,
   filter_qr_code: true,
+  filter_dates_holidays: false,
   use_random_head: false,
   use_random_body: false,
   use_random_footer: false,
@@ -332,6 +340,7 @@ watch(
       selected_footer_template_id: normalizeTemplateId(val.selected_footer_template_id),
       selected_filter_template_group_id: normalizeTemplateId(val.selected_filter_template_group_id),
       filter_qr_code: val.filter_qr_code ?? true,
+      filter_dates_holidays: val.filter_dates_holidays ?? false,
       ai_rewrite_enabled: val.ai_rewrite_enabled ?? false,
       ai_rewrite_provider: val.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
       ai_rewrite_model: val.ai_rewrite_model || "",
@@ -400,6 +409,7 @@ function submit(startAfterSave) {
       footer: "",
       remove_contact_lines: false,
       filter_qr_code: false,
+      filter_dates_holidays: false,
       ai_rewrite_enabled: false,
       ai_rewrite_model: "",
       ai_rewrite_prompt: "",

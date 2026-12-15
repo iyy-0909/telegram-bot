@@ -186,6 +186,7 @@ class CloneTask(Base):
     
     last_message_id = Column(Integer, default=0)
     clone_limit = Column(Integer, default=100)
+    filter_dates_holidays = Column(Boolean, default=False, nullable=False)
     start_message_url = Column(Text, default="")
     end_message_url = Column(Text, default="")
 
@@ -341,6 +342,7 @@ class CloneSendEvent(Base):
     task_id = Column(Integer, index=True, nullable=True)
     target = Column(String, default="", index=True)
     source_message_id = Column(Integer, nullable=True, index=True)
+    album_source_ids = Column(Text, default="")
     target_chat_id = Column(String, default="", index=True)
     target_message_id = Column(Integer, nullable=True, index=True)
     grouped_id = Column(String, nullable=True)
@@ -375,6 +377,7 @@ class ListenerSendEvent(Base):
     account_id = Column(Integer, nullable=True, index=True)
     account_name = Column(String, default="")
     source_message_id = Column(Integer, nullable=True, index=True)
+    album_source_ids = Column(Text, default="")
     target_message_id = Column(Integer, nullable=True, index=True)
     grouped_id = Column(String, nullable=True)
     source_message_url = Column(Text, default="")

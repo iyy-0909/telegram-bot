@@ -2,25 +2,26 @@
   <el-dialog
     :model-value="visible"
     @update:model-value="emit('update:visible', $event)"
-    :title="isEdit ? '编辑内容规则模板' : '添加内容规则模板'"
-    width="min(780px, calc(100vw - 24px))"
+    :title="localForm.type === 'link' ? (isEdit ? '编辑链接配置' : '新增链接配置') : (isEdit ? '编辑内容规则模板' : '添加内容规则模板')"
+    :width="localForm.type === 'link' ? 'min(560px, calc(100vw - 24px))' : 'min(780px, calc(100vw - 24px))'"
   >
-    <el-form label-width="110px">
+    <el-form label-width="110px" :label-position="localForm.type === 'link' ? 'top' : 'right'">
       <el-form-item label="规则类型">
         <el-select v-model="localForm.type">
           <el-option
             v-for="option in ruleTypeOptions"
             :key="option.value"
-            :label="`${option.label} ${option.value}`"
+            :label="option.value === 'link' ? '链接配置' : `${option.label} ${option.value}`"
             :value="option.value"
           />
         </el-select>
       </el-form-item>
 
-      <el-form-item label="规则名称">
+      <el-form-item label="规则名称" required :error="nameError">
         <el-input
           v-model="localForm.name"
-          placeholder="例如：A规则 / 上海 footer / 通用过滤词"
+          :placeholder="localForm.type === 'link' ? '例如：天津频道链接' : '例如：A规则 / 上海 footer / 通用过滤词'"
+          @input="nameError = ''"
         />
       </el-form-item>
 
@@ -30,36 +31,7 @@
 
       <el-divider content-position="left">{{ contentTitle }}</el-divider>
 
-      <el-descriptions
-        v-if="localForm.type === 'link'"
-        :column="1"
-        border
-        class="link-rules-descriptions"
-      >
-        <el-descriptions-item
-          v-for="field in linkRuleFields"
-          :key="field.key"
-          :label="field.label"
-        >
-          <div class="link-rule-control">
-            <el-select v-model="linkConfig[field.key]" class="link-action-select">
-              <el-option
-                v-for="option in linkActionOptionsFor(field.key)"
-                :key="option.value"
-                :label="option.label"
-                :value="option.value"
-              />
-            </el-select>
-            <el-input
-              v-if="linkConfig[field.key] === 'replace'"
-              v-model="linkConfig[replacementKey(field.key)]"
-              class="link-replacement-input"
-              placeholder="替换为，例如 https://t.me/username"
-              clearable
-            />
-          </div>
-        </el-descriptions-item>
-      </el-descriptions>
+      <PostLinkOptions v-if="localForm.type === 'link'" v-model="unmatchedAction" />
 
       <div v-else-if="localForm.type === 'contact'" class="contact-rule-config">
         <div class="contact-rule-switches">
@@ -173,6 +145,8 @@
 </template>
 
 <script setup>
+import PostLinkOptions from '../../../frontend-shared/PostLinkOptions.vue'
+import { linkFallback, postLinkConfig } from '../../../frontend-shared/linkRules.mjs'
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { monospace, formatSelection } from '../../../frontend-shared/telegramFormat.mjs'
 
@@ -202,24 +176,8 @@ const localForm = reactive({
   items: [],
 })
 
-const DEFAULT_LINK_CONFIG = {
-  source_message_link: "target_link",
-  missing_mapping: "downgrade",
-  missing_mapping_replacement: "",
-  target_channel_link: "keep",
-  target_channel_link_replacement: "",
-  external_channel_link: "downgrade",
-  external_channel_link_replacement: "",
-  username_link: "downgrade",
-  username_link_replacement: "",
-  bot_link: "downgrade",
-  bot_link_replacement: "",
-  external_url: "downgrade",
-  external_url_replacement: "",
-  invite_link: "downgrade",
-  invite_link_replacement: "",
-  source_message_link_replacement: "",
-}
+const unmatchedAction = ref("keep")
+const nameError = ref("")
 
 const DEFAULT_CONTACT_CONFIG = {
   remove_phone: true,
@@ -248,29 +206,9 @@ const DEFAULT_CONTACT_CONFIG = {
   custom_regex: [],
 }
 
-const linkActionOptions = [
-  { label: "目标链接", value: "target_link" },
-  { label: "降级文本", value: "downgrade" },
-  { label: "保留", value: "keep" },
-  { label: "直接删除", value: "delete" },
-  { label: "替换链接", value: "replace" },
-]
-
-const linkConfig = reactive({ ...DEFAULT_LINK_CONFIG })
 const contactConfig = reactive({ ...DEFAULT_CONTACT_CONFIG })
 const contactKeywordText = ref(DEFAULT_CONTACT_CONFIG.keywords.join("\n"))
 const contactRegexText = ref("")
-
-const linkRuleFields = [
-  { key: "source_message_link", label: "源频道内部消息链接" },
-  { key: "missing_mapping", label: "找不到映射时" },
-  { key: "target_channel_link", label: "目标频道链接" },
-  { key: "external_channel_link", label: "外部频道链接" },
-  { key: "username_link", label: "用户名链接" },
-  { key: "bot_link", label: "Bot 链接" },
-  { key: "external_url", label: "普通外部网址" },
-  { key: "invite_link", label: "邀请链接" },
-]
 
 const primaryFormatActions = [
   { key: "bold", label: "加粗", shortLabel: "B", prefix: "<b>", suffix: "</b>", sample: "加粗文字" },
@@ -306,14 +244,6 @@ const contentPlaceholder = computed(() => (
 
 const showRichToolbar = computed(() => !["filter", "link", "contact"].includes(localForm.type))
 
-function linkActionOptionsFor(fieldKey) {
-  return linkActionOptions
-}
-
-function replacementKey(fieldKey) {
-  return `${fieldKey}_replacement`
-}
-
 watch(
   () => props.form,
   (val) => {
@@ -331,7 +261,8 @@ watch(
       addItem()
     }
 
-    Object.assign(linkConfig, parseLinkConfig(localForm.items[0]?.content))
+    nameError.value = ""
+    unmatchedAction.value = linkFallback(localForm.items[0]?.content || val.content)
     Object.assign(contactConfig, parseContactConfig(localForm.items[0]?.content))
     contactKeywordText.value = (contactConfig.keywords || []).join("\n")
     contactRegexText.value = (contactConfig.custom_regex || []).join("\n")
@@ -415,6 +346,10 @@ async function clearHtmlTags(index) {
 }
 
 function submit() {
+  if (!localForm.name?.trim()) {
+    nameError.value = "请填写规则名称"
+    return
+  }
   const items = ["link", "contact"].includes(localForm.type)
     ? [{
         id: normalizeTemplateId(localForm.items[0]?.id),
@@ -422,7 +357,7 @@ function submit() {
         content: JSON.stringify(
           localForm.type === "contact"
             ? normalizeContactConfig(contactConfig)
-            : normalizeLinkConfig(linkConfig),
+            : postLinkConfig(unmatchedAction.value),
           null,
           2,
         ),
@@ -481,35 +416,6 @@ function splitLines(value) {
     .split(/\r?\n/)
     .map((item) => item.trim())
     .filter(Boolean)
-}
-
-function parseLinkConfig(value) {
-  try {
-    return normalizeLinkConfig(JSON.parse(value || "{}"))
-  } catch {
-    return { ...DEFAULT_LINK_CONFIG }
-  }
-}
-
-function normalizeLinkConfig(value) {
-  const allowed = new Set(linkActionOptions.map((option) => option.value))
-  const result = { ...DEFAULT_LINK_CONFIG }
-
-  for (const field of linkRuleFields) {
-    const nextValue = value?.[field.key]
-    if (allowed.has(nextValue)) {
-      result[field.key] = nextValue
-    }
-  }
-
-  for (const field of linkRuleFields) {
-    const key = replacementKey(field.key)
-    result[key] = result[field.key] === "replace"
-      ? String(value?.[key] || "").trim()
-      : ""
-  }
-
-  return result
 }
 
 function normalizeItems(items) {
@@ -608,29 +514,6 @@ function toPositiveNumber(value, fallback) {
   background: #f9fafb;
 }
 
-.link-rules-descriptions :deep(.el-descriptions__label) {
-  width: 180px;
-  white-space: nowrap;
-}
-
-.link-rule-control {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-width: 0;
-}
-
-.link-action-select {
-  width: 150px;
-  flex: 0 0 150px;
-}
-
-.link-replacement-input {
-  min-width: 260px;
-  flex: 1 1 320px;
-}
-
 @media (max-width: 820px) {
   .content-item-head {
     flex-wrap: wrap;
@@ -641,17 +524,5 @@ function toPositiveNumber(value, fallback) {
     min-height: 40px;
   }
 
-  .link-rule-control {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .link-action-select,
-  .link-replacement-input {
-    width: 100%;
-    min-width: 0;
-    flex: none;
-  }
 }
 </style>

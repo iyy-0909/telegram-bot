@@ -147,6 +147,7 @@
               ['运行状态', compactText(item.status)],
               ['启用状态', enabledLabel(item.enabled)],
               ['完成后监听', item.handoff ? [item.handoff.id && '#' + item.handoff.id, item.handoff.label, item.handoff.detail !== item.handoff.label && item.handoff.detail].filter(Boolean).join(' · ') : item.enable_listener ? '已设置' : '关闭'],
+              ['日期与节日', item.filter_dates_holidays ? '跳过整条' : '不过滤'],
               ['最近动作', compactText(item.last_action || item.recent_action)],
               ['账号 / Bot', `${compactText(item.account_name || item.account_id)} / ${compactText(item.bot_name || item.bot_id)}`],
               ['过滤词', channelLine(item.blocked_keywords)],
@@ -390,6 +391,8 @@
 </template>
 
 <script setup>
+import PostLinkOptions from '../../frontend-shared/PostLinkOptions.vue'
+import { linkFallback, linkSummary, postLinkConfig } from '../../frontend-shared/linkRules.mjs'
 import { confirmAccountChange } from "../../frontend-shared/accountImpact.mjs"
 import { paidPreviews } from "../../frontend-shared/paidFeatures.mjs"
 import { taskName, needsSubscriptionCheck, cloneStartLabel, taskChannels, normalizeChannelInput, findListenerChannelConflict, taskFieldErrors } from "../../frontend-shared/taskSetup.mjs"
@@ -503,7 +506,7 @@ import {
   sourceTypeLabel,
 } from "./utils/format"
 import { matchesRow, searchRows } from "./utils/search"
-import { channelsForTab, collectionSearchValues } from "../../frontend-shared/channelCard.mjs"
+import { channelsForTab, collectionSearchValues, runningChannelTasks } from "../../frontend-shared/channelCard.mjs"
 import { hasAnyFeature, hasFeature, userFeatureKeys } from "./utils/access"
 
 const authenticated = ref(Boolean(getToken()))
@@ -936,13 +939,11 @@ async function openTaskFromAlert({ alert, taskType }) {
     ElMessage.warning("当前账号没有查看该任务的权限")
     return
   }
-  activeTab.value = isListener ? "listeners" : "clones"
-  window.localStorage.setItem("mobile_active_tab", activeTab.value)
-  if (isListener) listenerView.value = "tasks"
-  else cloneView.value = "tasks"
-
+  const originTab = activeTab.value
+  const originPage = morePage.value
+  const channelId = selectedChannelId.value
   const loaded = isListener ? await loadListeners() : await loadClones()
-  if (!loaded || activeTab.value !== (isListener ? "listeners" : "clones")) return
+  if (!loaded || activeTab.value !== originTab || morePage.value !== originPage || selectedChannelId.value !== channelId) return
   const tasks = isListener ? listeners.value : clones.value
   const task = tasks.find((item) => Number(item.id) === taskId)
   if (!task) {
@@ -1135,7 +1136,7 @@ async function openEdit(type, row) {
       .filter(Boolean)
       .join("\n")
     if (row.type === "link") {
-      Object.assign(editForm, parseLinkConfig((row.items || [])[0]?.content || row.content || ""))
+      editForm.unmatched_action = linkFallback(row.items?.[0]?.content || row.content)
     }
     if (row.type === "contact") {
       Object.assign(editForm, parseContactConfig((row.items || [])[0]?.content || row.content || ""))
@@ -1210,6 +1211,7 @@ function defaultForm(type) {
       album_delay: 8,
       enabled: true,
       enable_listener: false,
+      filter_dates_holidays: false,
       blocked_keywords: "[]",
       replace_words: "{}",
       remove_contact_lines: true,
@@ -1276,7 +1278,7 @@ function defaultForm(type) {
       content: "",
       contents: "",
       remark: "",
-      ...defaultLinkConfig(),
+      unmatched_action: "keep",
     },
     account: {
       name: "",
@@ -1379,6 +1381,10 @@ async function loadChannelOverview() {
     if (requestId !== channelOverviewRequest || !isCurrentSession(generation) || selectedChannelId.value !== id) return false
     channelOverview.value = response.data || null
     if (channelOverview.value?.channel) {
+      const item = channels.value.find(row => Number(row.id) === id)
+      const permissions = channelOverview.value.permissions
+      if (item) item.running_task_count = permissions?.listener_tasks || permissions?.clone_tasks
+        ? runningChannelTasks(channelOverview.value).length : null
       channelView.value = channelOverview.value.channel.status === "disabled" ? "disabled" : "channels"
     }
     return true
@@ -1403,7 +1409,6 @@ async function openChannelTask(task) {
     ElMessage.warning("当前账号无权查看该任务")
     return
   }
-  clearChannelSelection()
   return openTaskFromAlert({ alert: { task_id: task.id }, taskType: type })
 }
 
@@ -1441,6 +1446,7 @@ function payloadFor(type) {
     data.blocked_keywords = normalizeJsonList(data.blocked_keywords)
     data.replace_words = normalizeJsonObject(data.replace_words)
     if (currentUser.value?.role !== "admin" && currentUser.value?.plan_tier !== "paid") {
+      if (type === "clone") data.filter_dates_holidays = false
       Object.assign(data, {
         blocked_keywords: "[]",
         replace_words: "{}",
@@ -1479,11 +1485,11 @@ function payloadFor(type) {
       data.items = [{
         id: Array.isArray(data.items) && data.items[0]?.id ? data.items[0].id : null,
         name: data.name || "链接配置",
-        content: JSON.stringify(buildLinkConfig(data)),
+        content: JSON.stringify(postLinkConfig(data.unmatched_action)),
         enabled: data.enabled ?? true,
         weight: 1,
       }]
-      cleanupLinkFields(data)
+      delete data.unmatched_action
       delete data.content
       delete data.contents
       delete data.remark
@@ -1679,6 +1685,10 @@ async function saveEdit() {
     }
     editVisible.value = false
     await reloadType(editType.value)
+    if (["listener", "clone"].includes(editType.value)) {
+      if (activeTab.value === "channels" && selectedChannelId.value) await loadChannelOverview()
+      if (activeTab.value === "home") await loadActive()
+    }
   } catch (error) {
     ElMessage.error(getErrorMessage(error, "保存失败"))
   } finally {
@@ -2770,6 +2780,7 @@ const EditForm = defineComponent({
     const attempted = ref(false)
     const defaultAccount = computed(() => props.accounts?.find(item => item.enabled && item.is_default))
     const fieldErrors = computed(() => {
+      if (props.type === "template" && !props.form.name?.trim()) return { name: "请填写规则名称" }
       if (!isTask) return {}
       const form = props.form
       const errors = taskFieldErrors(props.type, form.source_channel, form.target_channels, form.account_id, defaultAccount.value)
@@ -2790,7 +2801,7 @@ const EditForm = defineComponent({
     }
 
     function validateTask() {
-      if (!isTask) return true
+      if (!isTask && props.type !== "template") return true
       attempted.value = true
       const errors = fieldErrors.value
       if (!Object.keys(errors).length) return true
@@ -3191,6 +3202,7 @@ function formSummaryRows(type, form, props) {
       ["内容间隔", form.single_delay + " 分钟"],
       ["目标间隔", form.target_delay + " 秒"],
       ["完成后监听", form.enable_listener ? "开启" : "关闭"],
+      ["日期与节日", form.filter_dates_holidays ? "跳过整条" : "不过滤"],
       ...commonContent,
     ],
     channel: [
@@ -3218,7 +3230,7 @@ function formSummaryRows(type, form, props) {
     template: [
       ["规则名称", form.name],
       ["类型", templateTypeLabel(form.type)],
-      ["内容", form.type === "link" ? "链接处理配置" : displayEditValue(form.contents || form.content, "textarea")],
+      ["内容", form.type === "link" ? linkSummary(form) : displayEditValue(form.contents || form.content, "textarea")],
       ["启用状态", form.enabled ? "启用" : "停用"],
     ],
   }
@@ -3265,6 +3277,7 @@ function formSections(type, isCreate, form) {
     { key: "selected_contact_template_group_id", label: "联系方式配置", input: "template-contact" },
     ...(type === "listener" ? [{ key: "listen_required_keywords", label: "只监听内容", input: "lines" }] : []),
     { key: "blocked_keywords", label: "补充过滤词", input: "lines" },
+    ...(type === "clone" ? [{ key: "filter_dates_holidays", label: "跳过含日期或节日的内容", input: "switch" }] : []),
     { key: "remove_contact_lines", label: "删除联系方式", input: "switch" },
     { key: "filter_qr_code", label: "仅移除二维码图片", input: "switch" },
   ]
@@ -3590,29 +3603,10 @@ function legacyFieldRender(props, emit, field) {
     return renderContactConfig(form)
   }
   if (field.input === "link-config") {
-    return h("div", { class: "link-config-list" }, linkConfigFields().map((item) =>
-      h("div", { class: "link-config-item", key: item.key }, [
-        h("div", { class: "meta-label" }, item.label),
-        h(resolve("el-select"), {
-          modelValue: form[item.key] || defaultLinkConfig()[item.key],
-          "onUpdate:modelValue": (value) => { form[item.key] = value },
-          style: "width: 100%",
-        }, () => linkActionOptions(item.key).map((option) =>
-          h(resolve("el-option"), {
-            value: option.value,
-            label: option.label,
-          }),
-        )),
-        form[item.key] === "replace"
-          ? h(resolve("el-input"), {
-            modelValue: form[`${item.key}_replacement`] || "",
-            placeholder: "填写替换链接",
-            style: "margin-top: 8px",
-            "onUpdate:modelValue": (value) => { form[`${item.key}_replacement`] = value },
-          })
-          : null,
-      ]),
-    ))
+    return h(PostLinkOptions, {
+      modelValue: form.unmatched_action || "keep",
+      "onUpdate:modelValue": (value) => { form.unmatched_action = value },
+    })
   }
   if (field.input === "number") {
     return h(resolve("el-input-number"), {
@@ -3646,6 +3640,7 @@ function fieldRender(props, emit, field) {
   }
   if (field.input === "switch") {
     return h(resolve("el-switch"), {
+      "aria-label": field.label,
       disabled: field.key === "greeting_enabled" && (props.saving || form.greeting_messages.some(item => item.uploading)),
       modelValue: Boolean(form[field.key]),
       "onUpdate:modelValue": (value) => { form[field.key] = value },
@@ -3735,30 +3730,10 @@ function fieldRender(props, emit, field) {
     return renderContactConfig(form)
   }
   if (field.input === "link-config") {
-    return h("div", { class: "link-config-list" }, linkConfigFields().map((item) =>
-      h("div", { class: "link-config-item", key: item.key }, [
-        h("div", { class: "meta-label" }, item.label),
-        h(resolve("el-select"), {
-          modelValue: form[item.key] || defaultLinkConfig()[item.key],
-          "onUpdate:modelValue": (value) => { form[item.key] = value },
-          placeholder: "请选择处理方式",
-          style: "width: 100%",
-        }, () => linkActionOptions(item.key).map((option) =>
-          h(resolve("el-option"), {
-            value: option.value,
-            label: option.label,
-          }),
-        )),
-        form[item.key] === "replace"
-          ? h(resolve("el-input"), {
-            modelValue: form[`${item.key}_replacement`] || "",
-            placeholder: "填写要替换成的新链接，例如 https://t.me/xxx",
-            style: "margin-top: 8px",
-            "onUpdate:modelValue": (value) => { form[`${item.key}_replacement`] = value },
-          })
-          : null,
-      ]),
-    ))
+    return h(PostLinkOptions, {
+      modelValue: form.unmatched_action || "keep",
+      "onUpdate:modelValue": (value) => { form.unmatched_action = value },
+    })
   }
   if (field.input === "number") {
     return h(resolve("el-input-number"), {
@@ -3885,27 +3860,6 @@ function selectOptions(props, inputType) {
     }))
 }
 
-function defaultLinkConfig() {
-  return {
-    source_message_link: "target_link",
-    missing_mapping: "downgrade",
-    target_channel_link: "keep",
-    external_channel_link: "downgrade",
-    username_link: "downgrade",
-    bot_link: "downgrade",
-    external_url: "downgrade",
-    invite_link: "downgrade",
-    source_message_link_replacement: "",
-    missing_mapping_replacement: "",
-    target_channel_link_replacement: "",
-    external_channel_link_replacement: "",
-    username_link_replacement: "",
-    bot_link_replacement: "",
-    external_url_replacement: "",
-    invite_link_replacement: "",
-  }
-}
-
 function defaultContactConfig() {
   return {
     remove_phone: true,
@@ -4012,60 +3966,6 @@ function splitNonEmptyLines(value) {
     .split(/\r?\n/)
     .map((item) => item.trim())
     .filter(Boolean)
-}
-
-function linkConfigFields() {
-  return [
-    { key: "source_message_link", label: "源频道内部消息链接" },
-    { key: "missing_mapping", label: "找不到映射时" },
-    { key: "target_channel_link", label: "目标频道链接" },
-    { key: "external_channel_link", label: "外部频道链接" },
-    { key: "username_link", label: "用户名链接" },
-    { key: "bot_link", label: "Bot 链接" },
-    { key: "external_url", label: "普通外部网址" },
-    { key: "invite_link", label: "邀请链接" },
-  ]
-}
-
-function linkActionOptions(key) {
-  const options = [
-    { label: "降级文本", value: "downgrade" },
-    { label: "保留", value: "keep" },
-    { label: "直接删除", value: "delete" },
-    { label: "替换链接", value: "replace" },
-  ]
-  if (key === "source_message_link") {
-    return [{ label: "目标链接", value: "target_link" }, ...options]
-  }
-  return options
-}
-
-function parseLinkConfig(value) {
-  try {
-    const parsed = JSON.parse(value || "{}")
-    return {
-      ...defaultLinkConfig(),
-      ...(parsed || {}),
-    }
-  } catch {
-    return defaultLinkConfig()
-  }
-}
-
-function buildLinkConfig(data) {
-  const config = {}
-  for (const field of linkConfigFields()) {
-    config[field.key] = data[field.key] || defaultLinkConfig()[field.key]
-    config[`${field.key}_replacement`] = data[`${field.key}_replacement`] || ""
-  }
-  return config
-}
-
-function cleanupLinkFields(data) {
-  for (const field of linkConfigFields()) {
-    delete data[field.key]
-    delete data[`${field.key}_replacement`]
-  }
 }
 
 function renderRichText(model, key, placeholder) {

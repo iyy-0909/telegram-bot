@@ -119,6 +119,7 @@
 </template>
 
 <script setup>
+import { linkSummary } from "../../../frontend-shared/linkRules.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, ref, watch } from "vue"
@@ -178,13 +179,7 @@ function ruleSummary(rule) {
   }
 
   if (rule.type === "link") {
-    const config = parseJson(contents[0])
-    const labels = { target_link: "目标链接", downgrade: "降级文本", keep: "保留", delete: "删除", replace: "替换" }
-    const values = Object.entries(config)
-      .filter(([key]) => !key.endsWith("_replacement"))
-      .map(([, value]) => labels[value] || value)
-      .filter(Boolean)
-    return `已配置 ${values.length} 类链接：${Array.from(new Set(values)).join("、") || "未设置"}`
+    return linkSummary(contents[0])
   }
 
   if (rule.type === "filter") {

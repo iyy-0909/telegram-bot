@@ -6,6 +6,7 @@ from sqlalchemy import and_, func, inspect
 
 from bot.channel_utils import channel_identifier_key, normalize_channel_list
 from db.database import SessionLocal
+from db.task_overview import listener_states
 from db.models import (
     Account,
     AccountManagedChannel,
@@ -250,7 +251,63 @@ def _task_counts(db, model, column, owner_user_id, ids):
     }
 
 
-def get_channel_overview(channel_id, *, include_listener=True, include_clone=True):
+def channel_task_activity(channel_ids, *, include_listener, include_clone, registrations,
+                          client_for_account, workers):
+    """Use the same live state for list counts and the channel detail filter."""
+    activity = defaultdict(dict)
+    if not channel_ids:
+        return activity
+    link = TaskChannelLink
+    with SessionLocal() as db:
+        for kind, allowed in (("listener", include_listener), ("clone", include_clone)):
+            if not allowed:
+                continue
+            model = TASK_MODELS[kind]
+            query = db.query(
+                link.my_channel_id, link.role, MyChannel.status.label("channel_status"),
+                model.id, model.enabled, model.status,
+            ).select_from(link).join(MyChannel, and_(
+                MyChannel.id == link.my_channel_id, MyChannel.owner_user_id == link.owner_user_id,
+            )).join(model, and_(
+                model.id == link.task_id, model.owner_user_id == link.owner_user_id,
+            )).filter(link.task_type == kind, link.my_channel_id.in_(channel_ids))
+            if kind == "listener":
+                query = query.add_columns(
+                    model.account_id, model.source_channel, model.last_received_at,
+                    Account.enabled.label("account_enabled"),
+                ).outerjoin(Account, and_(
+                    Account.id == model.account_id, Account.owner_user_id == model.owner_user_id,
+                ))
+            rows = query.all()
+            if kind == "listener":
+                listeners = {row.id: row for row in rows}
+                accounts = {row.account_id: row.account_enabled for row in rows if row.account_enabled is not None}
+                states = listener_states(
+                    listeners.values(), registrations, {key: client_for_account(key) for key in accounts},
+                    accounts=accounts,
+                )
+            for row in rows:
+                key = (kind, row.id)
+                tasks = activity[row.my_channel_id]
+                # A disabled target does not prevent the channel acting as a source.
+                if row.channel_status == "disabled" and row.role == "target":
+                    tasks.setdefault(key, dict(is_running=False, runtime_status="disabled", runtime_label="目标已停用"))
+                    continue
+                if kind == "listener":
+                    state = states[row.id]
+                    running = state["runtime_status"] in {"running", "waiting"}
+                else:
+                    running = bool(row.enabled and row.status == "running" and row.id in workers)
+                    state = {}
+                    if not row.enabled:
+                        state = dict(runtime_status="disabled", runtime_label="已停用")
+                    elif row.status == "running" and not running:
+                        state = dict(runtime_status="error", runtime_label="进程未运行")
+                tasks[key] = {"is_running": running, **state}
+    return activity
+
+
+def get_channel_overview(channel_id, *, include_listener=True, include_clone=True, activity=None):
     db = SessionLocal()
     try:
         channel = db.query(MyChannel).filter(MyChannel.id == channel_id).first()
@@ -292,11 +349,13 @@ def get_channel_overview(channel_id, *, include_listener=True, include_clone=Tru
                 continue
             tasks = db.query(model).filter(model.id.in_(ids), model.owner_user_id == owner).all()
             for task in tasks:
-                if task_type == "listener" and task.clone_task_id:
-                    continue  # Clone-created listener mirrors are represented by their clone task.
+                runtime = (activity or {}).get((task_type, task.id), {})
+                if task_type == "listener" and task.clone_task_id and not runtime.get("is_running"):
+                    continue  # Hide dormant mirrors, but expose the live listener after handoff.
                 if task.bot_id:
                     task_bot_ids.add(task.bot_id)
                 task_rows.append({
+                    **runtime,
                     "id": task.id,
                     "type": task_type,
                     "name": task.name or f"任务 #{task.id}",

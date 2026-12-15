@@ -122,6 +122,7 @@ FREE_PLAN_TASK_OVERRIDES = {
     "footer": "",
     "remove_contact_lines": False,
     "filter_qr_code": False,
+    "filter_dates_holidays": False,
     "ai_rewrite_enabled": False,
     "ai_rewrite_provider": "grok",
     "ai_rewrite_model": "",
@@ -167,7 +168,11 @@ def plan_content_processing_enabled(plan_tier):
 def apply_plan_task_constraints(values, plan_tier):
     constrained = dict(values or {})
     if normalize_plan_tier(plan_tier) == PLAN_FREE:
-        constrained.update(FREE_PLAN_TASK_OVERRIDES)
+        # Don't inject listener-only fields into clone creation, or vice versa.
+        for field, default in FREE_PLAN_TASK_OVERRIDES.items():
+            if field in {"listen_required_keywords", "filter_dates_holidays"} and field not in constrained:
+                continue
+            constrained[field] = default
     return constrained
 
 
