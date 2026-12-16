@@ -4130,14 +4130,18 @@ button.metric-card::after {
   margin: 0;
 }
 .task-list > .page { padding-top: 0; }
+/* A collapsed title must not widen the shared grid track for every task. */
+.task-list .card-list { grid-template-columns: minmax(0, 1fr); }
 .task-list .task-item { padding-bottom: 0; }
 .task-item .card-main { align-items: baseline; }
 .task-item .card-subtitle { color: var(--text); font-size: 13px; }
 .task-item.expanded .card-title,
-.task-item.expanded .card-subtitle { white-space: normal; overflow-wrap: anywhere; }
+.task-item.expanded .card-subtitle,
+.task-item.expanded .meta-value { white-space: normal; overflow-wrap: anywhere; }
 .task-summary { color: var(--muted); margin-top: 4px; font-size: 12px; }
 .task-quick {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   margin-top: 8px;
   border-top: 1px solid var(--border);
