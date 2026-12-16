@@ -29,7 +29,7 @@
             <b>{{ row.channel }}</b> {{ row.destination }}
             <el-tag v-if="row.provider === 'bark' && row.bark_encrypted" size="small" type="success">加密</el-tag>
           </div>
-          <div class="subtle">最近测试：{{ row.testLabel }}</div>
+          <div class="subtle">{{ row.templateLabel }} · 最近测试：{{ row.testLabel }}</div>
           <div v-if="row.last_test_status === 'error'" class="failure">{{ row.last_test_message }}</div>
           <div class="actions">
             <request-button :icon="Setting" :disabled="busy" @click="edit(row)">配置</request-button>
@@ -40,7 +40,7 @@
       </div>
     </div>
 
-    <el-dialog v-model="visible" title="配置消息通知" width="min(460px, calc(100vw - 24px))"
+    <el-dialog v-model="visible" class="push-dialog" title="配置消息通知" width="min(560px, calc(100vw - 24px))"
       align-center append-to-body destroy-on-close :close-on-click-modal="false"
       :close-on-press-escape="!busy" :show-close="!busy" @closed="draft = null">
       <el-form v-if="draft" ref="form" class="push-form" :model="draft" label-position="top" @submit.prevent>
@@ -49,38 +49,65 @@
           <el-switch v-model="draft.enabled" active-text="启用" :disabled="!draft.account_enabled || busy" />
         </div>
         <el-alert v-if="!draft.account_enabled" type="warning" title="账号已禁用，暂时不能测试和接收通知。" :closable="false" />
-        <el-form-item label="推送渠道">
-          <el-radio-group v-model="draft.provider" :disabled="busy" @change="resetValidation">
-            <el-radio-button value="ntfy">ntfy</el-radio-button>
-            <el-radio-button value="bark">Bark · iPhone</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <template v-if="draft.provider === 'bark'">
-          <el-form-item label="Bark 设备 Key" prop="key" :rules="keyRules">
-            <el-input v-model="draft.key" type="password" show-password autocomplete="new-password"
-              :disabled="busy" :placeholder="draft.has_bark_key ? '已保存 ' + draft.bark_key_hint + '，留空不变' : '填写自建服务器分配的设备 Key'" />
-          </el-form-item>
-          <el-form-item label="通知铃声">
-            <el-select v-model="draft.bark_sound" :disabled="busy" placeholder="系统默认">
-              <el-option label="系统默认" value="" />
-              <el-option v-for="item in sounds" :key="item" :label="item" :value="item" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="消息加密">
-            <el-switch v-model="draft.encrypted" active-text="AES-256-GCM" :disabled="busy" />
-          </el-form-item>
-          <el-form-item v-if="draft.encrypted" label="Bark 加密密钥" prop="encryption" :rules="encryptionRules">
-            <el-input v-model="draft.encryption" type="password" show-password autocomplete="new-password"
-              :disabled="busy" :placeholder="draft.bark_encrypted ? '已设置，留空不变' : '与手机端一致的 32 位密钥'" />
-          </el-form-item>
-        </template>
-        <el-form-item v-else label="ntfy 主题" prop="ntfy_url" :rules="topicRules">
-          <div class="topic">
-            <el-input v-model="draft.ntfy_url" clearable placeholder="例如 telegram_4_xxxxx" :disabled="busy" />
-            <request-button :icon="MagicStick" :disabled="busy" @click="generate">自动生成</request-button>
-          </div>
-        </el-form-item>
         <el-alert v-if="formError" type="error" show-icon :closable="false" :title="formError" />
+        <el-tabs v-model="tab" @tab-change="scrollTop">
+          <el-tab-pane label="推送设置" name="delivery">
+            <el-form-item label="推送渠道">
+              <el-radio-group v-model="draft.provider" :disabled="busy" @change="resetValidation">
+                <el-radio-button value="ntfy">ntfy</el-radio-button>
+                <el-radio-button value="bark">Bark · iPhone</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+            <template v-if="draft.provider === 'bark'">
+              <el-form-item label="Bark 设备 Key" prop="key" :rules="keyRules">
+                <el-input v-model="draft.key" type="password" show-password autocomplete="new-password"
+                  :disabled="busy" :placeholder="draft.has_bark_key ? '已保存 ' + draft.bark_key_hint + '，留空不变' : '填写自建服务器分配的设备 Key'" />
+              </el-form-item>
+              <el-form-item label="通知铃声">
+                <el-select v-model="draft.bark_sound" :disabled="busy" placeholder="系统默认">
+                  <el-option label="系统默认" value="" />
+                  <el-option v-for="item in sounds" :key="item" :label="item" :value="item" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="消息加密">
+                <el-switch v-model="draft.encrypted" active-text="AES-256-GCM" :disabled="busy" />
+              </el-form-item>
+              <el-form-item v-if="draft.encrypted" label="Bark 加密密钥" prop="encryption" :rules="encryptionRules">
+                <el-input v-model="draft.encryption" type="password" show-password autocomplete="new-password"
+                  :disabled="busy" :placeholder="draft.bark_encrypted ? '已设置，留空不变' : '与手机端一致的 32 位密钥'" />
+              </el-form-item>
+            </template>
+            <el-form-item v-else label="ntfy 主题" prop="ntfy_url" :rules="topicRules">
+              <div class="topic">
+                <el-input v-model="draft.ntfy_url" clearable placeholder="例如 telegram_4_xxxxx" :disabled="busy" />
+                <request-button :icon="MagicStick" :disabled="busy" @click="generate">自动生成</request-button>
+              </div>
+            </el-form-item>
+          </el-tab-pane>
+          <el-tab-pane label="通知内容" name="content">
+            <el-form-item label="通知标题" prop="title_template" :rules="titleRules">
+              <el-input ref="titleField" v-model="draft.title_template" :disabled="busy"
+                placeholder="输入标题或插入变量" @focus="target = 'title_template'" />
+            </el-form-item>
+            <el-form-item label="通知正文" prop="body_template" :rules="bodyRules">
+              <el-input ref="bodyField" v-model="draft.body_template" :disabled="busy" type="textarea"
+                :rows="4" resize="vertical" placeholder="输入正文或插入变量" @focus="target = 'body_template'" />
+            </el-form-item>
+            <div class="variable-bar">
+              <span class="subtle">插入{{ target === 'title_template' ? '标题' : '正文' }}</span>
+              <el-button link type="primary" :icon="RefreshLeft" :disabled="busy || isDefault" @click="restore">恢复默认</el-button>
+            </div>
+            <div class="variables">
+              <el-button v-for="(label, key) in variables" :key="key" size="small"
+                :disabled="busy" @mousedown.prevent @click="insert(key)">{{ label }}</el-button>
+            </div>
+            <section class="push-preview" aria-label="通知预览">
+              <div class="subtle">通知预览 · {{ draft.provider === 'bark' ? 'Bark' : 'ntfy' }}</div>
+              <strong>{{ preview.title }}</strong>
+              <div class="preview-text">{{ preview.body }}</div>
+            </section>
+          </el-tab-pane>
+        </el-tabs>
       </el-form>
       <template #footer>
         <request-button :disabled="busy" @click="visible = false">取消</request-button>
@@ -92,8 +119,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue"
-import { ArrowLeft, MagicStick, Promotion, Refresh, Setting } from "@element-plus/icons-vue"
+import { computed, nextTick, onMounted, reactive, ref } from "vue"
+import { ArrowLeft, MagicStick, Promotion, Refresh, RefreshLeft, Setting } from "@element-plus/icons-vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import { searchRows } from "./search.mjs"
 
@@ -118,6 +145,29 @@ const formError = ref("")
 const visible = ref(false)
 const form = ref()
 const draft = ref(null)
+const tab = ref("delivery")
+const target = ref("body_template")
+const titleField = ref()
+const bodyField = ref()
+const defaultTitle = "{account}"
+const defaultBody = "消息:\n{text}\n\n聊天名称:\n{chat_title}\n\n用户名:\n{username}\n\n时间:\n{time}"
+const variables = {
+  text: "消息", chat_title: "聊天名称", sender: "发送人", username: "用户名",
+  time: "时间", source: "聊天类型", account: "接收账号", account_name: "账号名称",
+}
+const isDefault = computed(() => draft.value?.title_template === defaultTitle && draft.value?.body_template === defaultBody)
+const preview = computed(() => {
+  const d = draft.value
+  const values = {
+    account: d.account_username ? d.username : "Telegram账号 " + d.account_id,
+    account_name: d.account_name, chat_title: "项目交流群", sender: "小林", username: "@xiaolin",
+    text: "这是一条 " + (d.provider === "bark" ? "Bark" : "ntfy") + " 测试通知。",
+    time: new Date().toLocaleString("sv-SE", { hour12: false }), source: "群组",
+  }
+  const render = t => t.trim().replace(/\{([^{}]*)\}/g, (token, key) => Object.hasOwn(values, key) ? values[key] : token)
+  const title = Array.from(render(d.title_template))
+  return { title: title.length > 100 ? title.slice(0, 99).join("") + "…" : title.join(""), body: render(d.body_template) }
+})
 const configuredCount = computed(() => rows.value.filter(r => r.configured).length)
 const activeCount = computed(() => rows.value.filter(r => r.active).length)
 const filteredRows = computed(() => searchRows(rows.value, keyword.value, "notifications"))
@@ -130,6 +180,7 @@ function display(item) {
   return {
     ...item,
     active,
+    templateLabel: item.title_template || item.body_template ? "自定义内容" : "默认内容",
     canTest: item.account_enabled && item.configured,
     username: item.account_username ? "@" + item.account_username.replace(/^@/, "") : "无用户名",
     channel: bark ? "Bark" : "ntfy",
@@ -160,7 +211,10 @@ async function load() {
 
 function edit(row) {
   feedback?.close()
-  draft.value = { ...row, key: "", encryption: "", encrypted: row.bark_encrypted }
+  draft.value = { ...row, key: "", encryption: "", encrypted: row.bark_encrypted,
+    title_template: row.title_template || defaultTitle, body_template: row.body_template || defaultBody }
+  tab.value = "delivery"
+  target.value = "body_template"
   formError.value = ""
   visible.value = true
 }
@@ -169,6 +223,40 @@ function resetValidation() {
   formError.value = ""
   form.value?.clearValidate()
 }
+
+function scrollTop() {
+  if (form.value) form.value.$el.scrollTop = 0
+}
+
+async function insert(key) {
+  const field = target.value
+  const input = field === "title_template" ? titleField.value.input : bodyField.value.textarea
+  const value = draft.value[field]
+  const start = input.selectionStart
+  const token = "{" + key + "}"
+  draft.value[field] = value.slice(0, start) + token + value.slice(input.selectionEnd)
+  await nextTick()
+  input.focus()
+  input.setSelectionRange(start + token.length, start + token.length)
+  form.value.validateField(field).catch(() => {})
+}
+
+async function restore() {
+  if (!await confirmAction("恢复默认标题和正文？保存后生效。")) return
+  draft.value.title_template = defaultTitle
+  draft.value.body_template = defaultBody
+  form.value.clearValidate(["title_template", "body_template"])
+}
+
+function templateError(value, limit) {
+  if (!value.trim()) return "请填写内容或恢复默认"
+  if (Array.from(value).length > limit) return "最多填写 " + limit + " 个字符"
+  const rest = value.replace(/\{([^{}]*)\}/g, (token, key) => Object.hasOwn(variables, key) ? "" : token)
+  if (/[{}]/.test(rest)) return "请检查变量名称和花括号"
+  return ""
+}
+const titleRules = [rule(value => templateError(value, 100))]
+const bodyRules = [rule(value => templateError(value, 1000))]
 
 function rule(check) {
   return { validator: (_, value, done) => {
@@ -219,9 +307,17 @@ async function save(alsoTest) {
   saving.value = true
   formError.value = ""
   try {
-    if (!await form.value.validate().catch(() => false)) return
+    const invalid = await form.value.validate().then(() => null, fields => fields)
+    if (invalid) {
+      const field = Object.keys(invalid)[0]
+      tab.value = field.endsWith("_template") ? "content" : "delivery"
+      await nextTick()
+      form.value.scrollToField(field)
+      return
+    }
     const d = draft.value
     if (alsoTest && d.provider === "ntfy" && !topic(d.ntfy_url)) {
+      tab.value = "delivery"
       formError.value = "请填写或生成 ntfy 主题后测试"
       return
     }
@@ -238,13 +334,18 @@ async function save(alsoTest) {
       bark_key: d.key.trim() || undefined, bark_sound: d.bark_sound,
       bark_encryption_key: d.encrypted ? d.encryption || undefined : "",
     } : { ntfy_url: topic(d.ntfy_url) }
-    const result = await props.api.save(d.account_id, { ...payload, provider: d.provider, enabled: d.enabled })
+    const result = await props.api.save(d.account_id, {
+      ...payload, provider: d.provider, enabled: d.enabled,
+      title_template: d.title_template.trim() === defaultTitle ? "" : d.title_template.trim(),
+      body_template: d.body_template.trim() === defaultBody ? "" : d.body_template.trim(),
+    })
     replace(result.data)
     visible.value = false
     if (alsoTest) await test(display(result.data), true)
     else notify("success", "通知配置已保存")
   } catch (e) {
     formError.value = readError(e)
+    scrollTop()
   } finally {
     saving.value = false
   }
@@ -305,10 +406,22 @@ article:last-child { padding-bottom: 0; }
 .failure { margin-top: 4px; color: var(--el-color-danger); font-size: 13px; }
 .actions { margin-top: 12px; }
 .actions .el-button { flex: 1; margin: 0; min-height: 40px; }
-.push-form { max-height: 64dvh; overflow-y: auto; padding: 2px 4px; }
-.push-form .identity { margin-bottom: 14px; }
+.push-form { max-height: min(66dvh, calc(100dvh - 156px)); overflow-y: auto; padding: 2px 4px; }
+.push-form .identity { margin-bottom: 6px; }
 .push-form .el-form-item { margin-bottom: 20px; }
+.variable-bar { display: flex; align-items: center; justify-content: space-between; }
+.variables { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 8px 0 14px; }
+.variables .el-button { margin: 0; height: 28px; }
+.push-preview { padding: 12px; background: var(--el-fill-color-light); border-radius: var(--el-border-radius-base); overflow-wrap: anywhere; }
+.push-preview strong { display: block; color: var(--el-text-color-primary); margin: 6px 0 2px; }
+.preview-text { white-space: pre-wrap; line-height: 1.5; max-height: 160px; overflow: auto; }
 .topic { width: 100%; }
+@media (max-width: 600px) {
+  .variables .el-button { padding-inline: 2px; height: 36px; }
+  .push-form :deep(.el-input__inner), .push-form :deep(.el-textarea__inner) { font-size: 16px; }
+  :global(.push-dialog .el-dialog__footer) { display: flex; justify-content: flex-end; gap: 6px; }
+  :global(.push-dialog .el-dialog__footer .el-button) { min-height: 40px; margin: 0; padding-inline: 10px; }
+}
 @media (max-width: 1050px) {
   .wide { display: none; }
   .narrow { display: block; }

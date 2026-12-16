@@ -10,6 +10,8 @@ from notification.formatter import (
     format_notification_body,
     message_summary,
     notification_priority,
+    render_notification,
+    validate_template,
 )
 from notification.mute import is_muted_until
 from notification.ntfy_client import (
@@ -63,6 +65,27 @@ def make_config(*, enabled=True, only_unmuted=True):
 
 
 class NotificationFormatterTests(unittest.TestCase):
+    def test_variable_validation(self):
+        for invalid in ("{unknown}", "{}", "{text", "{{text}}", "{account.__class__}", " ", "x" * 1001):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                validate_template(invalid)
+        for invalid in ("first\nsecond", "x" * 101):
+            with self.assertRaises(ValueError):
+                validate_template(invalid, title=True)
+        self.assertEqual(validate_template("自定义\r\n{text}"), "自定义\n{text}")
+        self.assertEqual(validate_template(""), "")
+
+    def test_private_template_and_long_title(self):
+        values = dict(account="@work", chat_title="Group", sender="tester", username="@test",
+                      text="secret\n" + "消息" * 2000, sent_at=datetime.now(), source="private")
+        self.assertEqual(render_notification(
+            {"title_template": "收到{source}", "body_template": "请打开应用查看"}, **values
+        ), ("收到私聊", "请打开应用查看"))
+        title, body = render_notification({"title_template": "{text}", "body_template": "{text}"}, **values)
+        self.assertNotIn("\n", title)
+        self.assertEqual(len(title), 100)
+        self.assertLessEqual(len(body.encode()), 4000)
+
     def test_notification_body_uses_message_first_layout(self):
         body = format_notification_body(
             chat_title="Clindy Huang",
@@ -192,6 +215,26 @@ class NtfyClientTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
+    @patch("notification.ntfy_client.requests.post")
+    async def test_per_account_templates_in_live_path(self, post):
+        post.return_value = Mock(ok=True, status_code=200)
+        setting = dict(has_setting=True, configured=True, enabled=True, account_enabled=True,
+                       ntfy_url="work", account_name="工作号", title_template="{account} · {source}",
+                       body_template="{account_name} {chat_title} {sender} {username}\n{text} {time}")
+        service = NotificationService(make_config(only_unmuted=False), setting_loader=lambda _: setting,
+                                      access_loader=lambda _: SimpleNamespace(allowed=True))
+        event = FakeEvent(private=True)
+        event.message.message = "{username}"
+        event.message.photo = object()
+        await service.handle_event(3, event)
+        data = post.call_args.kwargs["json"]
+        self.assertEqual(data["title"], "@collector_account · 私聊")
+        self.assertEqual(data["priority"], 4)
+        self.assertIn("工作号 测试群 测试用户 @tester\n[图片]\n{username} ", data["message"])
+        setting["body_template"] = "有新消息"
+        await service.handle_event(3, event)
+        self.assertEqual(post.call_args.kwargs["json"]["message"], "有新消息")
+
     def make_service(self, config, ntfy, *, access_loader=None):
         service = NotificationService(
             config,
@@ -205,7 +248,7 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
                 )
             ),
         )
-        service.resolve_push_client = AsyncMock(return_value=(ntfy, ""))
+        service.resolve_push_client = AsyncMock(return_value=(ntfy, "", {}))
         return service
 
     @staticmethod
@@ -447,9 +490,10 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch("notification.client.NtfyClient.from_topic", return_value=account_client):
-            resolved, reason = await service.resolve_push_client(3)
+            resolved, reason, resolved_setting = await service.resolve_push_client(3)
 
         self.assertIs(resolved, account_client)
+        self.assertIs(resolved_setting, setting)
         self.assertEqual(reason, "")
 
     async def test_disabled_account_setting_does_not_fall_back_to_global(self):
@@ -466,7 +510,7 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
             setting_loader=lambda _account_id: setting,
         )
 
-        resolved, reason = await service.resolve_push_client(3)
+        resolved, reason, _ = await service.resolve_push_client(3)
 
         self.assertIsNone(resolved)
         self.assertEqual(reason, "account_notification_disabled")

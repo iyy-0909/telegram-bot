@@ -215,6 +215,7 @@ from db.crud_notification import (
 from notification.config import NotificationConfig
 from notification.bark_client import validate_server as validate_bark_server
 from notification.client import create_push_client
+from notification.formatter import render_notification
 from notification.ntfy_client import (
     generate_ntfy_topic,
     normalize_ntfy_topic,
@@ -1156,6 +1157,8 @@ class AccountUpdate(BaseModel):
 
 
 class NotificationSettingUpdate(BaseModel):
+    title_template: Optional[str] = None
+    body_template: Optional[str] = None
     provider: Literal["ntfy", "bark"] = "ntfy"
     bark_key: Optional[str] = None
     bark_sound: Optional[str] = None
@@ -4835,6 +4838,7 @@ def api_update_notification_setting(account_id: int, data: NotificationSettingUp
             account_id, ntfy_url, data.enabled, provider=data.provider,
             bark_key=data.bark_key, bark_sound=data.bark_sound,
             bark_encryption_key=data.bark_encryption_key,
+            title_template=data.title_template, body_template=data.body_template,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -4879,12 +4883,15 @@ async def api_test_notification_setting(account_id: int):
     provider = "Bark" if setting["provider"] == "bark" else "ntfy"
     try:
         client = create_push_client(NotificationConfig.from_env(), setting)
+        username = setting["account_username"].strip().lstrip("@")
+        title, body = render_notification(
+            setting, account=f"@{username}" if username else f"Telegram账号 {account_id}",
+            chat_title="项目交流群", sender="小林", username="@xiaolin",
+            text=f"这是一条 {provider} 测试通知。", sent_at=datetime.now(), source="group",
+        )
         status = await client.publish(
-            title="Telegram消息提醒",
-            message=(
-                f"账号 {setting['account_name']} 的 {provider} 通知测试。\n"
-                f"时间：{datetime.now():%Y-%m-%d %H:%M:%S}"
-            ),
+            title=title,
+            message=body,
             priority="default",
         )
         result = update_notification_test_result(

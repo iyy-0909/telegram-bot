@@ -14,7 +14,10 @@
           </template>
         </el-table-column>
         <el-table-column label="推送渠道" width="104">
-          <template #default="{ row }">{{ row.channel }}</template>
+          <template #default="{ row }">
+            {{ row.channel }}
+            <div class="account-meta">{{ row.templateLabel }}</div>
+          </template>
         </el-table-column>
         <el-table-column label="接收设备 / 主题" min-width="165" show-overflow-tooltip>
           <template #default="{ row }">

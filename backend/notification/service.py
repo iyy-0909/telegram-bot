@@ -16,7 +16,7 @@ from notification.client import create_push_client
 from notification.formatter import (
     entity_display_name,
     entity_username,
-    format_notification_body,
+    render_notification,
     message_summary,
     notification_priority,
 )
@@ -93,14 +93,14 @@ class NotificationService:
         setting = await asyncio.to_thread(self.setting_loader, account_id)
         if setting and setting["has_setting"]:
             if not setting["enabled"]:
-                return None, "account_notification_disabled"
+                return None, "account_notification_disabled", {}
             if not setting["account_enabled"]:
-                return None, "account_disabled"
+                return None, "account_disabled", {}
             if not setting["configured"]:
-                return None, "address_not_configured"
-            return create_push_client(self.config, setting), ""
+                return None, "address_not_configured", {}
+            return create_push_client(self.config, setting), "", setting
 
-        return None, "address_not_configured"
+        return None, "address_not_configured", {}
 
     async def stop(self):
         if self.sync_task:
@@ -293,7 +293,7 @@ class NotificationService:
 
         provider = "消息"
         try:
-            client, skip_reason = await self.resolve_push_client(account_id)
+            client, skip_reason, setting = await self.resolve_push_client(account_id)
             if not client:
                 logger.info(
                     f"通知未发送 | reason={skip_reason} | account_id={account_id} | "
@@ -352,14 +352,17 @@ class NotificationService:
                     return
 
             sent_at = getattr(message, "date", None) or datetime.now(timezone.utc)
-            body = format_notification_body(
+            title, body = render_notification(
+                setting,
+                account=await self._notification_title(account_id, event.client),
+                sender=entity_display_name(sender, fallback=username),
+                source=source,
                 chat_title=chat_title,
                 username=username,
                 text=message_summary(message),
                 sent_at=sent_at,
             )
             priority = notification_priority(event)
-            title = await self._notification_title(account_id, event.client)
             runtime_access = await self._load_runtime_access_async(account_id)
             if not runtime_access.allowed:
                 self._deny_runtime_access(

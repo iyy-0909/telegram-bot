@@ -1,4 +1,51 @@
+import re
 from datetime import datetime
+
+
+DEFAULT_TITLE = "{account}"
+DEFAULT_BODY = "消息:\n{text}\n\n聊天名称:\n{chat_title}\n\n用户名:\n{username}\n\n时间:\n{time}"
+VARIABLES = {"account", "account_name", "chat_title", "sender", "username", "text", "time", "source"}
+PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+SOURCES = {"private": "私聊", "group": "群组", "channel": "频道"}
+
+
+def validate_template(value: str, *, title=False) -> str:
+    label, limit = ("通知标题", 100) if title else ("通知正文", 1000)
+    if value == "":
+        return ""  # Explicit reset. Omitted fields are handled by the settings store.
+    value = value.replace("\r\n", "\n").replace("\r", "\n")
+    if not value.strip():
+        raise ValueError(f"{label}不能全为空白")
+    if title and value.splitlines() != [value]:
+        raise ValueError("通知标题只能填写一行")
+    if len(value) > limit:
+        raise ValueError(f"{label}最多 {limit} 个字符")
+    rest = PLACEHOLDER.sub("", value)
+    if "{" in rest or "}" in rest or any(key not in VARIABLES for key in PLACEHOLDER.findall(value)):
+        raise ValueError(f"{label}有未知变量或不完整的花括号")
+    return value.strip()
+
+
+def _render(template, values):
+    # Substitute once: braces in Telegram content are always literal text.
+    return PLACEHOLDER.sub(lambda match: values[match[1]], template)
+
+
+def render_notification(setting, *, account, chat_title, sender, username, text, sent_at, source):
+    values = {
+        "account": account, "account_name": setting.get("account_name") or account,
+        "chat_title": chat_title, "sender": sender, "username": username,
+        "text": text, "time": sent_at.astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+        "source": SOURCES.get(source, "其他"),
+    }
+    title = _render(setting.get("title_template") or DEFAULT_TITLE, values)
+    title = " ".join(title.splitlines()).strip() or "-"
+    if len(title) > 100:
+        title = title[:99] + "…"
+    body = _render(setting.get("body_template") or DEFAULT_BODY, values)
+    if setting.get("body_template") and len(body.encode("utf-8")) > 4000:
+        body = body.encode("utf-8")[:3997].decode("utf-8", errors="ignore") + "…"
+    return title, body
 
 
 def _media_label(message) -> str:
@@ -65,10 +112,7 @@ def notification_priority(event) -> str:
 
 
 def format_notification_body(chat_title: str, username: str, text: str, sent_at: datetime) -> str:
-    local_time = sent_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-    return (
-        f"消息:\n{text}\n\n"
-        f"聊天名称:\n{chat_title}\n\n"
-        f"用户名:\n{username}\n\n"
-        f"时间:\n{local_time}"
-    )
+    return render_notification(
+        {}, account="-", chat_title=chat_title, sender="-", username=username,
+        text=text, sent_at=sent_at, source="unknown",
+    )[1]

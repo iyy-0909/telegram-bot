@@ -103,6 +103,60 @@ class BarkTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BarkStorageTests(unittest.TestCase):
+    def test_startup_adds_templates_to_existing_settings_after_backup(self):
+        import init_db
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.db"
+            engine = create_engine("sqlite:///" + path.as_posix())
+            try:
+                with engine.begin() as conn:
+                    conn.exec_driver_sql(
+                        "CREATE TABLE notification_account_settings (id INTEGER PRIMARY KEY, "
+                        "owner_user_id INTEGER NOT NULL, account_id INTEGER, enabled BOOLEAN, ntfy_url TEXT, "
+                        "provider TEXT, bark_key TEXT, bark_sound TEXT, bark_encryption_key TEXT)"
+                    )
+                    conn.exec_driver_sql(
+                        "INSERT INTO notification_account_settings VALUES (1,1,3,1,'topic','bark','sample','','')"
+                    )
+                with patch.object(init_db, "engine", engine), patch.object(init_db, "ensure_defaults"):
+                    init_db.init_db()
+                    init_db.init_db()
+                backup, = Path(folder).glob("settings.db.bak_init_db_*")
+                with closing(sqlite3.connect(backup)) as old:
+                    self.assertNotIn("title_template", {r[1] for r in old.execute("pragma table_info(notification_account_settings)")})
+                with engine.connect() as conn:
+                    self.assertEqual(tuple(conn.exec_driver_sql(
+                        "SELECT enabled, ntfy_url, bark_key, title_template, body_template FROM notification_account_settings"
+                    ).one()), (1, "topic", "sample", "", ""))
+            finally:
+                engine.dispose()
+
+    def test_template_roundtrip_reset_and_legacy_update(self):
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Account.__table__.create(engine)
+        NotificationAccountSetting.__table__.create(engine)
+        sessions = sessionmaker(bind=engine)
+        with sessions.begin() as db:
+            for i in [3, 4]:
+                db.add(Account(id=i, owner_user_id=1, name="test", session_path=f"test-{i}"))
+        with patch.object(store, "SessionLocal", sessions), tenant_scope(1):
+            store.upsert_notification_setting(3, "old", True, title_template="{sender}", body_template="{text}")
+            store.update_notification_test_result(3, "success", "ntfy OK")
+            saved = store.upsert_notification_setting(3, "old", True, body_template="新消息")
+            self.assertIsNone(saved["last_test_at"])
+            switched = store.upsert_notification_setting(3, "", True, provider="bark", bark_key="device")
+            self.assertEqual(switched["title_template"], "{sender}")
+            self.assertEqual(switched["body_template"], "新消息")
+            self.assertEqual(store.get_notification_setting(4)["body_template"], "")
+            with self.assertRaises(ValueError):
+                store.upsert_notification_setting(3, "old", True, body_template="{bark_key}")
+            self.assertEqual(store.get_notification_setting(3)["provider"], "bark")
+            store.upsert_notification_setting(3, "old", True, title_template="", body_template="")
+            self.assertEqual(store.list_notification_settings()[0]["title_template"], "")
+            self.assertEqual(store.get_notification_setting(3)["body_template"], "")
+
     def test_upgrade_is_backed_up_and_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.db"

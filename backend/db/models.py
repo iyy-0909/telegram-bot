@@ -158,6 +158,8 @@ class NotificationAccountSetting(Base):
     bark_key = Column(String, default="", nullable=False)
     bark_sound = Column(String, default="", nullable=False)
     bark_encryption_key = Column(String, default="", nullable=False)
+    title_template = Column(Text, default="", nullable=False)
+    body_template = Column(Text, default="", nullable=False)
     enabled = Column(Boolean, default=False)
     last_test_status = Column(String, default="")
     last_test_message = Column(Text, default="")

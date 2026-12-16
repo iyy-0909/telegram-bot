@@ -3,6 +3,7 @@ from datetime import datetime
 from db.database import SessionLocal
 from db.models import Account, NotificationAccountSetting
 from notification.bark_client import validate_destination
+from notification.formatter import validate_template
 from notification.ntfy_client import normalize_ntfy_topic
 
 
@@ -35,6 +36,8 @@ def notification_setting_to_dict(account, setting, *, include_secret=False):
         "bark_encrypted": bool(encryption),
         "enabled": bool(setting.enabled) if setting else False,
         "ntfy_url": topic,
+        "title_template": (setting.title_template or "") if setting else "",
+        "body_template": (setting.body_template or "") if setting else "",
         "last_test_status": (setting.last_test_status or "") if setting else "",
         "last_test_message": (setting.last_test_message or "") if setting else "",
         "last_test_at": setting.last_test_at.isoformat() if setting and setting.last_test_at else None,
@@ -81,6 +84,7 @@ def get_notification_setting(account_id: int, *, include_secret=False):
 def upsert_notification_setting(
     account_id: int, ntfy_url: str, enabled: bool, *, provider="ntfy",
     bark_key=None, bark_sound=None, bark_encryption_key=None,
+    title_template=None, body_template=None,
 ):
     db = SessionLocal()
     try:
@@ -109,6 +113,12 @@ def upsert_notification_setting(
             setting.ntfy_url = (ntfy_url or "").strip()
         else:
             raise ValueError("不支持的推送渠道")
+        for field, value in (("title_template", title_template), ("body_template", body_template)):
+            if value is not None:
+                value = validate_template(value, title=field == "title_template")
+                if value != getattr(setting, field):
+                    setattr(setting, field, value)
+                    changed = True
         if changed or setting.provider != provider:
             setting.last_test_status = ""
             setting.last_test_message = ""
