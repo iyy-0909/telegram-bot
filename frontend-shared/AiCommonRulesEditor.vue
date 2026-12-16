@@ -44,10 +44,13 @@
 
 <script setup>
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
-import { getAiCommonRules, updateAiCommonRules } from "../api/aiPrompts"
-import { getAuthGeneration, isAuthGenerationCurrent, isCanceledAuthRequest } from "../authSession"
-
-const props = defineProps({ refreshing: Boolean })
+const props = defineProps({
+  refreshing: Boolean,
+  api: { type: Object, required: true },
+  session: { type: Object, required: true },
+})
+const { getAiCommonRules, updateAiCommonRules } = props.api
+const { getAuthGeneration, isAuthGenerationCurrent, isCanceledAuthRequest } = props.session
 const loading = ref(false)
 const loaded = ref(false)
 const saving = ref(false)

@@ -16,9 +16,12 @@
       v-model="selectValue"
       class="full-width"
       placeholder="系统默认提示词"
+      aria-label="选择改写提示词"
       :disabled="disabled"
     >
+      <el-option v-if="legacy" label="沿用此任务的自定义提示词" :value="-1" />
       <el-option :label="systemDefaultLabel" :value="0" />
+      <el-option v-if="missing" :label="`原提示词 #${selectValue} 不可用`" :value="selectValue" disabled />
       <el-option
         v-for="prompt in prompts"
         :key="prompt.id"
@@ -28,7 +31,14 @@
       />
     </el-select>
 
-    <div v-if="mode !== 'auto'" class="field-help">
+    <div v-if="mode === 'fixed' && selectValue === -1" class="field-help">
+      <details><summary>查看原自定义提示词</summary>{{ legacy }}</details>
+      选择其他提示词并保存后，将替换原自定义内容。
+    </div>
+    <div v-else-if="mode === 'fixed' && (missing || selected?.enabled === false)" class="field-help">
+      此提示词不可用，改写将使用{{ legacy ? "原自定义提示词" : "系统默认提示词" }}。可重新选择。
+    </div>
+    <div v-else-if="mode !== 'auto'" class="field-help">
       选择“系统默认提示词”时，会自动跟随 AI 配置中的默认项；以后修改默认提示词，无需逐个修改任务。
     </div>
   </div>
@@ -36,10 +46,11 @@
 
 <script setup>
 import { computed } from "vue"
-import { aiContentTypes } from "../config/aiContentTypes"
+import { aiContentTypes } from "./aiContentTypes.mjs"
 
 const props = defineProps({
   mode: { type: String, default: "fixed" },
+  legacy: { type: String, default: "" },
   modelValue: {
     type: [Number, String],
     default: null,
@@ -54,7 +65,7 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(["update:modelValue", "update:mode"])
+const emit = defineEmits(["update:modelValue", "update:mode", "update:legacy"])
 
 function matchedName(category) {
   const candidates = props.prompts.filter((prompt) => prompt.enabled && prompt.content_type === category)
@@ -74,13 +85,17 @@ const systemDefaultLabel = computed(() => {
 const selectValue = computed({
   get() {
     const id = Number(props.modelValue)
-    return Number.isInteger(id) && id > 0 ? id : 0
+    return Number.isInteger(id) && id > 0 ? id : props.legacy ? -1 : 0
   },
   set(value) {
     const id = Number(value)
+    if (id !== -1 && props.legacy) emit("update:legacy", "")
     emit("update:modelValue", Number.isInteger(id) && id > 0 ? id : null)
   },
 })
+
+const selected = computed(() => props.prompts.find(item => Number(item.id) === selectValue.value))
+const missing = computed(() => selectValue.value > 0 && !selected.value)
 
 function promptOptionLabel(prompt) {
   const suffixes = []
@@ -94,7 +109,12 @@ function promptOptionLabel(prompt) {
 .ai-prompt-select,
 .full-width {
   width: 100%;
+  min-width: 0;
 }
+
+details { overflow-wrap: anywhere; white-space: pre-wrap; }
+summary { cursor: pointer; color: var(--el-color-primary); }
+.routing-line span:first-child { flex-shrink: 0; }
 
 .full-width + .full-width { margin-top: 8px; }
 .routing-line { display: flex; justify-content: space-between; gap: 12px; padding-top: 4px; }

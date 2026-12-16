@@ -1,8 +1,11 @@
 import { http } from "./client"
+import { aiPromptApi } from "../../../frontend-shared/aiPromptApi.mjs"
 import { notificationApi } from "../../../frontend-shared/notificationApi.mjs"
 import { planApi } from "../../../frontend-shared/planApi.mjs"
 
 export const notifications = notificationApi(http)
+export const aiPromptsApi = aiPromptApi(http)
+export const { getAiPrompts } = aiPromptsApi
 export const myPlan = planApi(http)
 
 export function loginAdmin(password, username = "") {

@@ -310,9 +310,25 @@
       direction="btt"
       size="88%"
       :title="editTitle"
+      :before-close="closeEditor"
+      :class="{ 'task-sheet': editingTask }"
       destroy-on-close
     >
+      <MobileTaskEditor
+        v-if="editingTask"
+        ref="taskEditor"
+        :key="editType + ':' + (editForm.id || 'create')"
+        :type="editType" :form="editForm" :initial="initialTask" :original-seconds="originalSeconds"
+        :sections="formSections(editType, !editForm.id, editForm)"
+        :has-default="accounts.some(item => item.enabled && item.is_default)"
+        :can-pick-channels="hasFeature(currentUser, 'channels')"
+        :save="saveEdit" :cancel="closeEditor" :saving="saving" :dirty="taskDirty" :save-error="taskSaveError"
+      >
+        <template #default="{ field }"><TaskField :field="field" /></template>
+        <template #summary="{ prompts }"><TaskSummary :prompts="prompts" /></template>
+      </MobileTaskEditor>
       <EditForm
+        v-else
         :type="editType"
         :form="editForm"
         :saving="saving"
@@ -407,11 +423,13 @@ import PostLinkOptions from '../../frontend-shared/PostLinkOptions.vue'
 import { linkFallback, linkSummary, postLinkConfig } from '../../frontend-shared/linkRules.mjs'
 import { confirmAccountChange } from "../../frontend-shared/accountImpact.mjs"
 import { paidPreviews } from "../../frontend-shared/paidFeatures.mjs"
-import { taskName, needsSubscriptionCheck, cloneStartLabel, taskChannels, normalizeChannelInput, findListenerChannelConflict, taskFieldErrors } from "../../frontend-shared/taskSetup.mjs"
+import { taskName, needsSubscriptionCheck, cloneStartLabel, taskChannels, normalizeChannelInput, findListenerChannelConflict } from "../../frontend-shared/taskSetup.mjs"
+import { taskAiValues, taskConfig } from "./utils/taskEdit.mjs"
+import MobileTaskEditor from "./components/MobileTaskEditor.vue"
 import { useRequestEmit } from '../../frontend-shared/requestActions.mjs'
 import { monospace, formatSelection } from '../../frontend-shared/telegramFormat.mjs'
 
-import { computed, defineAsyncComponent, defineComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, resolveComponent } from "vue"
+import { computed, defineAsyncComponent, defineComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, resolveComponent, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import { ArrowDownBold, ArrowUpBold, Loading } from "@element-plus/icons-vue"
 import MobileLayout from "./components/MobileLayout.vue"
@@ -584,6 +602,70 @@ const detailVisible = ref(false)
 const detailText = ref("")
 const editType = ref("")
 const editForm = reactive({})
+const editingTask = computed(() => ["listener", "clone"].includes(editType.value))
+const taskEditor = ref(null)
+const initialTask = ref({})
+const originalSeconds = ref()
+const taskSaveError = ref("")
+const taskDirty = computed(() => editingTask.value && JSON.stringify(editForm) !== JSON.stringify(initialTask.value))
+const taskFields = () => ({ type: editType.value, form: editForm, accounts: accounts.value, bots: bots.value, templates: templates.value })
+const TaskField = ({ field }) => fieldRender(taskFields(), null, field)
+TaskField.props = ["field"]
+const TaskSummary = ({ prompts }) => renderConfirmSummary({ ...taskFields(), prompts })
+TaskSummary.props = ["prompts"]
+let confirmingClose = false
+let returningFromTask = false
+
+function confirmPageLeave(event) {
+  if (!editVisible.value || !taskDirty.value) return
+  event.preventDefault()
+  event.returnValue = true
+}
+
+async function closeEditor(done) {
+  if (editingTask.value && (saving.value || confirmingClose)) return
+  if (taskDirty.value) {
+    confirmingClose = true
+    try {
+      await ElMessageBox.confirm("离开后，本次修改将丢失。", "有未保存的修改", {
+        confirmButtonText: "放弃修改", cancelButtonText: "继续编辑", type: "warning",
+        distinguishCancelAndClose: true, customClass: "task-discard-confirm",
+      })
+    } catch {
+      return
+    } finally {
+      confirmingClose = false
+    }
+  }
+  if (typeof done === "function") done()
+  else editVisible.value = false
+}
+
+function showEditor() {
+  if (editingTask.value) {
+    taskSaveError.value = ""
+    originalSeconds.value = editType.value === "clone" && editForm.id ? Number(editForm.single_delay) : undefined
+    if (originalSeconds.value != null) editForm.single_delay = Math.max(1, Math.ceil(originalSeconds.value / 60) || 1)
+    if (typeof editForm.replace_words !== "string") editForm.replace_words = normalizeJsonObject(editForm.replace_words)
+    Object.assign(editForm, taskAiValues(editForm, aiSettings.value?.default_provider))
+    initialTask.value = JSON.parse(JSON.stringify(editForm))
+  }
+  editVisible.value = true
+}
+
+watch(editVisible, visible => {
+  if (visible && editingTask.value) {
+    window.history.pushState({ ...window.history.state, taskEditor: true }, "")
+    window.addEventListener("beforeunload", confirmPageLeave)
+  } else if (!visible) {
+    initialTask.value = {}
+    window.removeEventListener("beforeunload", confirmPageLeave)
+    if (window.history.state?.taskEditor) {
+      returningFromTask = true
+      window.history.back()
+    }
+  }
+})
 const saving = ref(false)
 const uploadingMedia = ref(false)
 const accountLoginVisible = ref(false)
@@ -673,7 +755,9 @@ const editTitle = computed(() => {
     account: "账号",
   }
   const action = editForm.id ? "编辑" : "新增"
-  return map[editType.value] ? `${action}${map[editType.value]}` : action
+  const title = map[editType.value] ? `${action}${map[editType.value]}` : action
+  const identity = editingTask.value && editForm.id && (initialTask.value.name || initialTask.value.source_channel)
+  return identity ? `${title} · ${identity}` : title
 })
 const aiSettings = ref({ providers: {} })
 
@@ -1124,7 +1208,7 @@ function loadAccounts(options) {
 
 // Only fetch selectable resources for a form that actually uses them.
 let formLoadSequence = 0
-async function prepareForm(type) {
+async function prepareForm(type, creating = false) {
   const sequence = ++formLoadSequence
   const generation = getSessionGeneration()
   const tab = activeTab.value
@@ -1134,7 +1218,10 @@ async function prepareForm(type) {
   if (["listener", "clone", "channel", "support"].includes(type)) jobs.push(loadBots())
   if (type === "listener" || type === "clone") {
     jobs.push(loadAccounts())
-    if (currentUser.value?.role === "admin" || currentUser.value?.plan_tier === "paid") jobs.push(loadTemplates())
+    if (currentUser.value?.role === "admin" || currentUser.value?.plan_tier === "paid") {
+      jobs.push(loadTemplates())
+      if (creating) jobs.push(loadAiSettings())
+    }
   }
   const ready = await Promise.all(jobs)
   return ready.every(Boolean) && isCurrentSession(generation) && sequence === formLoadSequence
@@ -1174,11 +1261,11 @@ async function openEdit(type, row) {
       Object.assign(editForm, parseContactConfig((row.items || [])[0]?.content || row.content || ""))
     }
   }
-  editVisible.value = true
+  showEditor()
 }
 
 async function openCreate(type, templateType = "", channel = null) {
-  if (!await prepareForm(type)) return
+  if (!await prepareForm(type, true)) return
   if (["listener", "clone"].includes(type)) {
     const hasAccount = accounts.value.some((account) => account.enabled !== false)
     const hasBot = bots.value.some((bot) => bot.enabled !== false)
@@ -1194,7 +1281,7 @@ async function openCreate(type, templateType = "", channel = null) {
   Object.assign(editForm, defaultForm(type))
   if (channel) editForm.target_channels = JSON.stringify([channel.username || channel.chat_id])
   if (type === "template" && templateType) editForm.type = templateType
-  editVisible.value = true
+  showEditor()
 }
 
 function openBotProfile(row) {
@@ -1222,12 +1309,6 @@ function defaultForm(type) {
       selected_filter_template_group_id: defaultFilterTemplateGroupId(),
       filter_qr_code: true,
       album_wait_seconds: 3,
-      ai_rewrite_enabled: false,
-      ai_rewrite_provider: "grok",
-      ai_rewrite_model: "",
-      ai_rewrite_prompt: "",
-      ai_rewrite_max_chars: 800,
-      ai_rewrite_failure_mode: "fallback",
     },
     clone: {
       name: "",
@@ -1251,12 +1332,6 @@ function defaultForm(type) {
       selected_filter_template_group_id: defaultFilterTemplateGroupId(),
       filter_qr_code: true,
       status: "idle",
-      ai_rewrite_enabled: false,
-      ai_rewrite_provider: "grok",
-      ai_rewrite_model: "",
-      ai_rewrite_prompt: "",
-      ai_rewrite_max_chars: 800,
-      ai_rewrite_failure_mode: "fallback",
     },
     channel: {
       title: "",
@@ -1386,6 +1461,21 @@ function handleLayoutBack() {
 }
 
 function handleChannelPopState() {
+  if (returningFromTask) {
+    returningFromTask = false
+    return
+  }
+  if (editVisible.value && editingTask.value) {
+    // Keep the current navigation entry while the user decides whether to discard edits.
+    window.history.pushState({ ...window.history.state, taskEditor: true }, "")
+    if (!taskEditor.value?.closePicker()) closeEditor()
+    return
+  }
+  if (window.history.state?.taskEditor) {
+    const { taskEditor, ...previous } = window.history.state
+    window.history.replaceState(previous, "")
+    return
+  }
   if (activeTab.value === "inbox" && inboxPeer.value && !window.history.state?.inbox) {
     accountInboxRef.value?.closePeer()
     return
@@ -1503,6 +1593,7 @@ function payloadFor(type) {
         ai_rewrite_model: "",
         ai_rewrite_prompt: "",
         ai_prompt_template_id: null,
+        ai_prompt_mode: "fixed",
         ai_rewrite_ratio: 0,
         use_random_head: false,
         use_random_body: false,
@@ -1599,7 +1690,7 @@ function payloadFor(type) {
       if (!String(data.proxy || "").trim()) delete data.proxy
     }
   }
-  return data
+  return ["listener", "clone"].includes(type) ? taskConfig(type, data, initialTask.value) : data
 }
 
 function normalizeTelegramUsername(value) {
@@ -1668,6 +1759,8 @@ async function confirmMobileListenerSourceSubscription(payload) {
 }
 
 async function saveEdit() {
+  if (saving.value) return
+  taskSaveError.value = ""
   saving.value = true
   try {
     const payload = payloadFor(editType.value)
@@ -1691,8 +1784,8 @@ async function saveEdit() {
     const isEdit = Boolean(editForm.id)
     let result = null
     if (editType.value === "listener") {
-      const original = listeners.value.find(item => item.id === editForm.id)
-      if (needsSubscriptionCheck(original, payload.account_id, [payload.source_channel], payload.enabled)
+      const original = isEdit ? initialTask.value : null
+      if (needsSubscriptionCheck(original, payload.account_id, [payload.source_channel], editForm.enabled)
         && !await confirmMobileListenerSourceSubscription(payload)) return
       result = isEdit ? await updateListenerTask(editForm.id, payload) : await createListenerTask(payload)
     }
@@ -1717,6 +1810,10 @@ async function saveEdit() {
         && !await confirmAccountChange(getAccountImpact, editForm.id)) return
       result = isEdit ? await updateAccount(editForm.id, payload) : await createAccount(payload)
     }
+    if (editingTask.value && (!result?.data?.id || result.data.ok === false)) {
+      const reason = result?.data?.message
+      throw new Error(/task not found/i.test(reason) ? "任务已不存在，请刷新列表后重试" : reason || "服务器未确认保存，请重试")
+    }
     if (editType.value === "channel") {
       const checked = result?.data || {}
       if (checked.auto_check_ok) {
@@ -1736,7 +1833,8 @@ async function saveEdit() {
       if (activeTab.value === "home") await loadActive()
     }
   } catch (error) {
-    ElMessage.error(getErrorMessage(error, "保存失败"))
+    if (editingTask.value) taskSaveError.value = getErrorMessage(error, "保存失败，请重试")
+    else ElMessage.error(getErrorMessage(error, "保存失败"))
   } finally {
     saving.value = false
   }
@@ -2299,6 +2397,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener("beforeunload", confirmPageLeave)
   window.removeEventListener("hashchange", openNotificationTarget)
   window.removeEventListener("popstate", handleChannelPopState)
   window.removeEventListener("mobile-access-restricted", handleAccessRestricted)
@@ -2828,33 +2927,18 @@ const EditForm = defineComponent({
   setup(props, { emit: rawEmit }) {
     const emit = useRequestEmit(rawEmit, props)
     const activeStep = ref(0)
-    const isTask = ["listener", "clone"].includes(props.type)
-    const activePanels = ref(isTask && !props.form.id ? [] : ["basic"])
+    const activePanels = ref(["basic"])
     const attempted = ref(false)
-    const defaultAccount = computed(() => props.accounts?.find(item => item.enabled && item.is_default))
-    const fieldErrors = computed(() => {
-      if (props.type === "template" && !props.form.name?.trim()) return { name: "请填写规则名称" }
-      if (!isTask) return {}
-      const form = props.form
-      const errors = taskFieldErrors(props.type, form.source_channel, form.target_channels, form.account_id, defaultAccount.value)
-      if (typeof form.replace_words === "string" && form.replace_words.trim()) {
-        try {
-          const words = JSON.parse(form.replace_words)
-          if (!words || typeof words !== "object" || Array.isArray(words)) throw new Error()
-        } catch {
-          errors.replace_words = '请填写有效的替换词，例如 {"原词":"新词"}'
-        }
-      }
-      return errors
-    })
+    const fieldErrors = computed(() => props.type === "template" && !props.form.name?.trim()
+      ? { name: "请填写规则名称" } : {})
 
     function setStep(index) {
       activeStep.value = index
       nextTick(() => document.querySelector(".form-sheet .el-drawer__body")?.scrollTo(0, 0))
     }
 
-    function validateTask() {
-      if (!isTask && props.type !== "template") return true
+    function validateTemplate() {
+      if (props.type !== "template") return true
       attempted.value = true
       const errors = fieldErrors.value
       if (!Object.keys(errors).length) return true
@@ -2873,9 +2957,7 @@ const EditForm = defineComponent({
         return h(resolve("el-form-item"), {
           key: field.key,
           label: field.label,
-          required: isTask && (["source_channel", "target_channels"].includes(field.key)
-            || (field.key === "account_id" && (props.type === "listener" || !defaultAccount.value))),
-          error: attempted.value || (field.key === "target_channels" && taskChannels(props.form.target_channels).length) ? error : "",
+          error: attempted.value ? error : "",
         }, () => fieldRender(props, emit, field))
       }))
     }
@@ -2898,7 +2980,7 @@ const EditForm = defineComponent({
 
     const greetingBusy = computed(() => props.type === "account" && props.form.greeting_messages?.some(item => item.uploading))
     function save() {
-      if (!validateTask()) return
+      if (!validateTemplate()) return
       if (props.type === "account" && props.form.greeting_enabled) {
         try {
           greetingPayload(props.form)
@@ -2915,18 +2997,9 @@ const EditForm = defineComponent({
     return () => {
       const isCreate = !props.form?.id
       const all = formSections(props.type, isCreate, props.form)
-      const compact = isCreate && isTask
-      const primary = new Set(["name", "source_channel", "target_channels", "account_id", "bot_id"])
-      const baseSections = compact ? [{
-        key: "basic", title: "频道与分发",
-        fields: all.flatMap(section => section.fields).filter(field => primary.has(field.key)),
-      }] : all
-      const extra = compact ? all.map(section => ({
-        ...section, fields: section.fields.filter(field => !primary.has(field.key)),
-      })).filter(section => section.fields.length || section.key === "plan-notice") : []
       const sections = isCreate
         ? [
-          ...baseSections,
+          ...all,
           {
             key: "confirm",
             title: "确认创建",
@@ -2935,12 +3008,12 @@ const EditForm = defineComponent({
             confirm: true,
           },
         ]
-        : baseSections
+        : all
       const step = Math.min(activeStep.value, Math.max(sections.length - 1, 0))
       const current = sections[step] || sections[0]
 
       if (isCreate) {
-        return h("div", { class: { "task-wizard": compact } }, [
+        return h("div", [
           h(resolve("el-steps"), {
             active: step,
             finishStatus: "success",
@@ -2954,9 +3027,8 @@ const EditForm = defineComponent({
             h("div", { class: "section-title" }, current?.title || "填写信息"),
             current?.tip ? h("div", { class: "section-subtitle" }, current.tip) : null,
             current?.confirm ? renderConfirmSummary(props) : renderFields(current?.fields || []),
-            compact && !current?.confirm ? renderPanels(extra) : null,
           ]),
-          h("div", { class: ["form-actions", { "sticky-actions": compact }] }, [
+          h("div", { class: "form-actions" }, [
             h(resolve("request-button"), {
               disabled: props.saving,
               onClick: () => step > 0 ? setStep(step - 1) : emit("cancel"),
@@ -2965,7 +3037,7 @@ const EditForm = defineComponent({
               ? h(resolve("request-button"), {
                 type: "primary",
                 onClick: () => {
-                  if (!validateTask() || !validateWizardStep(props.type, current, props.form)) return
+                  if (!validateTemplate() || !validateWizardStep(props.type, current, props.form)) return
                   setStep(step + 1)
                 },
               }, () => "下一步")
@@ -2985,7 +3057,7 @@ const EditForm = defineComponent({
 
       return h("div", [
         renderPanels(sections),
-        h("div", { class: ["form-actions", { "sticky-actions": props.type === "account" || isTask }] }, [
+        h("div", { class: ["form-actions", { "sticky-actions": props.type === "account" }] }, [
           h(resolve("request-button"), { disabled: props.saving, onClick: () => emit("cancel") }, () => "取消"),
           h(resolve("request-button"), { type: "primary", loading: props.saving, disabled: greetingBusy.value, onClick: save }, () => (
             props.type === "channel" ? "保存并检测" : "保存"
@@ -3225,7 +3297,12 @@ function formSummaryRows(type, form, props) {
   const contactName = optionName(props.templates, form.selected_contact_template_group_id)
   const source = normalizeChannelInput(form.source_channel)
   const targets = taskChannels(form.target_channels).join("\n")
+  const prompt = form.ai_prompt_mode === "auto" ? "自动分析并匹配提示词"
+    : optionName(props.prompts, form.ai_prompt_template_id)
+      || (form.ai_prompt_template_id ? "提示词 #" + form.ai_prompt_template_id : form.ai_rewrite_prompt ? "原自定义提示词" : "系统默认提示词")
   const commonContent = [
+    ["AI 改写", form.ai_rewrite_enabled ? (form.ai_rewrite_provider === "deepseek" ? "DeepSeek" : "Grok") + " · " + form.ai_rewrite_ratio + "%" : "关闭"],
+    ...(form.ai_rewrite_enabled ? [["改写提示词", prompt], ["输出限制", form.ai_rewrite_max_chars + " 字"], ["调用失败时", form.ai_rewrite_failure_mode === "skip" ? "跳过本条内容" : "发送清洗后的原文"]] : []),
     ["删除联系方式", form.remove_contact_lines ? "开启" : "关闭"],
     ["仅移除二维码图片", form.filter_qr_code ? "开启" : "关闭"],
     ["过滤规则", filterName || "未选择"],
@@ -3334,14 +3411,7 @@ function formSections(type, isCreate, form) {
     { key: "remove_contact_lines", label: "删除联系方式", input: "switch" },
     { key: "filter_qr_code", label: "仅移除二维码图片", input: "switch" },
   ]
-  const aiRewriteFields = [
-    { key: "ai_rewrite_enabled", label: "启用 AI 改写", input: "switch" },
-    { key: "ai_rewrite_provider", label: "模型供应商", input: "ai-provider" },
-    { key: "ai_rewrite_model", label: "模型名称（可选）", placeholder: "DeepSeek 默认 deepseek-v4-flash；Grok 默认 grok-4.6" },
-    { key: "ai_rewrite_max_chars", label: "最大输出字数", input: "number" },
-    { key: "ai_rewrite_failure_mode", label: "调用失败时", input: "ai-failure" },
-    { key: "ai_rewrite_prompt", label: "改写提示词（可选）", input: "textarea", placeholder: "留空使用默认事实保真提示词；支持 {{content}} 和 {{max_chars}}。" },
-  ]
+  const aiRewrite = { key: "ai-rewrite", title: "AI 改写", fields: [{ key: "ai_rewrite_max_chars" }] }
 
   const listener = [
     {
@@ -3365,7 +3435,7 @@ function formSections(type, isCreate, form) {
     ...(contentProcessingEnabled
       ? [
           { key: "content", title: "内容处理", fields: contentFields },
-          { key: "ai-rewrite", title: "AI 改写", tip: "先清洗内容，再调用所选模型。", fields: aiRewriteFields },
+          aiRewrite,
         ]
       : [freePlanNotice]),
     {
@@ -3421,7 +3491,7 @@ function formSections(type, isCreate, form) {
     ...(contentProcessingEnabled
       ? [
           { key: "content", title: "内容处理", fields: contentFields },
-          { key: "ai-rewrite", title: "AI 改写", tip: "先清洗内容，再调用所选模型。", fields: aiRewriteFields },
+          aiRewrite,
         ]
       : [freePlanNotice]),
     {
@@ -3791,7 +3861,8 @@ function fieldRender(props, emit, field) {
   if (field.input === "number") {
     return h(resolve("el-input-number"), {
       modelValue: Number(form[field.key] || 0),
-      min: 0,
+      min: field.key === "single_delay" ? 1 : 0,
+      precision: 0,
       controlsPosition: "right",
       placeholder,
       style: "width: 100%",
@@ -3804,28 +3875,6 @@ function fieldRender(props, emit, field) {
       return form.items.map((item, index) => renderRichText(item, "content", `内容 ${index + 1}`))
     }
     return renderRichText(form, field.key, placeholder)
-  }
-  if (field.input === "ai-failure") {
-    return h(resolve("el-select"), {
-      modelValue: form[field.key] || "fallback",
-      "onUpdate:modelValue": (value) => { form[field.key] = value },
-      placeholder,
-      style: "width: 100%",
-    }, () => [
-      h(resolve("el-option"), { value: "fallback", label: "发送清洗后的原文" }),
-      h(resolve("el-option"), { value: "skip", label: "跳过本条内容" }),
-    ])
-  }
-  if (field.input === "ai-provider") {
-    return h(resolve("el-select"), {
-      modelValue: form[field.key] || "grok",
-      "onUpdate:modelValue": (value) => { form[field.key] = value },
-      placeholder,
-      style: "width: 100%",
-    }, () => [
-      h(resolve("el-option"), { value: "grok", label: "Grok（xAI）" }),
-      h(resolve("el-option"), { value: "deepseek", label: "DeepSeek" }),
-    ])
   }
   return h(resolve("el-input"), {
     modelValue: displayEditValue(form[field.key], field.input),
@@ -4117,6 +4166,35 @@ button.metric-card::after {
   font-size: 20px;
   color: var(--primary);
 }
+.task-sheet.el-drawer.btt, .task-channel-picker.el-drawer.btt {
+  max-width: 560px;
+  inset-inline: 0;
+  margin-inline: auto;
+  border-radius: 14px 14px 0 0;
+}
+.task-sheet .el-drawer__header, .task-channel-picker .el-drawer__header {
+  margin: 0;
+  padding: 6px 4px 0 14px;
+}
+.task-sheet .el-drawer__close-btn, .task-channel-picker .el-drawer__close-btn {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+}
+.task-channel-picker .el-drawer__body { padding: 8px 14px; }
+.task-channel-picker .el-drawer__footer { padding: 10px 14px max(12px, env(safe-area-inset-bottom)); }
+.task-channel-picker .el-input__wrapper { min-height: 42px; }
+.task-channel-picker .el-drawer__footer .el-button { min-height: 44px; min-width: 92px; }
+.task-sheet .el-drawer__body { scroll-padding-block: 64px 104px; }
+.task-sheet .el-drawer__title, .task-channel-picker .el-drawer__title {
+  font-size: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-discard-confirm { max-width: calc(100vw - 32px); }
 .task-list .search-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

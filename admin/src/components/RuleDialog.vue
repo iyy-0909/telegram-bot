@@ -82,7 +82,7 @@ import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { reactive, watch } from "vue"
 import ChannelSelect from "./ChannelSelect.vue"
-import ReplaceRulesEditor from "./ReplaceRulesEditor.vue"
+import ReplaceRulesEditor from "../../../frontend-shared/ReplaceRulesEditor.vue"
 
 const props = defineProps({
   requestActions: { type: Object, default: () => ({}) },

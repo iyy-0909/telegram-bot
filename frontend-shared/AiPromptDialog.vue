@@ -2,8 +2,11 @@
   <el-dialog
     :model-value="visible"
     :title="isEdit ? '编辑提示词' : '新增提示词'"
-    width="760px"
+    width="min(760px, calc(100vw - 24px))"
     class="ai-prompt-dialog"
+    :close-on-click-modal="false"
+    :close-on-press-escape="!saving"
+    :show-close="!saving"
     destroy-on-close
     @update:model-value="emit('update:visible', $event)"
   >
@@ -35,7 +38,7 @@
         <el-input
           v-model="localForm.content"
           type="textarea"
-          :rows="16"
+          :rows="compact ? 7 : 16"
           maxlength="20000"
           show-word-limit
           placeholder="填写模型需要执行的改写规则"
@@ -51,7 +54,7 @@
           <el-switch v-model="localForm.enabled" :disabled="localForm.is_default" />
         </el-form-item>
         <el-form-item label="设为系统默认">
-          <el-switch v-model="localForm.is_default" @change="handleDefaultChange" />
+          <el-switch v-model="localForm.is_default" :disabled="prompt?.is_default" @change="handleDefaultChange" />
         </el-form-item>
       </div>
     </el-form>
@@ -64,13 +67,14 @@
 </template>
 
 <script setup>
-import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
+import { useRequestEmit } from './requestActions.mjs'
 
 import { computed, reactive, ref, watch } from "vue"
-import { aiContentTypes } from "../config/aiContentTypes"
-import { getAiPromptPresets } from "../api/aiPrompts"
+import { aiContentTypes } from "./aiContentTypes.mjs"
 
 const props = defineProps({
+  loadPresets: { type: Function, required: true },
+  compact: Boolean,
   requestActions: { type: Object, default: () => ({}) },
   visible: Boolean,
   prompt: { type: Object, default: () => ({}) },
@@ -95,7 +99,7 @@ async function loadPresets() {
   presetsLoading.value = true
   presetsError.value = ""
   try {
-    presets.value = (await getAiPromptPresets()).data || []
+    presets.value = (await props.loadPresets()).data || []
   } catch {
     presetsError.value = "内置规则加载失败，请重试。也可以直接填写提示词。"
   } finally {
@@ -120,11 +124,11 @@ const localForm = reactive({
 
 const rules = {
   name: [
-    { required: true, message: "请输入提示词名称", trigger: "blur" },
+    { required: true, whitespace: true, message: "请输入提示词名称", trigger: "blur" },
     { max: 100, message: "名称不能超过 100 个字符", trigger: "blur" },
   ],
   content: [
-    { required: true, message: "请输入提示词内容", trigger: "blur" },
+    { required: true, whitespace: true, message: "请输入提示词内容", trigger: "blur" },
     { max: 20000, message: "提示词内容不能超过 20000 个字符", trigger: "blur" },
   ],
 }
@@ -166,6 +170,7 @@ async function submit() {
 
 <style scoped>
 .field-help {
+  overflow-wrap: anywhere;
   margin-top: 6px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
@@ -185,13 +190,12 @@ async function submit() {
   }
 
   :global(.ai-prompt-dialog .el-dialog__body) {
-    max-height: 70vh;
+    max-height: min(70vh, calc(100dvh - 168px));
     overflow-y: auto;
   }
 
   .form-switches {
-    grid-template-columns: 1fr;
-    gap: 0;
+    gap: 12px;
   }
 }
 </style>

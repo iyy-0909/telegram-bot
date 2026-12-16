@@ -335,6 +335,7 @@
     />
 
     <AiPromptDialog
+      :load-presets="getAiPromptPresets"
       :visible="aiPromptDialogVisible"
       :prompt="currentAiPrompt"
       :is-edit="isAiPromptEdit"
@@ -358,7 +359,7 @@ import StatusCards from "./components/StatusCards.vue"
 const ListenerTaskTable = defineAsyncComponent(() => import("./components/ListenerTaskTable.vue"))
 const ListenerTaskDialog = defineAsyncComponent(() => import("./components/ListenerTaskDialog.vue"))
 const AiConfigWorkspace = defineAsyncComponent(() => import("./components/AiConfigWorkspace.vue"))
-import AiPromptDialog from "./components/AiPromptDialog.vue"
+import AiPromptDialog from "../../frontend-shared/AiPromptDialog.vue"
 const SystemSettingsWorkspace = defineAsyncComponent(() => import("./components/SystemSettingsWorkspace.vue"))
 const UserGuide = defineAsyncComponent(() => import("./components/UserGuide.vue"))
 import LoginPanel from "./components/LoginPanel.vue"
@@ -478,6 +479,7 @@ import {
 
 import {
   getAiPrompts,
+  getAiPromptPresets,
   createAiPrompt,
   updateAiPrompt,
   setDefaultAiPrompt,
@@ -784,6 +786,7 @@ const currentListenerTask = reactive({
   ai_rewrite_model: "",
   ai_rewrite_prompt: "",
   ai_prompt_template_id: null,
+  ai_prompt_mode: "fixed",
   ai_rewrite_max_chars: 800,
   ai_rewrite_ratio: 70,
   ai_rewrite_failure_mode: "fallback",
@@ -870,6 +873,7 @@ const currentCloneTask = reactive({
   ai_rewrite_model: "",
   ai_rewrite_prompt: "",
   ai_prompt_template_id: null,
+  ai_prompt_mode: "fixed",
   ai_rewrite_max_chars: 800,
   ai_rewrite_ratio: 70,
   ai_rewrite_failure_mode: "fallback",
@@ -1508,6 +1512,7 @@ function resetCurrentListenerTask() {
     ai_rewrite_model: "",
     ai_rewrite_prompt: "",
     ai_prompt_template_id: null,
+    ai_prompt_mode: "fixed",
     ai_rewrite_max_chars: 800,
     ai_rewrite_ratio: 70,
     ai_rewrite_failure_mode: "fallback",
@@ -1581,6 +1586,7 @@ async function openEditListenerTaskDialog(row) {
     ai_rewrite_model: row.ai_rewrite_model || "",
     ai_rewrite_prompt: row.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(row.ai_prompt_template_id),
+    ai_prompt_mode: row.ai_prompt_mode === "auto" ? "auto" : "fixed",
     ai_rewrite_max_chars: toBoundedNumber(row.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: toBoundedNumber(row.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: row.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
@@ -1766,8 +1772,9 @@ async function submitListenerTask(formData) {
     ai_rewrite_enabled: Boolean(currentListenerTask.ai_rewrite_enabled),
     ai_rewrite_provider: currentListenerTask.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
     ai_rewrite_model: (currentListenerTask.ai_rewrite_model || "").trim(),
-    ai_rewrite_prompt: "",
+    ai_rewrite_prompt: currentListenerTask.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(currentListenerTask.ai_prompt_template_id),
+    ai_prompt_mode: currentListenerTask.ai_prompt_mode === "auto" ? "auto" : "fixed",
     ai_rewrite_max_chars: toBoundedNumber(currentListenerTask.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: toBoundedNumber(currentListenerTask.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: currentListenerTask.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
@@ -2542,6 +2549,7 @@ function resetCurrentCloneTask() {
     ai_rewrite_model: "",
     ai_rewrite_prompt: "",
     ai_prompt_template_id: null,
+    ai_prompt_mode: "fixed",
     ai_rewrite_max_chars: 800,
     ai_rewrite_ratio: 70,
     ai_rewrite_failure_mode: "fallback",
@@ -2567,8 +2575,10 @@ async function openAddCloneTaskDialog(target) {
 }
 
 
+let originalCloneDelayMinutes
 async function openEditCloneTaskDialog(row) {
   if (!await taskOptionsReady("clone")) return
+  originalCloneDelayMinutes = secondsToMinutes(row.single_delay, 1)
   Object.assign(currentCloneTask, {
     id: row.id,
     name: row.name || "",
@@ -2578,7 +2588,7 @@ async function openEditCloneTaskDialog(row) {
     bot_id: normalizeTemplateId(row.bot_id),
     start_message_url: row.start_message_url || "",
     end_message_url: row.end_message_url || "",
-    single_delay: secondsToMinutes(row.single_delay, 1),
+    single_delay: originalCloneDelayMinutes,
     target_delay: toPositiveNumber(row.target_delay, 2),
     blocked_keywords: row.blocked_keywords || "[]",
     replace_words: row.replace_words || "{}",
@@ -2608,6 +2618,7 @@ async function openEditCloneTaskDialog(row) {
     ai_rewrite_model: row.ai_rewrite_model || "",
     ai_rewrite_prompt: row.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(row.ai_prompt_template_id),
+    ai_prompt_mode: row.ai_prompt_mode === "auto" ? "auto" : "fixed",
     ai_rewrite_max_chars: toBoundedNumber(row.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: toBoundedNumber(row.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: row.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
@@ -2744,8 +2755,9 @@ async function submitCloneTask({ startAfterSave, ...formData }) {
     ai_rewrite_enabled: Boolean(currentCloneTask.ai_rewrite_enabled),
     ai_rewrite_provider: currentCloneTask.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
     ai_rewrite_model: (currentCloneTask.ai_rewrite_model || "").trim(),
-    ai_rewrite_prompt: "",
+    ai_rewrite_prompt: currentCloneTask.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(currentCloneTask.ai_prompt_template_id),
+    ai_prompt_mode: currentCloneTask.ai_prompt_mode === "auto" ? "auto" : "fixed",
     ai_rewrite_max_chars: toBoundedNumber(currentCloneTask.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: toBoundedNumber(currentCloneTask.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: currentCloneTask.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
@@ -2753,6 +2765,8 @@ async function submitCloneTask({ startAfterSave, ...formData }) {
   }
 
   if (isCloneTaskEdit.value) {
+    // Preserve older second-based intervals if only other fields changed.
+    if (currentCloneTask.single_delay === originalCloneDelayMinutes) delete payload.single_delay
     const { data } = await updateCloneTask(currentCloneTask.id, payload)
     if (!data?.id) return ElMessage.error(data?.message || "未确认保存，请核对克隆任务列表")
     if (data.listener_sync?.ok === false) ElMessage.warning("已保存，监听未同步：" + data.listener_sync.message)

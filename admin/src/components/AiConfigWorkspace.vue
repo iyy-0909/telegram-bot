@@ -22,7 +22,7 @@
       :request-actions="{ 'add': ($event) => (emit('add-prompt')), 'edit': ($event) => (emit('edit-prompt', $event)), 'delete': ($event) => (emit('delete-prompt', $event)), 'set-default': ($event) => (emit('set-default-prompt', $event)) }"
 
     />
-    <AiRewritePreview :default-provider="settings.default_provider" />
+    <AiRewritePreview :default-provider="settings.default_provider" :preview="previewAiRewrite" />
   </div>
 </template>
 
@@ -31,7 +31,8 @@ import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import AiPromptLibrary from "./AiPromptLibrary.vue"
 import AiSettingsPanel from "./AiSettingsPanel.vue"
-import AiRewritePreview from "./AiRewritePreview.vue"
+import AiRewritePreview from "../../../frontend-shared/AiRewritePreview.vue"
+import { previewAiRewrite } from "../api/aiPrompts"
 
 const requestProps = defineProps({
   requestActions: { type: Object, default: () => ({}) },

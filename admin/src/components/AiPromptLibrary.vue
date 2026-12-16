@@ -12,7 +12,7 @@
       </div>
     </template>
 
-    <AiCommonRulesEditor :refreshing="loading" />
+    <AiCommonRulesEditor :refreshing="loading" :api="aiPromptsApi" :session="session" />
 
     <el-alert
       v-if="defaultPrompt"
@@ -96,10 +96,13 @@
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
-import { contentTypeLabel } from "../config/aiContentTypes"
-import AiCommonRulesEditor from "./AiCommonRulesEditor.vue"
+import { contentTypeLabel } from "../../../frontend-shared/aiContentTypes.mjs"
+import AiCommonRulesEditor from "../../../frontend-shared/AiCommonRulesEditor.vue"
+import { aiPromptsApi } from "../api/aiPrompts"
+import { getAuthGeneration, isAuthGenerationCurrent, isCanceledAuthRequest } from "../authSession"
 import { searchRows } from "../utils/search"
 
+const session = { getAuthGeneration, isAuthGenerationCurrent, isCanceledAuthRequest }
 const props = defineProps({
   requestActions: { type: Object, default: () => ({}) },
   prompts: { type: Array, default: () => [] },

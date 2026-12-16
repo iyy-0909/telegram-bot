@@ -500,19 +500,8 @@ select {
   scroll-padding-bottom: 80px;
 }
 
-.task-wizard .form-section-panel {
-  border: none;
-  padding: 0;
-}
-.task-wizard .section-title { margin-bottom: 12px; }
-.task-wizard .el-form-item__error {
-  position: static;
-  width: 100%;
-  line-height: 1.4;
-}
-.task-wizard .confirm-title { display: none; }
-.task-wizard .confirm-summary { gap: 0; }
-.task-wizard .confirm-row {
+.task-editor .confirm-summary { gap: 0; margin-top: 0; }
+.task-editor .confirm-row {
   padding: 9px 0;
   border: none;
   border-bottom: 1px solid var(--border);

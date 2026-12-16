@@ -110,7 +110,8 @@ function formatTooltip(value) {
 }
 
 .rewrite-ratio-field :deep(.el-slider) {
-  margin: 8px 6px 0;
+  width: auto;
+  margin: 8px 10px 0;
 }
 
 .rewrite-ratio-field__scale {

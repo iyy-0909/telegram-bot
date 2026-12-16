@@ -1,6 +1,11 @@
 <template>
   <div class="mobile-settings">
-    <section v-if="showSystem" class="settings-section">
+    <el-tabs v-if="showSystem && showAi" v-model="panel" stretch class="settings-tabs">
+      <el-tab-pane label="发送设置" name="send" />
+      <el-tab-pane label="AI 改写" name="ai" />
+      <el-tab-pane label="内容规则" name="rules" />
+    </el-tabs>
+    <section v-if="showSystem" v-show="!showAi || panel === 'send'" class="settings-section">
       <div class="section-head">
         <div>
           <h2>发送设置</h2>
@@ -21,24 +26,12 @@
       </el-form>
     </section>
 
-    <section v-if="showAi" class="settings-section">
-      <div class="section-head">
-        <div><h2>AI 内容改写</h2><p>密钥不会重新显示；留空保存不会覆盖已配置密钥。</p></div>
-      </div>
-      <el-form label-position="top">
-        <el-form-item label="默认改写提示词"><el-input v-model="aiForm.default_rewrite_prompt" type="textarea" :rows="8" placeholder="任务没有自定义提示词时使用；支持 {{content}} 和 {{max_chars}}。" /></el-form-item>
-        <div class="prompt-help">任务中的自定义提示词会覆盖此默认值。</div>
-        <template v-for="provider in providerList" :key="provider.key">
-          <div class="provider-title"><strong>{{ provider.title }}</strong><el-tag :type="configured(provider.key) ? 'success' : 'info'">{{ configured(provider.key) ? '已配置' : '未配置' }}</el-tag></div>
-          <el-form-item label="API Key"><el-input v-model="aiForm[`${provider.key}_api_key`]" type="password" show-password :placeholder="configured(provider.key) ? '留空保持当前密钥' : `输入 ${provider.title} API Key`" autocomplete="new-password" /></el-form-item>
-          <el-form-item label="默认模型"><el-input v-model="aiForm[`${provider.key}_model`]" :placeholder="provider.defaultModel" /></el-form-item>
-          <el-popconfirm title="确定清除已保存的密钥吗？" @confirm="clearKey(provider.key)"><template #reference><request-button plain type="danger" :disabled="!configured(provider.key)">清除密钥</request-button></template></el-popconfirm>
-        </template>
-        <request-button type="primary" class="full-button ai-save" :loading="saving" @click="saveAi">保存 AI 配置</request-button>
-      </el-form>
-    </section>
+    <MobileAiSettings v-if="showAi && aiOpened" v-show="!showSystem || panel === 'ai'"
+      :settings="aiSettings" :saving="saving"
+      :request-actions="{ submit: payload => emit('save-ai-settings', payload) }"
+    />
 
-    <el-collapse v-if="showSystem" v-model="openSections" class="settings-collapse">
+    <el-collapse v-if="showSystem" v-show="!showAi || panel === 'rules'" v-model="openSections" class="settings-collapse">
       <el-collapse-item
         v-for="section in visibleSections"
         :key="section.key"
@@ -99,6 +92,7 @@ import { linkSummary } from "../../../frontend-shared/linkRules.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, reactive, ref, watch } from "vue"
+import MobileAiSettings from "./MobileAiSettings.vue"
 import { Delete, Edit, Plus } from "@element-plus/icons-vue"
 import { searchRows } from "../utils/search"
 
@@ -127,8 +121,11 @@ const sendForm = reactive({
   send_retry_count: 2,
   send_retry_delay: 5,
 })
-const providerList = [{ key: "grok", title: "Grok（xAI）", defaultModel: "grok-4.6" }, { key: "deepseek", title: "DeepSeek", defaultModel: "deepseek-v4-flash" }]
-const aiForm = reactive({ grok_api_key: "", grok_model: "grok-4.6", deepseek_api_key: "", deepseek_model: "deepseek-v4-flash", default_rewrite_prompt: "" })
+const panel = ref("send")
+const aiOpened = ref(false)
+watch(() => props.showAi && (!props.showSystem || panel.value === "ai"), active => {
+  if (active) aiOpened.value = true
+}, { immediate: true })
 const openSections = ref(["contact"])
 const keywords = reactive({})
 const activeTypes = reactive(Object.fromEntries(sectionRegistry.map((section) => [section.key, section.types[0]])))
@@ -142,26 +139,6 @@ watch(
   },
   { immediate: true, deep: true },
 )
-
-watch(() => props.aiSettings, (settings) => {
-  for (const provider of providerList) {
-    aiForm[`${provider.key}_api_key`] = ""
-    aiForm[`${provider.key}_model`] = settings?.providers?.[provider.key]?.model || provider.defaultModel
-  }
-  aiForm.default_rewrite_prompt = settings?.default_rewrite_prompt || ""
-}, { immediate: true, deep: true })
-
-function configured(key) { return Boolean(props.aiSettings?.providers?.[key]?.configured) }
-function saveAi() {
-  return emit("save-ai-settings", {
-    grok_api_key: aiForm.grok_api_key || undefined,
-    grok_model: aiForm.grok_model.trim() || "grok-4.6",
-    deepseek_api_key: aiForm.deepseek_api_key || undefined,
-    deepseek_model: aiForm.deepseek_model.trim() || "deepseek-v4-flash",
-    default_rewrite_prompt: aiForm.default_rewrite_prompt.trim(),
-  })
-}
-function clearKey(key) { return emit("save-ai-settings", { [`clear_${key}_api_key`]: true }) }
 
 const visibleSections = computed(() => {
   const known = new Set(sectionRegistry.flatMap((section) => section.types))
@@ -224,12 +201,11 @@ function nonNegative(value, fallback) {
 .section-head h2 { margin: 0; font-size: 16px; }
 .section-head p { margin: 4px 0 14px; color: var(--el-text-color-secondary); font-size: 12px; }
 .full-button, :deep(.el-input-number) { width: 100%; }
-.provider-title { display: flex; align-items: center; justify-content: space-between; margin: 12px 0 8px; }
-.ai-save { margin-top: 14px; }
-.prompt-help { margin: -6px 0 12px; color: var(--el-text-color-secondary); font-size: 12px; }
+.settings-tabs :deep(.el-tabs__header) { margin: 0; }
+.settings-tabs :deep(.el-tabs__item) { padding-inline: 8px; min-height: 44px; }
 .settings-collapse { border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); overflow: hidden; }
-:deep(.el-collapse-item__header) { min-height: 58px; height: auto; padding: 8px 14px; line-height: 1.35; }
-:deep(.el-collapse-item__content) { padding: 0 12px 14px; }
+.settings-collapse :deep(.el-collapse-item__header) { min-height: 58px; height: auto; padding: 8px 14px; line-height: 1.35; }
+.settings-collapse :deep(.el-collapse-item__content) { padding: 0 12px 14px; }
 .collapse-title { display: flex; flex-direction: column; min-width: 0; }
 .collapse-title span { margin-top: 3px; color: var(--el-text-color-secondary); font-size: 11px; }
 .section-actions { display: flex; align-items: center; justify-content: space-between; margin: 8px 0; color: var(--el-text-color-secondary); font-size: 12px; }

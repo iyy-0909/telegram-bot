@@ -1,5 +1,7 @@
 <template>
-  <div class="replace-rules-editor">
+  <el-input v-if="raw" :model-value="modelValue" type="textarea" :rows="5"
+    aria-label="替换规则原文" @update:model-value="emit('update:modelValue', $event)" />
+  <div v-else class="replace-rules-editor" :class="{ compact }">
     <div
       v-for="(rule, index) in rules"
       :key="rule.id"
@@ -7,11 +9,13 @@
     >
       <el-switch
         v-model="rule.enabled"
+        :aria-label="'启用第 ' + (index + 1) + ' 条规则'"
         @change="syncValue"
       />
 
       <el-select
         v-model="rule.type"
+        aria-label="处理方式"
         class="rule-type"
         @change="syncValue"
       >
@@ -34,11 +38,12 @@
         @input="syncValue"
       />
       <div
-        v-else
+        v-else-if="!compact"
         class="rule-value"
       />
 
       <el-button
+        class="remove-rule"
         type="danger"
         text
         @click="removeRule(index)"
@@ -61,6 +66,7 @@
 import { ref, watch } from "vue"
 
 const props = defineProps({
+  compact: Boolean,
   modelValue: {
     type: String,
     default: "{}",
@@ -72,26 +78,22 @@ const emit = defineEmits([
 ])
 
 const rules = ref([])
+const raw = ref(false)
 const lastEmitted = ref("")
 
 function createRule(data = {}) {
   return {
     id: `${Date.now()}-${Math.random()}`,
     type: data.type === "delete_line" ? "delete_line" : "replace",
-    match: data.match || "",
-    value: data.value || "",
+    match: String(data.match ?? ""),
+    value: String(data.value ?? ""),
     enabled: data.enabled !== false,
   }
 }
 
 function parseRules(value) {
-  let parsed = {}
-
-  try {
-    parsed = JSON.parse(value || "{}")
-  } catch {
-    parsed = {}
-  }
+  const parsed = JSON.parse(value.trim() || "{}")
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("替换规则格式无效")
 
   if (Array.isArray(parsed.rules)) {
     return parsed.rules.map(createRule)
@@ -133,11 +135,12 @@ function serializeRules() {
   return JSON.stringify(
     {
       version: 2,
+      // A mobile tab switch unmounts this editor. Keep the entire draft until validation.
       rules: rules.value
-        .filter((rule) => rule.match && rule.match.trim())
+        .filter((rule) => props.compact || rule.match.trim())
         .map((rule) => ({
           type: rule.type,
-          match: rule.match.trim(),
+          match: props.compact ? rule.match : rule.match.trim(),
           value: rule.type === "replace" ? rule.value : "",
           enabled: rule.enabled !== false,
         })),
@@ -166,9 +169,13 @@ function removeRule(index) {
 watch(
   () => props.modelValue,
   (value) => {
-    if (value === lastEmitted.value) return
-
-    rules.value = parseRules(value)
+    if (raw.value || value === lastEmitted.value) return
+    try {
+      rules.value = parseRules(value || "{}")
+    } catch {
+      rules.value = []
+      raw.value = props.compact
+    }
   },
   {
     immediate: true,
@@ -196,4 +203,13 @@ watch(
 .rule-value {
   width: 100%;
 }
+
+.compact .rule-row {
+  grid-template-columns: 44px minmax(0, 1fr) 56px;
+  padding: 8px 0 12px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.compact .rule-match, .compact .rule-value { grid-column: 1 / -1; }
+.compact .remove-rule { grid-column: 3; grid-row: 1; }
+.compact .el-button { min-height: 44px; }
 </style>

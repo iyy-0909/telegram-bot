@@ -20,6 +20,7 @@
       </el-form-item>
       <request-button type="primary" :loading="loading" native-type="submit">{{ loading ? "正在分析并改写…" : "分析并试写" }}</request-button>
     </el-form>
+    <div ref="feedback" class="feedback-anchor" />
     <el-alert v-if="error" class="feedback" type="error" :title="error" :closable="false" show-icon />
     <div v-if="result" class="preview-result" aria-live="polite">
       <el-alert v-if="result.analysis_fallback" title="分析未完成，已按“混合或未知”分类试写。" :description="result.analysis_error || '无法确定分类，已使用兜底提示词；通用保护规则仍生效。'" type="warning" :closable="false" show-icon />
@@ -53,13 +54,15 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref, watch } from "vue"
-import { previewAiRewrite } from "../api/aiPrompts"
-import { contentTypeLabel } from "../config/aiContentTypes"
+import { defineComponent, h, nextTick, onBeforeUnmount, ref, watch } from "vue"
+import { contentTypeLabel } from "./aiContentTypes.mjs"
 import AiRewriteRatioField from "./AiRewriteRatioField.vue"
-import TelegramTextPreview from "./TelegramTextPreview.js"
+import { createTelegramTextPreview } from "./telegramPreview.mjs"
 
+const TelegramTextPreview = createTelegramTextPreview({ defineComponent, h })
 const props = defineProps({
+  preview: { type: Function, required: true },
+  revealResult: Boolean,
   defaultProvider: { type: String, default: "grok" },
 })
 
@@ -71,6 +74,7 @@ const loading = ref(false)
 const inputError = ref("")
 const error = ref("")
 const result = ref(null)
+const feedback = ref(null)
 let active = true
 let inputVersion = 0
 onBeforeUnmount(() => { active = false })
@@ -97,7 +101,7 @@ async function runPreview() {
   result.value = null
   const requestVersion = inputVersion
   try {
-    const response = await previewAiRewrite({ text: text.value, provider: provider.value, max_chars: maxChars.value || 800, rewrite_ratio: rewriteRatio.value })
+    const response = await props.preview({ text: text.value, provider: provider.value, max_chars: maxChars.value || 800, rewrite_ratio: rewriteRatio.value })
     if (!active || requestVersion !== inputVersion) return
     result.value = response.data
     error.value = response.data.error || ""
@@ -108,6 +112,15 @@ async function runPreview() {
       : typeof detail === "string" ? detail : "试写请求失败，请检查 AI 配置后重试。源文案已保留。"
   } finally {
     if (active) loading.value = false
+    if (active && props.revealResult && requestVersion === inputVersion) {
+      await nextTick()
+      // Leave the operator's place alone if they switched sections during a long request.
+      const el = feedback.value
+      const rect = el?.getBoundingClientRect()
+      if (rect?.width && rect.top > window.innerHeight * 0.6 && rect.top <= window.innerHeight) {
+        el.scrollIntoView({ block: "start" })
+      }
+    }
   }
 }
 </script>
@@ -118,6 +131,7 @@ async function runPreview() {
 .preview-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .preview-options :deep(.el-select), .preview-options :deep(.el-input-number) { width: 100%; }
 .feedback, .preview-result { margin-top: 16px; }
+.feedback-anchor { scroll-margin-top: var(--mobile-header-height, 65px); }
 .preview-result > .el-alert + .el-alert { margin-top: 12px; }
 .formatted-result { margin: 16px 0; min-width: 0; }
 .result-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; margin-bottom: 8px; }

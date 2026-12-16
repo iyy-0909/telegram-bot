@@ -172,7 +172,7 @@
             <AiRewriteRatioField v-model="localForm.ai_rewrite_ratio" />
           </el-form-item>
           <el-form-item label="改写提示词">
-            <AiPromptSelect v-model="localForm.ai_prompt_template_id" v-model:mode="localForm.ai_prompt_mode" :prompts="aiPrompts" />
+            <AiPromptSelect v-model="localForm.ai_prompt_template_id" v-model:mode="localForm.ai_prompt_mode" v-model:legacy="localForm.ai_rewrite_prompt" :prompts="aiPrompts" />
           </el-form-item>
         </template>
       </section>
@@ -214,9 +214,9 @@ import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { computed, reactive, ref, watch } from "vue"
 import TaskDeliveryFields from "./TaskDeliveryFields.vue"
 import { taskChannels, uniqueChannels, normalizeChannelInput } from "../../../frontend-shared/taskSetup.mjs"
-import AiPromptSelect from "./AiPromptSelect.vue"
-import AiRewriteRatioField from "./AiRewriteRatioField.vue"
-import ReplaceRulesEditor from "./ReplaceRulesEditor.vue"
+import AiPromptSelect from "../../../frontend-shared/AiPromptSelect.vue"
+import AiRewriteRatioField from "../../../frontend-shared/AiRewriteRatioField.vue"
+import ReplaceRulesEditor from "../../../frontend-shared/ReplaceRulesEditor.vue"
 import TemplateRulePanel from "./TemplateRulePanel.vue"
 
 const props = defineProps({
@@ -373,7 +373,7 @@ function submit(startAfterSave) {
     ai_rewrite_enabled: Boolean(localForm.ai_rewrite_enabled),
     ai_rewrite_provider: localForm.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
     ai_rewrite_model: (localForm.ai_rewrite_model || "").trim(),
-    ai_rewrite_prompt: "",
+    ai_rewrite_prompt: localForm.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(localForm.ai_prompt_template_id),
     ai_prompt_mode: localForm.ai_prompt_mode === "auto" ? "auto" : "fixed",
     ai_rewrite_max_chars: toBoundedNumber(localForm.ai_rewrite_max_chars, 800, 100, 4000),
