@@ -14,6 +14,7 @@ from db.crud_settings import DEFAULT_AI_REWRITE_PROMPT
 
 
 DEFAULT_PROMPT = DEFAULT_AI_REWRITE_PROMPT
+OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 PROVIDERS = {
     "grok": {
@@ -672,17 +673,41 @@ def build_prompt(task, text, layout=None):
     return prompt, max_chars
 
 
+def resolve_chat_target(provider_name, api_key, model):
+    """Resolve per request. A task's model name must never redirect a native key."""
+    if provider_name == "grok" and api_key.startswith("sk-or-"):
+        if api_key.count("sk-or-") != 1:
+            raise ValueError("OpenRouter 密钥疑似重复粘贴，请仅保存一份")
+        if model.startswith("grok-"):
+            model = f"x-ai/{model}"
+        if not model.startswith("x-ai/grok-"):
+            raise ValueError("OpenRouter 需要 Grok 模型名称，例如 x-ai/grok-4.6")
+        return OPENROUTER_CHAT_URL, model
+    provider = PROVIDERS[provider_name]
+    return os.getenv(provider["base_url_env"], provider["default_url"]), model
+
+
 async def _request_completion(api_url, api_key, payload):
+    routed = api_key.startswith("sk-or-")
+    if routed and api_url != OPENROUTER_CHAT_URL:
+        return "", "OpenRouter 密钥与当前接口不匹配，已取消请求"
     timeout = aiohttp.ClientTimeout(total=AI_REQUEST_TIMEOUT_SECONDS)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(
             api_url,
             json=payload,
             headers={"Authorization": f"Bearer {api_key}"},
+            allow_redirects=not routed,
         ) as response:
-            data = await response.json(content_type=None)
-            if response.status >= 400:
+            if response.status >= 400 or (routed and response.status >= 300):
                 return "", f"HTTP {response.status}"
+            data = await response.json(content_type=None)
+    # OpenRouter can report a provider error after sending HTTP 200 headers.
+    if routed and data.get("error"):
+        error = data["error"]
+        if isinstance(error, dict) and error.get("code") in (401, 402, 403, 404, 429):
+            return "", f"HTTP {error['code']}"
+        return "", "模型接口返回错误"
     content = (
         ((data.get("choices") or [{}])[0].get("message") or {}).get("content")
         or ""
@@ -739,13 +764,19 @@ async def rewrite_text(task, text, *, details=None):
         or saved_config.get("model")
         or os.getenv(provider["model_env"], provider["default_model"])
     )
+    try:
+        api_url, model_name = resolve_chat_target(provider_name, api_key, model_name)
+    except ValueError as exc:
+        return text, str(exc)
     if getattr(task, "ai_prompt_mode", "fixed") == "auto":
         from bot.ai_prompt_routing import rewrite_automatically
-        api_url = os.getenv(provider["base_url_env"], provider["default_url"])
         async def request(payload):
             return await _request_completion(api_url, api_key, payload)
         try:
-            return await rewrite_automatically(task, text, model_name, request, details)
+            return await rewrite_automatically(
+                task, text, model_name, request, details,
+                openrouter_grok=provider_name == "grok" and api_key.startswith("sk-or-"),
+            )
         except Exception:
             return text, f"{provider_name} 自动改写请求失败"
 
@@ -758,7 +789,6 @@ async def rewrite_text(task, text, *, details=None):
     )
     if details is not None:
         details["rewrite_prompt"] = payload["messages"][0]["content"]
-    api_url = os.getenv(provider["base_url_env"], provider["default_url"])
     try:
         logger.info(
             "AI 改写请求 | task_id=%s provider=%s model=%s layout=%s rewrite_ratio=%s input_chars=%s",

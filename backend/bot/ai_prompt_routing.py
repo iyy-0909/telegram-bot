@@ -9,6 +9,17 @@ from html.parser import HTMLParser
 from bot.logger import logger
 
 
+# Reusing the same key/model for rewriting cannot fix these analysis failures.
+# Only show local messages, never the provider's raw error text.
+_REQUEST_FAILURES = {
+    "HTTP 401": "模型认证失败（401），请检查 API 密钥是否有效",
+    "HTTP 402": "模型额度不足（402），请检查账户余额和密钥限额",
+    "HTTP 403": "模型请求被拒绝（403），请检查模型权限和访问限制",
+    "HTTP 404": "找不到模型或可用接口（404），请检查模型名称和接口地址",
+    "HTTP 429": "模型请求受到限流（429），请稍后再试",
+}
+
+
 CONTENT_TYPES = {
     "product": ("商品服务", "围绕产品或服务的特点、规格、价格和适用条件组织文案。只突出原文已有特点，不增加效果承诺，不强行补齐栏目。"),
     "promotion": ("优惠活动", "优先说明活动内容、优惠、起止时间、参与方式和限制。保留价格与门槛的对应关系，不虚构紧迫性、名额或优惠。"),
@@ -193,7 +204,7 @@ def _presentation_fingerprint(text):
     return "\n".join(html.unescape(line).strip() for line in text.split("\n")).strip()
 
 
-async def rewrite_automatically(task, text, model, request, report=None):
+async def rewrite_automatically(task, text, model, request, report=None, *, openrouter_grok=False):
     from bot.grok_rewriter import (build_common_rewrite_rules, build_rewrite_ratio_directive,
                                    normalize_rewrite_ratio, normalize_ai_output, extract_source_contact_tokens,
                                    extract_source_hashtags, extract_plain_url_lines)
@@ -201,6 +212,7 @@ async def rewrite_automatically(task, text, model, request, report=None):
     from bot.ai_document_layout import assemble_document, layout_quality_issue
 
     report = report if report is not None else {}
+    request_failures = _REQUEST_FAILURES if openrouter_grok else {}
     report.update(analysis_fallback=False, analysis_error=None, rewrite_error=None,
                   rewrite_status="preserved", rewrite_reason="", rewrite_attempts=0,
                   rewrite_retried=False)
@@ -229,6 +241,8 @@ async def rewrite_automatically(task, text, model, request, report=None):
         except Exception as exc:
             raise RuntimeError("分析请求失败") from exc
         if error:
+            if error in request_failures:
+                return failed(request_failures[error])
             raise ValueError("分析请求失败")
         analysis = validate_analysis(raw, source)
     except Exception as exc:
@@ -298,7 +312,7 @@ async def rewrite_automatically(task, text, model, request, report=None):
         except Exception:
             return failed("自动改写请求失败，请检查模型配置或稍后重试")
         if error:
-            return failed("自动改写请求失败，请检查模型配置或稍后重试")
+            return failed(request_failures.get(error, "自动改写请求失败，请检查模型配置或稍后重试"))
         unchanged = False
         try:
             data = parse_json(raw)
