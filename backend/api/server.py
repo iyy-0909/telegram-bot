@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from telethon import errors, functions, types
@@ -5142,11 +5142,8 @@ def api_ai_prompt_presets():
     return prompt_presets()
 
 
-@app.post("/api/ai/prompts/preview")
 async def api_ai_rewrite_preview(data: AiRewritePreview):
     from bot.grok_rewriter import rewrite_text
-    if not data.text.strip():
-        raise HTTPException(status_code=422, detail="请输入源文案")
     task = SimpleNamespace(ai_rewrite_enabled=True, ai_prompt_mode="auto",
                            ai_rewrite_provider=data.provider, ai_rewrite_model="",
                            ai_rewrite_max_chars=data.max_chars, ai_rewrite_ratio=data.rewrite_ratio,
@@ -5154,6 +5151,44 @@ async def api_ai_rewrite_preview(data: AiRewritePreview):
     details = {}
     output, error = await rewrite_text(task, data.text, details=details)
     return {"text": output if not error else "", "error": error, **details}
+
+
+async def _preview_chunks(data, *, interval=10, deadline=600):
+    # Leading whitespace keeps the proxy connection active while remaining
+    # one JSON document for existing clients (which time out after 620s).
+    from bot.logger import logger
+
+    pending = asyncio.create_task(asyncio.wait_for(api_ai_rewrite_preview(data), deadline))
+    try:
+        while not pending.done():
+            done, _ = await asyncio.wait({pending}, timeout=interval)
+            if not done:
+                yield b" "
+        try:
+            payload = JSONResponse(pending.result()).body
+        except asyncio.TimeoutError:
+            error = "试写等待超时，请缩短源文案后再试。源文案已保留。"
+        except Exception as exc:
+            logger.error("AI 试写处理失败 | provider=%s type=%s", data.provider, type(exc).__name__)
+            error = "试写服务处理异常，请稍后再试。源文案已保留。"
+        else:
+            yield payload
+            return
+        yield JSONResponse({"text": "", "error": error, "rewrite_status": "failed"}).body
+    finally:
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+
+
+@app.post("/api/ai/prompts/preview")
+async def stream_ai_rewrite_preview(data: AiRewritePreview):
+    if not data.text.strip():
+        raise HTTPException(status_code=422, detail="请输入源文案")
+    return StreamingResponse(
+        _preview_chunks(data), media_type="application/json",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/ai/prompts")

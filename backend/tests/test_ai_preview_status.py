@@ -1,11 +1,82 @@
+import asyncio
+import json
 import unittest
 from unittest.mock import patch
 
-from api.server import AiRewritePreview, api_ai_rewrite_preview
-from auth.tenant import tenant_scope
+from fastapi import HTTPException
+from api.server import AiRewritePreview, api_ai_rewrite_preview, _preview_chunks, stream_ai_rewrite_preview
+from auth.tenant import current_tenant_user_id, tenant_scope
 
 
 class AiPreviewStatusTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preview_heartbeat_preserves_json_and_tenant_without_resubmitting(self):
+        release = asyncio.Event()
+        owners = []
+
+        async def rewrite(task, text, *, details):
+            owners.append((task.owner_user_id, current_tenant_user_id()))
+            await release.wait()
+            details.update(rewrite_status="changed")
+            return "📚 " + text, None
+
+        with patch("bot.grok_rewriter.rewrite_text", side_effect=rewrite), tenant_scope(7):
+            stream = _preview_chunks(AiRewritePreview(text="读书会"), interval=0.01)
+            first = await anext(stream)
+            self.assertEqual(first, b" ")
+            release.set()
+            body = first + b"".join([part async for part in stream])
+        self.assertEqual(owners, [(7, 7)])
+        self.assertEqual(json.loads(body), {"text": "📚 读书会", "error": None, "rewrite_status": "changed"})
+
+    async def test_invalid_request_is_rejected_before_starting_stream(self):
+        with self.assertRaises(HTTPException) as exc:
+            await stream_ai_rewrite_preview(AiRewritePreview(text="   "))
+        self.assertEqual(exc.exception.status_code, 422)
+
+    async def test_failed_model_keeps_specific_error_and_no_cache(self):
+        with patch("bot.grok_rewriter.rewrite_text", return_value=("原文", "模型额度不足（402）")), tenant_scope(1):
+            response = await stream_ai_rewrite_preview(AiRewritePreview(text="原文"))
+            body = json.loads(b"".join([chunk async for chunk in response.body_iterator]))
+        self.assertEqual(response.media_type, "application/json")
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.headers["x-accel-buffering"], "no")
+        self.assertEqual(body, {"text": "", "error": "模型额度不足（402）"})
+
+    async def test_disconnect_and_deadline_both_stop_pending_preview(self):
+        for disconnect in (True, False):
+            stopped = asyncio.Event()
+
+            async def rewrite(*args, **kwargs):
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+
+            with self.subTest(disconnect=disconnect), tenant_scope(1), patch(
+                "bot.grok_rewriter.rewrite_text", side_effect=rewrite
+            ):
+                stream = _preview_chunks(AiRewritePreview(text="原文"), interval=0.01,
+                                         deadline=10 if disconnect else 0.05)
+                if disconnect:
+                    self.assertEqual(await anext(stream), b" ")
+                    await stream.aclose()
+                else:
+                    result = json.loads(b"".join([part async for part in stream]))
+                    self.assertIn("超时", result["error"])
+                    self.assertEqual(result["text"], "")
+                self.assertTrue(stopped.is_set())
+
+    async def test_preview_unexpected_errors_do_not_leak_input_or_internal_messages(self):
+        for failure in (RuntimeError("private-value"), ("bad" + chr(0xd800), None)):
+            with self.subTest(failure=type(failure).__name__), tenant_scope(2), patch(
+                "bot.grok_rewriter.rewrite_text", side_effect=[failure]
+            ):
+                stream = _preview_chunks(AiRewritePreview(text="原文"))
+                result = json.loads(b"".join([part async for part in stream]))
+                self.assertEqual(result["rewrite_status"], "failed")
+                self.assertEqual(result["text"], "")
+                self.assertNotIn("private-value", str(result))
+
     async def test_failed_or_unchanged_preview_never_labels_original_as_a_result(self):
         for status in ("unchanged", "failed"):
             with self.subTest(status=status):

@@ -56,6 +56,7 @@
 <script setup>
 import { defineComponent, h, nextTick, onBeforeUnmount, ref, watch } from "vue"
 import { contentTypeLabel } from "./aiContentTypes.mjs"
+import { previewRequestError } from "./aiPromptApi.mjs"
 import AiRewriteRatioField from "./AiRewriteRatioField.vue"
 import { createTelegramTextPreview } from "./telegramPreview.mjs"
 
@@ -100,16 +101,20 @@ async function runPreview() {
   error.value = ""
   result.value = null
   const requestVersion = inputVersion
+  const startedAt = performance.now()
   try {
     const response = await props.preview({ text: text.value, provider: provider.value, max_chars: maxChars.value || 800, rewrite_ratio: rewriteRatio.value })
     if (!active || requestVersion !== inputVersion) return
+    if (typeof response.data?.text !== "string" ||
+        (!response.data.text.trim() && !response.data.error)) {
+      error.value = previewRequestError({ response }, performance.now() - startedAt)
+      return
+    }
     result.value = response.data
     error.value = response.data.error || ""
   } catch (err) {
     if (!active || requestVersion !== inputVersion) return
-    const detail = err.response?.data?.detail
-    error.value = err.response?.status === 403 ? "当前账号没有 AI 配置权限，请联系管理员。"
-      : typeof detail === "string" ? detail : "试写请求失败，请检查 AI 配置后重试。源文案已保留。"
+    error.value = previewRequestError(err, performance.now() - startedAt)
   } finally {
     if (active) loading.value = false
     if (active && props.revealResult && requestVersion === inputVersion) {
