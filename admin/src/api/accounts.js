@@ -29,6 +29,14 @@ export function updateAccount(id, data) {
   return axios.put(`${API}/api/accounts/${id}`, data)
 }
 
+export function getInboxPreferences(accountId) {
+  return axios.get(`${API}/api/accounts/${accountId}/reply-settings`)
+}
+
+export function saveInboxPreferences(accountId, { phrases }) {
+  return axios.put(`${API}/api/accounts/${accountId}/reply-settings`, { phrases })
+}
+
 export function uploadPhraseMedia(accountId, file) {
   const data = new FormData()
   data.append("file", file)

@@ -1,16 +1,17 @@
 import asyncio
+import io
 import os
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from telethon import events, functions, types
+from telethon import events, functions, types, utils
 from telethon.extensions import html
 
 from accounts.manager import account_manager
 from account_inbox.parlant_client import AGENT_ID, generate_with_parlant
-from account_inbox.preferences import get_preferences
+from account_inbox.preferences import get_preferences, media_caption, phrase_files
 from account_inbox.web_push import notify_incoming
 from account_inbox.reply_context import build_reply_context
 from auth.runtime_access import get_owner_runtime_access
@@ -38,6 +39,21 @@ from account_inbox.media import (
 from db.crud_settings import get_ai_provider_config, get_default_ai_provider, get_setting
 from db.database import SessionLocal
 from db.models import Account
+
+
+def _phrase_batches(streams):
+    """Only consecutive Telegram photos and videos can share this album."""
+    album = []
+    for stream in streams:
+        if Path(stream.name).suffix and (utils.is_image(stream) or utils.is_video(stream)):
+            album.append(stream)
+            continue
+        if album:
+            yield album
+            album = []
+        yield [stream]
+    if album:
+        yield album
 
 
 class AccountInboxService:
@@ -317,19 +333,19 @@ class AccountInboxService:
         finally:
             db.close()
 
-    async def send_message(self, account_id, peer_id, text, owner_user_id=None, *, rich=False):
+    @staticmethod
+    def _outgoing_recipient(account_id, peer_id, owner_user_id):
         account = get_owned_account(account_id, owner_user_id)
         if not account:
             raise ValueError("Telegram 账号不存在或无权访问")
         peer = get_private_peer(account_id, peer_id, owner_user_id)
         if not peer:
             raise ValueError("私信联系人不存在或无权访问")
-        client = self.account_manager.get_client(int(account_id)) if self.account_manager else None
-        if client is None:
-            await account_manager.load_account(int(account_id))
-            client = account_manager.get_client(int(account_id))
-        if client is None:
-            raise ValueError("Telegram 账号当前未连接，请先检查账号登录状态")
+        return account, peer
+
+    async def send_message(self, account_id, peer_id, text, owner_user_id=None, *, rich=False):
+        account, peer = self._outgoing_recipient(account_id, peer_id, owner_user_id)
+        client = await self._get_client(account_id)
         body, entities = html.parse(text.strip()) if rich else (text.strip(), None)
         if not body.strip():
             raise ValueError("富文本消息不能为空")
@@ -359,18 +375,10 @@ class AccountInboxService:
         owner_user_id=None,
         *, rich=False,
     ):
-        account = get_owned_account(account_id, owner_user_id)
-        if not account:
-            raise ValueError("Telegram 账号不存在或无权访问")
-        peer = get_private_peer(account_id, peer_id, owner_user_id)
-        if not peer:
-            raise ValueError("私信联系人不存在或无权访问")
+        account, peer = self._outgoing_recipient(account_id, peer_id, owner_user_id)
         if len(content or b"") > MAX_PRIVATE_MEDIA_BYTES:
             raise ValueError("媒体文件不能超过 50MB")
-        caption = (caption or "").strip()
-        body, entities = html.parse(caption) if rich else (caption, None)
-        if len(body.encode("utf-16-le")) // 2 > 1024:
-            raise ValueError("媒体说明不能超过 1024 个字符，请缩短后发送")
+        body, entities = media_caption((caption or "").strip(), rich)
         client = await self._get_client(account_id)
         path = save_uploaded_media(
             content,
@@ -393,6 +401,51 @@ class AccountInboxService:
             raise
         if isinstance(result, (list, tuple)):
             result = result[0] if result else None
+        return self._record_outgoing_media(account, peer, result, path, filename, mime_type, body)
+
+    async def send_phrase_media(self, account_id, peer_id, media, caption, owner_user_id=None, *, rich=False):
+        account, peer = self._outgoing_recipient(account_id, peer_id, owner_user_id)
+        paths = phrase_files(account, media)
+        body, entities = media_caption(caption.strip(), rich)
+        client = await self._get_client(account_id)
+        messages = []
+        seen = set()
+        # Digest paths have no extension. Provide each original name to Telethon
+        # and stream the files without keeping a whole album in memory.
+        with ExitStack() as stack:
+            streams = []
+            for path, item in zip(paths, media):
+                stream = stack.enter_context(io.FileIO(path, "r"))
+                stream.name = item["name"]
+                streams.append(stream)
+            for batch in _phrase_batches(streams):
+                start = len(messages)
+                album = len(batch) > 1
+                try:
+                    result = await client.send_file(
+                        int(peer.telegram_user_id), batch if album else batch[0],
+                        caption=body, parse_mode=None,
+                        formatting_entities=[entities] if album and entities else entities,
+                    )
+                    receipts = result if isinstance(result, (list, tuple)) else [result]
+                    for index, receipt in enumerate(receipts[:len(batch)], start):
+                        message_id = getattr(receipt, "id", None)
+                        if not message_id or message_id in seen:
+                            continue
+                        seen.add(message_id)
+                        item = media[index]
+                        messages.append(self._record_outgoing_media(
+                            account, peer, receipt, paths[index], item["name"], item["mime"], body if index == 0 else "",
+                        ))
+                except Exception as exc:
+                    raise ValueError("附件可能已部分发送，请核对会话后再决定是否重发") from exc
+                if len(messages) != start + len(batch) or len(receipts) != len(batch):
+                    raise ValueError("Telegram 附件发送回执不完整，请核对会话后再决定是否重发")
+                body, entities = "", None
+        return messages
+
+    @staticmethod
+    def _record_outgoing_media(account, peer, result, path, filename, mime_type, body):
         message_id = getattr(result, "id", None)
         if not message_id:
             raise ValueError("Telegram 未返回媒体消息编号，消息可能未发送")
@@ -408,7 +461,7 @@ class AccountInboxService:
             media_type=media_type,
             media_name=filename or "media",
             media_mime_type=mime_type or "",
-            media_size=len(content or b""),
+            media_size=path.stat().st_size,
             media_path=str(path),
         )
 

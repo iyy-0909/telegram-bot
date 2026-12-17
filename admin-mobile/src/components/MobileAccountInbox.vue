@@ -131,26 +131,32 @@
       </div>
 
       <form class="composer" @submit.prevent="sendMessage">
-        <div v-if="pendingFile" class="composer__file-preview">
-          <span class="composer__file-name">{{ pendingFile.name }}</span>
-          <request-button circle plain aria-label="移除附件" title="移除附件" @click="clearPendingFile">
-            <el-icon><Close /></el-icon>
-          </request-button>
+        <div v-if="pendingFiles.length" class="composer__files" aria-label="待发送附件" role="list">
+          <div v-for="(file, index) in pendingFiles" :key="index" class="composer__file-preview" role="listitem">
+            <span v-if="pendingFiles.length > 1" class="composer__file-index">{{ index + 1 }}/{{ pendingFiles.length }}</span>
+            <span class="composer__file-name" :title="file.name">{{ file.name }}</span>
+            <request-button circle text :aria-label="'移除附件 ' + file.name" title="从草稿移除附件"
+              :disabled="loading.send" @click="pendingFiles.splice(index, 1)">
+              <el-icon><Close /></el-icon>
+            </request-button>
+          </div>
         </div>
         <details v-if="richDraft" class="draft-preview"><summary>富文本预览</summary><PhrasePreview :text="composer" /></details>
+        <div v-if="captionTooLong" class="composer__validation" role="alert">附件说明不能超过 1024 个字符，请缩短后发送</div>
         <div class="composer__tools">
           <InboxReplyTools v-if="selectedAccount" :key="selectedAccount.id" conversation
             :account-id="selectedAccount.id" :account-label="accountLabel(selectedAccount)"
             :shanghai-example="hasShanghaiExample" :disabled="loading.ai || loading.send" :draft="composer"
-            :rich-draft="richDraft" :has-file="!!pendingFile" @insert="insertPhrase" />
-          <request-button text :loading="loading.ai" :disabled="loading.send || !!pendingFile" @click="generateAiReply">
+            :rich-draft="richDraft" :has-file="!!pendingFiles.length" @insert="insertPhrase" />
+          <request-button text :loading="loading.ai" :disabled="loading.send || !!pendingFiles.length" @click="generateAiReply">
             <el-icon><MagicStick /></el-icon>AI 拟回复
           </request-button>
-          <span v-if="composer.length >= 3600" class="composer__count">{{ composer.length }}/4000</span>
+          <span v-if="pendingFiles.length" class="composer__count">{{ captionLength }}/1024</span>
+          <span v-else-if="composer.length >= 3600" class="composer__count">{{ composer.length }}/4000</span>
         </div>
         <div class="composer__actions">
-          <request-button circle text aria-label="添加媒体" title="添加媒体"
-            :disabled="loading.send || loading.ai" @click="openFilePicker">
+          <request-button circle text aria-label="添加媒体" :title="hasPhraseMedia ? '请先移除常用语附件' : '添加媒体'"
+            :disabled="loading.send || loading.ai || hasPhraseMedia" @click="openFilePicker">
             <el-icon><Paperclip /></el-icon>
           </request-button>
           <el-input
@@ -161,12 +167,13 @@
             maxlength="4000"
             :placeholder="richDraft ? '编辑富文本（HTML）…' : '输入消息…'"
             aria-label="回复内容"
+            :aria-invalid="captionTooLong"
             :disabled="loading.send || loading.ai"
             @keydown.ctrl.enter.prevent="sendMessage"
             @keydown.meta.enter.prevent="sendMessage"
           />
           <request-button type="primary" circle :loading="loading.send"
-            :disabled="(!composer.trim() && !pendingFile) || loading.ai"
+            :disabled="!canSend"
             aria-label="发送回复" title="发送回复" @click="sendMessage">
             <el-icon><Promotion /></el-icon>
           </request-button>
@@ -193,6 +200,7 @@ import InboxMessageMedia from "./InboxMessageMedia.vue"
 import InboxPushToggle from "./InboxPushToggle.vue"
 import { localSubscription, markPushSeen, pushUnavailable } from "../utils/inboxPush"
 import PhrasePreview from "./PhrasePreview"
+import { attachmentError, mediaList, packMedia, visibleLength } from "../../../frontend-shared/replyPhrases.mjs"
 import {
   generateAccountPrivateAiReply,
   getAccountPrivateChats,
@@ -245,8 +253,8 @@ function draftKey(peer) {
 function saveDraft() {
   if (!activePeer.value) return
   const key = draftKey(activePeer.value)
-  if (composer.value || pendingFile.value) {
-    drafts.set(key, { text: composer.value, rich: richDraft.value, media: pendingFile.value })
+  if (composer.value || pendingFiles.value.length) {
+    drafts.set(key, { text: composer.value, rich: richDraft.value, media: packMedia(pendingFiles.value) })
   } else {
     drafts.delete(key)
   }
@@ -258,16 +266,25 @@ const activePeer = ref(null)
 const messages = ref([])
 const composer = ref("")
 const richDraft = ref(false)
+const pendingFiles = ref([])
+
 function insertPhrase({ text, rich, media }) {
   composer.value = text
   richDraft.value = rich
-  if (media) pendingFile.value = media
+  const files = mediaList(media)
+  if (files.length) pendingFiles.value = files
 }
-const pendingFile = ref(null)
+
+const hasPhraseMedia = computed(() => pendingFiles.value.some(file => file.ref))
+const captionLength = computed(() => visibleLength(composer.value.trim(), richDraft.value))
+const captionTooLong = computed(() => pendingFiles.value.length > 0 && captionLength.value > 1024)
 const fileInputRef = ref(null)
 const error = ref("")
 const messageListRef = ref(null)
 const loading = ref({ chats: false, messages: false, send: false, ai: false })
+const canSend = computed(() => !!selectedAccount.value && !!activePeer.value
+  && !loading.value.send && !loading.value.ai && !captionTooLong.value
+  && !!(composer.value.trim() || pendingFiles.value.length))
 let realtimeTimer = null
 
 function accountLabel(account) {
@@ -305,20 +322,13 @@ function openFilePicker() {
   fileInputRef.value?.click()
 }
 
-function clearPendingFile() {
-  pendingFile.value = null
-}
-
 function handleFileChange(event) {
   const file = event.target.files?.[0] || null
   event.target.value = ""
-  if (!file) return
-  if (file.size > 50 * 1024 * 1024) {
-    error.value = "媒体文件不能超过 50MB"
-    return
-  }
-  error.value = ""
-  pendingFile.value = file
+  if (!file || hasPhraseMedia.value || loading.value.send) return
+  error.value = attachmentError([file], 0)
+  if (error.value) return
+  pendingFiles.value = [file]
 }
 
 async function loadChats({ silent = false } = {}) {
@@ -366,7 +376,7 @@ async function openPeer(peer) {
   activePeer.value = peer
   const draft = drafts.get(draftKey(peer))
   composer.value = draft?.text || ""
-  pendingFile.value = draft?.media || null
+  pendingFiles.value = mediaList(draft?.media)
   richDraft.value = !!draft?.rich
   loading.value.messages = false
   emit("conversation-change", peer)
@@ -404,7 +414,7 @@ function closePeer(refresh = true) {
   messages.value = []
   composer.value = ""
   richDraft.value = false
-  clearPendingFile()
+  pendingFiles.value = []
   loading.value.messages = false
   error.value = ""
   if (refresh) {
@@ -457,31 +467,40 @@ async function loadMessages({ silent = false } = {}) {
 }
 
 async function sendMessage() {
-  if (loading.value.send || loading.value.ai) return
+  if (!canSend.value) return
   const text = composer.value.trim()
-  if ((!text && !pendingFile.value) || !selectedAccountId.value || !activePeer.value) return
+  const media = packMedia(pendingFiles.value)
   loading.value.send = true
   const key = draftKey(activePeer.value)
   const stillOpen = () => activePeer.value && draftKey(activePeer.value) === key
   error.value = ""
   try {
-    const file = pendingFile.value
-    const response = file && !file.ref
-      ? await sendAccountPrivateMedia(selectedAccountId.value, activePeer.value.id, file, text, richDraft.value)
-      : await sendAccountPrivateMessage(selectedAccountId.value, activePeer.value.id, text, richDraft.value ? "html" : "text", file)
+    const { data } = media instanceof File
+      ? await sendAccountPrivateMedia(selectedAccountId.value, activePeer.value.id, media, text, richDraft.value)
+      : await sendAccountPrivateMessage(selectedAccountId.value, activePeer.value.id, text, richDraft.value ? "html" : "text", media)
+    const sent = data?.messages ?? [data?.message]
+    const expected = Array.isArray(media) ? media.length : 1
+    if (data?.ok === false || !Array.isArray(sent) || sent.length !== expected
+      || sent.some(message => !message?.id) || new Set(sent.map(message => message.id)).size !== expected) {
+      throw new Error("发送回执不完整，请先核对聊天记录，避免重复发送")
+    }
     drafts.delete(key)
     if (!stillOpen()) return
-    if (response.data?.message && !messages.value.some(item => item.id === response.data.message.id)) {
-      if (!loading.value.messages) messageRequest++
-      messages.value.push(response.data.message)
-    }
+    if (!loading.value.messages) messageRequest++
+    // A poll can contain some or all of a media group before the send finishes.
+    const byId = new Map(messages.value.map(message => [message.id, message]))
+    for (const message of sent) if (!byId.has(message.id)) byId.set(message.id, message)
+    messages.value = [...byId.values()].sort((a, b) => a.telegram_message_id - b.telegram_message_id)
     composer.value = ""
     richDraft.value = false
-    pendingFile.value = null
+    pendingFiles.value = []
     await nextTick()
     if (messageListRef.value) messageListRef.value.scrollTop = messageListRef.value.scrollHeight
   } catch (requestError) {
-    const detail = getErrorMessage(requestError, "消息发送失败，请检查账号连接状态")
+    const uncertain = Array.isArray(media) && (["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"].includes(requestError.code)
+      || requestError.response?.status >= 500)
+    const detail = uncertain ? "附件发送结果未知，请先核对聊天记录，避免重复发送"
+      : getErrorMessage(requestError, "消息发送失败，请检查账号连接状态")
     if (stillOpen()) error.value = detail
     else ElMessage.error(detail)
   } finally {
@@ -834,21 +853,36 @@ watch(enabledAccounts, (items) => {
 .composer__tools :deep(.el-button.is-disabled) { color: var(--soft); }
 .composer__tools :deep(.el-icon) { margin-right: 5px; }
 
+.composer__files {
+  max-height: clamp(44px, 20dvh, 132px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-bottom: 1px solid var(--border);
+}
+
 .composer__file-preview {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  margin-bottom: 8px;
-  padding: 5px 8px;
-  color: var(--muted);
-  font-size: 12px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  padding-left: 8px;
+  font-size: 13px;
+}
+
+.composer__file-preview :deep(.el-button) {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  font-size: 16px;
+}
+
+.composer__file-index {
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
 }
 
 .composer__file-name {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -859,5 +893,6 @@ watch(enabledAccounts, (items) => {
   display: none;
 }
 
+.composer__validation { color: var(--el-color-danger); font-size: 13px; }
 .composer__count { margin-left: auto; color: var(--muted); font-size: 12px; }
 </style>

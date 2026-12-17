@@ -135,7 +135,7 @@ from db.models import Account, AiPromptTemplate, BotAccount, ContentTemplate, My
 from accounts.manager import account_manager
 from api.telegram_admin import router as telegram_admin_router
 from account_inbox import account_inbox_service
-from account_inbox.preferences import get_preferences, save_preferences, phrase_file, store_phrase_file
+from account_inbox.preferences import MAX_PHRASE_MEDIA, get_preferences, save_preferences, phrase_file, store_phrase_file
 from auto_reply.greetings import account_greetings, validate_greetings
 from account_inbox.media import MAX_PRIVATE_MEDIA_BYTES, PrivateMediaError, resolve_media_path
 from init_db import ensure_defaults_for_owner
@@ -1186,12 +1186,12 @@ class AccountLoginVerify(BaseModel):
 class AccountPrivateMessageCreate(BaseModel):
     text: str = Field(..., max_length=4000)
     format: Literal["text", "html"] = "text"
-    media: Optional[PhraseMedia] = None
+    media: PhraseMedia | Annotated[List[PhraseMedia], Field(min_length=1, max_length=MAX_PHRASE_MEDIA)] | None = None
 
 
 class InboxPreferencesUpdate(BaseModel):
     phrases: List[Annotated[str, Field(max_length=4000)] | AccountPrivateMessageCreate] = Field(..., max_length=50)
-    prompt: str = Field(..., max_length=8000)
+    prompt: Optional[str] = Field(default=None, max_length=8000)
 
 
 class CloneTaskCreate(BaseModel):
@@ -4671,6 +4671,12 @@ async def api_send_account_private_message(
     data: AccountPrivateMessageCreate,
 ):
     try:
+        if isinstance(data.media, list):
+            messages = await account_inbox_service.send_phrase_media(
+                account_id, peer_id, [item.model_dump() for item in data.media],
+                data.text, current_tenant_user_id(), rich=data.format == "html",
+            )
+            return {"ok": True, "message": messages[-1], "messages": messages}
         if data.media:
             path = phrase_file(owned_inbox_account(account_id), data.media.ref)
             message = await account_inbox_service.send_media(
