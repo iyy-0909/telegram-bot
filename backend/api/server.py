@@ -133,6 +133,7 @@ from db.crud_users import (
 )
 from db.models import Account, AiPromptTemplate, BotAccount, ContentTemplate, MyChannel, UserAccount
 from accounts.manager import account_manager
+from api.telegram_admin import router as telegram_admin_router
 from account_inbox import account_inbox_service
 from account_inbox.preferences import get_preferences, save_preferences, phrase_file, store_phrase_file
 from auto_reply.greetings import account_greetings, validate_greetings
@@ -306,6 +307,7 @@ from db.crud_templates import (
 )
 
 app = FastAPI(title="CloneBot API")
+app.include_router(telegram_admin_router)
 
 
 ADMIN_PASSWORD = (os.getenv("ADMIN_PASSWORD") or "").strip()
