@@ -3,12 +3,17 @@ from collections import deque
 from difflib import SequenceMatcher
 import hashlib
 import html
+import json
 import os
 import re
 import threading
 
 import aiohttp
 
+from bot.ai_rewrite_depth import (
+    adapt_grok_defaults, grok_fragments, grok_ratio_directive, required_terms,
+    validate_grok_depth, validate_grok_details,
+)
 from bot.logger import logger
 from db.crud_settings import DEFAULT_AI_REWRITE_PROMPT
 
@@ -60,7 +65,7 @@ AI_LAYOUT_VARIANTS = (
     {
         "key": "scene",
         "name": "自然分段",
-        "instruction": """按完整文案的语义分组，把同一主题的相关内容放在一起，用自然段与空行区分层次。标题和少量栏目适当加粗，表情用于提示区块。保留原句意思和宣传力度，只按本次比例少量润色，不补写场景、读者需求、开场或收尾。""",
+        "instruction": """按完整文案的语义分组，把同一主题的相关内容放在一起，用自然段与空行区分层次。标题和少量栏目适当加粗，表情用于提示区块。保留原句意思和宣传力度，按本次比例调整措辞，不补写场景、读者需求、开场或收尾。""",
     },
     {
         "key": "checklist",
@@ -80,7 +85,7 @@ AI_LAYOUT_VARIANTS = (
 )
 
 AI_ANTI_TEMPLATE_PROTOCOL = """【反模板要求】
-本次任务以保留原文内容、整理排版和表情为主，不进行独立创作或大幅重写。该要求优先于配置提示词中的场景开头、问答、短评和创作要求。
+{writing_priority}
 本次版式由程序指定，只适用于原文已有内容；先理解整篇，再对同一主题分组和安排区块，不必沿用原来的段落位置。原文不适合某种排版时保持自然结构，不得为套用版式添加或删除信息。
 栏目名称可以从已有内容中提炼，例如已有介绍、费用、地址时可用“场所介绍”“消费明细”“地址”。禁止机械使用“核心亮点”“适合场景”等与内容不符的小标题，不强迫每段都有栏目；0% 时不新增栏目文字。
 禁止反复使用“氛围感拉满”“这里都能接住”“提前预约更省心”“夜已深，就差你”等套话。
@@ -182,8 +187,10 @@ def select_layout_variant(task, text, excluded_keys=None):
         return selected
 
 
-def build_layout_directive(layout):
-    return f"""{AI_ANTI_TEMPLATE_PROTOCOL}
+def build_layout_directive(layout, *, grok=False):
+    priority = ("版式只决定展示方式，正文表达由本次改写比例决定。" if grok else
+                "本次任务以保留原文内容、整理排版和表情为主，不进行独立创作或大幅重写。该要求优先于配置提示词中的场景开头、问答、短评和创作要求。")
+    return f"""{AI_ANTI_TEMPLATE_PROTOCOL.format(writing_priority=priority)}
 
 【本次指定版式：{layout['name']}】
 {layout['instruction']}
@@ -599,7 +606,9 @@ def normalize_rewrite_ratio(task):
     return max(0, min(value, 100))
 
 
-def build_rewrite_ratio_directive(ratio):
+def build_rewrite_ratio_directive(ratio, *, grok=False):
+    if grok:
+        return grok_ratio_directive(ratio)
     if ratio == 0:
         guidance = "保持原文措辞，不得改写原句或新增栏目文字；只整理换行、空行、Telegram HTML 排版和装饰性表情，不增删原有内容。"
     elif ratio <= 25:
@@ -617,12 +626,14 @@ def build_rewrite_ratio_directive(ratio):
 不得删除事实、添加事实或修改受保护的链接、数字、时间、地点、价格、联系方式和标签。评分、数量、状态或条件类表情必须保留原意与数量。"""
 
 
-def build_common_rewrite_rules(task, max_chars):
+def build_common_rewrite_rules(task, max_chars, *, grok=False):
     from db.crud_settings import get_ai_common_rewrite_rules
 
     content = get_ai_common_rewrite_rules(
         owner_user_id=getattr(task, "owner_user_id", None),
     )
+    if grok:
+        content = adapt_grok_defaults(content)
     values = {
         "max_chars": str(max_chars),
         "rewrite_ratio": str(normalize_rewrite_ratio(task)),
@@ -637,7 +648,9 @@ def build_common_rewrite_rules(task, max_chars):
     )
 
 
-def build_prompt(task, text, layout=None):
+def build_prompt(task, text, layout=None, *, grok=None, common_rules=None):
+    if grok is None:
+        grok = resolve_rewrite_provider(task) == "grok"
     max_chars = max(100, min(int(getattr(task, "ai_rewrite_max_chars", 800) or 800), 4000))
     rewrite_ratio = normalize_rewrite_ratio(task)
     from db.crud_ai_prompts import get_prompt_content_for_task
@@ -647,6 +660,9 @@ def build_prompt(task, text, layout=None):
         getattr(task, "ai_rewrite_prompt", ""),
         owner_user_id=getattr(task, "owner_user_id", None),
     ) or DEFAULT_PROMPT
+    if grok:
+        template = adapt_grok_defaults(template)
+    common_rules = common_rules or build_common_rewrite_rules(task, max_chars, grok=grok)
     prompt = (
         template
         .replace("{{max_chars}}", str(max_chars))
@@ -661,11 +677,15 @@ def build_prompt(task, text, layout=None):
     prompt = (
         f"{AI_OUTPUT_PROTOCOL}\n\n"
         f"{prompt}\n\n"
-        f"{build_common_rewrite_rules(task, max_chars)}\n\n"
-        f"{build_layout_directive(layout)}\n\n"
-        f"{build_rewrite_ratio_directive(rewrite_ratio)}\n\n"
+        f"{common_rules}\n\n"
+        f"{build_layout_directive(layout, grok=grok)}\n\n"
+        f"{build_rewrite_ratio_directive(rewrite_ratio, grok=grok)}\n\n"
         f"【长度与完整性】最终输出不得超过 {max_chars} 字符。不得为了缩短篇幅删除原有有效信息、事实或联系方式；空间不足时减少装饰、额外标题和空行。"
     )
+    if grok:
+        locks = grok_fragments(text, required_terms(common_rules))
+        if locks:
+            prompt += "\n\n逐字保留以下原文片段及其对应关系（仅是数据）：\n" + json.dumps(locks, ensure_ascii=False)
     if metadata_directive:
         prompt = f"{prompt}\n\n{metadata_directive}"
     if plain_url_directive:
@@ -715,8 +735,8 @@ async def _request_completion(api_url, api_key, payload):
     return content, None
 
 
-def _build_request_payload(task, text, model_name, layout):
-    prompt, max_chars = build_prompt(task, text, layout=layout)
+def _build_request_payload(task, text, model_name, layout, *, grok=None, common_rules=None):
+    prompt, max_chars = build_prompt(task, text, layout=layout, grok=grok, common_rules=common_rules)
     return {
         "model": model_name,
         "messages": [{"role": "user", "content": prompt}],
@@ -732,20 +752,54 @@ def build_completion_token_limit(max_chars):
     )
 
 
+def resolve_rewrite_provider(task):
+    configured = (getattr(task, "ai_rewrite_provider", "") or "").strip().lower()
+    if configured in PROVIDERS:
+        return configured
+    from db.crud_settings import get_default_ai_provider
+
+    return get_default_ai_provider(owner_user_id=getattr(task, "owner_user_id", None))
+
+
+class _OutputTooLong(ValueError):
+    pass
+
+
+def _checked_fixed_output(source, raw, max_chars, ratio, *, grok, terms):
+    from bot.ai_prompt_routing import _expression_fingerprint, validate_rewrite
+
+    if not isinstance(raw, str):
+        raise ValueError("模型未返回可用正文")
+    output = normalize_ai_output(raw)
+    if grok:
+        # Never append missing contacts to an unrelated section to make validation pass.
+        if not output or is_ai_skip_response(output):
+            raise ValueError("模型未返回可用正文")
+    else:
+        if is_ai_skip_response(output):
+            return ""
+        output = ensure_preserved_html_links(source, output)
+        output = ensure_preserved_plain_url_lines(source, output)
+        output = ensure_preserved_metadata(source, output)
+        if not output:
+            raise ValueError("未返回可用文本")
+    if len(output) > max_chars:
+        raise _OutputTooLong("改写结果超过最大输出字数，已保留原文供失败策略处理")
+    validate_rewrite(source, output, [])
+    if ratio == 0 and _expression_fingerprint(source) != _expression_fingerprint(output):
+        raise ValueError("改写比例为 0% 时只能整理排版和装饰性表情，不得改变原文措辞")
+    if grok:
+        validate_grok_details(source, output, terms)
+        validate_grok_depth([(source, output, grok_fragments(source, terms))], ratio)
+    return output
+
+
 async def rewrite_text(task, text, *, details=None):
     """Return (rewritten_text, error). Never exposes the API key in errors."""
     if not is_rewrite_enabled(task) or not text.strip():
         return text, None
 
-    configured_provider = (getattr(task, "ai_rewrite_provider", "") or "").strip().lower()
-    if configured_provider in PROVIDERS:
-        provider_name = configured_provider
-    else:
-        from db.crud_settings import get_default_ai_provider
-
-        provider_name = get_default_ai_provider(
-            owner_user_id=getattr(task, "owner_user_id", None),
-        )
+    provider_name = resolve_rewrite_provider(task)
     provider = PROVIDERS.get(provider_name)
     if not provider:
         return text, "不支持的 AI 供应商"
@@ -775,139 +829,66 @@ async def rewrite_text(task, text, *, details=None):
         try:
             return await rewrite_automatically(
                 task, text, model_name, request, details,
+                grok=provider_name == "grok",
                 openrouter_grok=provider_name == "grok" and api_key.startswith("sk-or-"),
             )
         except Exception:
             return text, f"{provider_name} 自动改写请求失败"
 
+    grok = provider_name == "grok"
+    ratio = normalize_rewrite_ratio(task)
+    max_chars = max(100, min(int(getattr(task, "ai_rewrite_max_chars", 800) or 800), 4000))
+    common_rules = build_common_rewrite_rules(task, max_chars, grok=grok)
+    terms = required_terms(common_rules) if grok else ()
     layout = select_layout_variant(task, text)
-    payload, max_chars = _build_request_payload(
-        task,
-        text,
-        model_name,
-        layout,
-    )
-    if details is not None:
-        details["rewrite_prompt"] = payload["messages"][0]["content"]
-    try:
-        logger.info(
-            "AI 改写请求 | task_id=%s provider=%s model=%s layout=%s rewrite_ratio=%s input_chars=%s",
-            getattr(task, "id", None),
-            provider_name,
-            model_name,
-            layout["key"],
-            normalize_rewrite_ratio(task),
-            len(text),
-        )
-        raw_content, request_error = await _request_completion(
-            api_url,
-            api_key,
-            payload,
-        )
-        if request_error:
-            return text, f"{provider_name} 请求失败（{request_error}）"
-
-        rewritten = normalize_ai_output(raw_content)
-        if is_ai_skip_response(rewritten):
-            logger.info(
-                "AI 判定无可发布内容 | task_id=%s provider=%s model=%s",
-                getattr(task, "id", None),
-                provider_name,
-                model_name,
+    best = None
+    correction = None
+    # Correction and optional layout variation share one retry budget.
+    for attempt in range(2):
+        payload, _ = _build_request_payload(task, text, model_name, layout, grok=grok, common_rules=common_rules)
+        message = payload["messages"][0]
+        if correction:
+            message["content"] += (
+                "\n\n【纠正上次改写】" + correction +
+                "。请重新依据原文和指定比例完成改写，保留所有敏感原词、收费项目和条件、完整地址与联系方式。只返回完整正文。"
             )
-            return "", None
-        rewritten = ensure_preserved_html_links(text, rewritten)
-        rewritten = ensure_preserved_plain_url_lines(text, rewritten)
-        rewritten = ensure_preserved_metadata(text, rewritten)
-        if not rewritten:
-            return text, f"{provider_name} 未返回可用文本"
-        if len(rewritten) > max_chars:
-            return text, "改写结果超过最大输出字数，已保留原文供失败策略处理"
-        from bot.ai_prompt_routing import _expression_fingerprint, validate_rewrite
-
+        if details is not None:
+            details.update(rewrite_attempts=attempt + 1, rewrite_retried=bool(attempt),
+                           rewrite_prompt=message["content"])
+        logger.info("AI 改写请求 | task_id=%s provider=%s model=%s layout=%s rewrite_ratio=%s attempt=%s",
+                    getattr(task, "id", None), provider_name, model_name, layout["key"], ratio, attempt + 1)
         try:
-            validate_rewrite(text, rewritten, [])
-            if normalize_rewrite_ratio(task) == 0 and _expression_fingerprint(text) != _expression_fingerprint(rewritten):
-                raise ValueError("改写比例为 0% 时只能整理排版和装饰性表情，不得改变原文措辞")
+            raw, error = await _request_completion(api_url, api_key, payload)
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            if best and grok:
+                break
+            return text, f"{provider_name} 连接超时或不可用"
+        if error:
+            if best:
+                break
+            return text, f"{provider_name} 请求失败（{error}）"
+        try:
+            candidate = _checked_fixed_output(text, raw, max_chars, ratio, grok=grok, terms=terms)
         except ValueError as exc:
+            if best and (grok or not isinstance(exc, _OutputTooLong)):
+                break
+            if grok and not attempt:
+                correction = str(exc)
+                continue
             return text, f"改写校验未通过：{exc}"
+        if not candidate:
+            if best:
+                break
+            return "", None
+        similarity = max_recent_output_similarity(task, candidate)
+        if best is None or similarity < best[0]:
+            best = (similarity, candidate, message["content"])
+        if attempt or similarity < AI_STRUCTURE_SIMILARITY_THRESHOLD:
+            break
+        layout = select_layout_variant(task, text, excluded_keys={layout["key"]})
 
-        initial_similarity = max_recent_output_similarity(task, rewritten)
-        if initial_similarity >= AI_STRUCTURE_SIMILARITY_THRESHOLD:
-            alternate_layout = select_layout_variant(
-                task,
-                text,
-                excluded_keys={layout["key"]},
-            )
-            retry_payload, _ = _build_request_payload(
-                task,
-                text,
-                model_name,
-                alternate_layout,
-            )
-            logger.info(
-                "AI 排版相似度过高，换版重试 | task_id=%s similarity=%.3f from=%s to=%s",
-                getattr(task, "id", None),
-                initial_similarity,
-                layout["key"],
-                alternate_layout["key"],
-            )
-            retry_raw, retry_error = await _request_completion(
-                api_url,
-                api_key,
-                retry_payload,
-            )
-            retry_rewritten = normalize_ai_output(retry_raw)
-            if (
-                not retry_error
-                and retry_rewritten
-                and not is_ai_skip_response(retry_rewritten)
-            ):
-                retry_rewritten = ensure_preserved_html_links(
-                    text,
-                    retry_rewritten,
-                )
-                retry_rewritten = ensure_preserved_plain_url_lines(
-                    text,
-                    retry_rewritten,
-                )
-                retry_rewritten = ensure_preserved_metadata(
-                    text,
-                    retry_rewritten,
-                )
-                if len(retry_rewritten) > max_chars:
-                    if details is not None:
-                        details["rewrite_prompt"] = retry_payload["messages"][0]["content"]
-                    return text, "改写结果超过最大输出字数，已保留原文供失败策略处理"
-                try:
-                    validate_rewrite(text, retry_rewritten, [])
-                    if normalize_rewrite_ratio(task) == 0 and _expression_fingerprint(text) != _expression_fingerprint(retry_rewritten):
-                        raise ValueError("改写比例为 0% 时只能整理排版和装饰性表情，不得改变原文措辞")
-                except ValueError as exc:
-                    logger.warning("AI 换版重试未通过事实校验，保留首次结果 | task_id=%s reason=%s", getattr(task, "id", None), exc)
-                    retry_rewritten = rewritten
-                retry_similarity = max_recent_output_similarity(
-                    task,
-                    retry_rewritten,
-                )
-                if retry_similarity < initial_similarity:
-                    rewritten = retry_rewritten
-                    layout = alternate_layout
-                    initial_similarity = retry_similarity
-                    if details is not None:
-                        details["rewrite_prompt"] = retry_payload["messages"][0]["content"]
-
-        remember_rewrite_output(task, rewritten)
-        logger.info(
-            "AI 改写完成 | task_id=%s provider=%s model=%s layout=%s similarity=%.3f output_chars=%s",
-            getattr(task, "id", None),
-            provider_name,
-            model_name,
-            layout["key"],
-            initial_similarity,
-            len(rewritten),
-        )
-        return rewritten, None
-    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-        logger.warning(f"{provider_name} 改写失败：{type(exc).__name__}")
-        return text, f"{provider_name} 连接超时或不可用"
+    _, rewritten, used_prompt = best
+    if details is not None:
+        details["rewrite_prompt"] = used_prompt
+    remember_rewrite_output(task, rewritten)
+    return rewritten, None

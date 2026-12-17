@@ -192,7 +192,7 @@
             <el-form-item label="调用失败时"><el-select v-model="localForm.ai_rewrite_failure_mode"><el-option label="发送清洗后的原文" value="fallback" /><el-option label="跳过本条内容" value="skip" /></el-select></el-form-item>
           </div>
           <el-form-item label="改写比例">
-            <AiRewriteRatioField v-model="localForm.ai_rewrite_ratio" />
+            <AiRewriteRatioField v-model="localForm.ai_rewrite_ratio" :provider="localForm.ai_rewrite_provider" />
           </el-form-item>
           <el-form-item label="改写提示词">
             <AiPromptSelect v-model="localForm.ai_prompt_template_id" v-model:mode="localForm.ai_prompt_mode" v-model:legacy="localForm.ai_rewrite_prompt" :prompts="aiPrompts" />

@@ -1,7 +1,10 @@
 <template>
   <el-card shadow="never" class="preview-card">
     <template #header><strong>文案试写</strong></template>
-    <p class="help">保留原文大致内容，用表情区分信息板块，适当加粗标题和重点，重新安排整篇版式，可少量润色措辞。试写后可直接查看排版效果。会调用已配置的 AI；结果不符合要求时自动重新试写一次，不会发送到频道。</p>
+    <p class="help">
+      {{ provider === "deepseek" ? "DeepSeek 主要整理排版，可少量润色措辞。" : "Grok 在 0% 时仅排版，100% 时保留事实重新创作。" }}
+      试写会调用已配置的 AI，结果不符合要求时自动重试一次，不会发送到频道。
+    </p>
     <el-form label-position="top" :disabled="loading" @submit.prevent="runPreview">
       <el-form-item label="源文案" :error="inputError">
         <el-input v-model="text" type="textarea" :rows="5" maxlength="16000" show-word-limit placeholder="粘贴需要分析和改写的源正文" />
@@ -16,7 +19,7 @@
         <el-form-item label="最大输出字数"><el-input-number v-model="maxChars" :min="100" :max="4000" /></el-form-item>
       </div>
       <el-form-item label="改写比例">
-        <AiRewriteRatioField v-model="rewriteRatio" />
+        <AiRewriteRatioField v-model="rewriteRatio" :provider="provider" />
       </el-form-item>
       <request-button type="primary" :loading="loading" native-type="submit">{{ loading ? "正在分析并改写…" : "分析并试写" }}</request-button>
     </el-form>
@@ -28,8 +31,8 @@
       <el-alert v-else-if="!error && result.text" title="改写完成，可检查下方结果。" :description="result.rewrite_retried ? '已自动调整后重新试写一次。' : ''" type="success" :closable="false" show-icon />
       <section v-if="result.text && !error" class="formatted-result">
         <div class="result-heading">
-          <strong>{{ result.rewrite_status === 'preserved' ? '原文预览' : '排版效果' }}</strong>
-          <span class="result-hint">可检查表情、加粗和分段</span>
+          <strong>{{ result.rewrite_status === 'preserved' ? '原文预览' : '试写效果' }}</strong>
+          <span class="result-hint">{{ provider === "deepseek" ? "可检查表情、加粗和分段" : "请核对措辞、事实和排版" }}</span>
         </div>
         <TelegramTextPreview :text="result.text" />
       </section>

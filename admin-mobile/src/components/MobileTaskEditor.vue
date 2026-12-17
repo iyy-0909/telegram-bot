@@ -31,14 +31,14 @@
             <AiPromptSelect v-else v-model="form.ai_prompt_template_id" v-model:mode="form.ai_prompt_mode"
               v-model:legacy="form.ai_rewrite_prompt" :prompts="prompts" />
           </el-form-item>
-          <el-form-item label="改写比例">
-            <AiRewriteRatioField v-model="form.ai_rewrite_ratio" />
-          </el-form-item>
           <el-form-item label="模型供应商">
             <el-select v-model="form.ai_rewrite_provider" aria-label="模型供应商">
               <el-option label="Grok（xAI）" value="grok" />
               <el-option label="DeepSeek" value="deepseek" />
             </el-select>
+          </el-form-item>
+          <el-form-item label="改写比例">
+            <AiRewriteRatioField v-model="form.ai_rewrite_ratio" :provider="form.ai_rewrite_provider" />
           </el-form-item>
           <el-form-item label="模型名称（可选）">
             <el-input v-model="form.ai_rewrite_model" clearable

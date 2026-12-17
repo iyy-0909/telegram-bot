@@ -470,6 +470,17 @@ def apply_content_templates(text: str, task) -> str:
         return text or ""
 
 
+def _protect_grok_caption(task):
+    from bot.grok_rewriter import is_rewrite_enabled, resolve_rewrite_provider
+
+    return is_rewrite_enabled(task) and resolve_rewrite_provider(task) == "grok"
+
+
+def _oversize_original(source):
+    return {"blocked": True, "text": source, "reason": "ai_rewrite_failed",
+            "filter_detail": "原文和模板也超过发送长度，为保留完整信息已停止发送，请缩短原文或模板"}
+
+
 def apply_content_templates_with_format(text: str, task, text_is_html: bool = False, *, trim_output: bool = True):
     try:
         head = get_template_part(task, "head")
@@ -492,7 +503,7 @@ def apply_content_templates_with_format(text: str, task, text_is_html: bool = Fa
                 footer_html,
                 footer_leading_blank_line,
             )
-            if trim_output:
+            if trim_output and len(html_text) > CAPTION_SAFE_LIMIT and not _protect_grok_caption(task):
                 html_text = trim_to_telegram_limit(html_text)
 
             return {
@@ -531,13 +542,16 @@ def compose_content_templates_html(result, content_html: str) -> str:
     if "content_html" not in result:
         return content_html or ""
 
-    return trim_to_telegram_limit(join_content_template_parts(
+    composed = join_content_template_parts(
         result.get("template_head_html") or "",
         content_html or "",
         result.get("template_body_html") or "",
         result.get("template_footer_html") or "",
         result.get("footer_leading_blank_line", True),
-    ))
+    )
+    # Restoring target links can expand hrefs without changing visible length.
+    # Never slice a link, a protected field or the footer after that mapping.
+    return composed if result.get("_protect_caption") else trim_to_telegram_limit(composed)
 
 
 def normalize_collected_text(text: str) -> str:
@@ -702,6 +716,9 @@ async def process_content_async(raw_text: str, task):
 
     from bot.grok_rewriter import is_rewrite_enabled, rewrite_text
 
+    if _protect_grok_caption(task):
+        result["_protect_caption"] = True
+
     if is_rewrite_enabled(task) and getattr(task, "ai_prompt_mode", "fixed") == "auto":
         source = result.get("text") or ""
         if not has_meaningful_rewrite_input(strip_html_tags(source)):
@@ -720,6 +737,8 @@ async def process_content_async(raw_text: str, task):
             if getattr(task, "ai_rewrite_failure_mode", "fallback") == "skip":
                 return {"blocked": True, "text": source, "reason": "ai_rewrite_failed", "filter_detail": error}
             rendered = apply_content_templates_with_format(source, task)
+        if len(rendered.get("text") or "") > CAPTION_SAFE_LIMIT and result.get("_protect_caption"):
+            return _oversize_original(source)
         result.update(rendered)
         result["ai_rewritten"] = not bool(error)
         if error:
@@ -764,6 +783,9 @@ async def process_content_async(raw_text: str, task):
         }
 
     rewritten, error = await rewrite_text(task, templated_text)
+    final_html = sanitize_template_html(rewritten) if not error else ""
+    if len(final_html) > CAPTION_SAFE_LIMIT and result.get("_protect_caption"):
+        error = "改写结果超过发送长度，未截断正文"
     if error:
         if getattr(task, "ai_rewrite_failure_mode", "fallback") == "skip":
             return {
@@ -773,6 +795,8 @@ async def process_content_async(raw_text: str, task):
                 "filter_detail": error,
             }
         result["ai_rewrite_error"] = error
+        if len(templated_text) > CAPTION_SAFE_LIMIT and result.get("_protect_caption"):
+            return _oversize_original(templated_text)
         if not template_result.get("parse_mode"):
             result["text"] = trim_to_telegram_limit(templated_text)
         return result
@@ -786,7 +810,7 @@ async def process_content_async(raw_text: str, task):
             "ai_rewritten": True,
         }
 
-    final_html = trim_to_telegram_limit(sanitize_template_html(rewritten))
+    final_html = trim_to_telegram_limit(final_html)
     return {
         "_link_source_text": result.get("_link_source_text"),
         "blocked": False,
