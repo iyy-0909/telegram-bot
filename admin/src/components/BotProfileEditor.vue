@@ -1,6 +1,6 @@
 <template>
   <div class="profile-editor">
-    <el-skeleton v-if="loading" :rows="10" animated />
+    <el-skeleton v-if="loading && !loaded && !loadError" :rows="10" animated />
     <el-result v-else-if="loadError" icon="error" title="公开资料加载失败" :sub-title="loadError">
       <template #extra><request-button type="primary" @click="loadProfile">重新加载</request-button></template>
     </el-result>
@@ -136,7 +136,7 @@
         <div class="sync-status"><el-icon><CircleCheck /></el-icon>已从 Telegram 同步<span v-if="syncedAt"> · {{ syncedAt }}</span></div>
         <div class="button-row footer-actions">
           <request-button :disabled="busy" @click="loadProfile">重新同步</request-button>
-          <request-button type="primary" :loading="saving" :disabled="destructiveBusy" @click="saveProfile">保存全部资料</request-button>
+          <request-button type="primary" :loading="saving" :disabled="loading || destructiveBusy" @click="saveProfile">保存全部资料</request-button>
         </div>
       </div>
     </el-form>
@@ -168,6 +168,7 @@ const CapabilityAlert = defineComponent({
 
 const formRef = ref(null)
 const loading = ref(false)
+const loaded = ref(false)
 const saving = ref(false)
 const removingBotPhoto = ref(false)
 const removingDescriptionPhoto = ref(false)
@@ -309,7 +310,7 @@ async function loadDescriptionPhoto() {
 }
 async function loadProfile() {
   if (!props.botId) return
-  loading.value = true; loadError.value = ""; saveError.value = ""; selectedBotPhoto.value = null; selectedDescriptionPhoto.value = null
+  loading.value = true; saveError.value = ""; selectedBotPhoto.value = null; selectedDescriptionPhoto.value = null
   try {
     const response = await getBotProfile(props.botId)
     const profile = response.data?.profile || response.data || {}
@@ -336,6 +337,8 @@ async function loadProfile() {
     assignCapability(capabilities.privacyPolicy, profileCapability(profile, ["privacy_policy", "privacyPolicy"], defaultRestricted()))
     syncedAt.value = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
     await Promise.all([loadBotPhoto(), loadDescriptionPhoto()]); formRef.value?.clearValidate()
+    loaded.value = true
+    loadError.value = ""
   } catch (error) { loadError.value = errorMessage(error, "请检查 Bot Token 和 Telegram 网络连接。") }
   finally { loading.value = false }
 }
@@ -394,7 +397,12 @@ async function saveProfile() {
   ElMessage.success("Telegram 公开资料已更新"); await loadProfile()
 }
 
-watch(() => [props.visible, props.botId], ([visible, botId]) => { if (visible && botId) loadProfile() }, { immediate: true })
+watch(() => [props.visible, props.botId], ([visible, botId]) => {
+  if (!visible || !botId) return
+  loaded.value = false
+  loadError.value = ""
+  loadProfile()
+}, { immediate: true })
 onBeforeUnmount(() => { revokeUrl(botPhotoUrl.value); revokeUrl(descriptionPhotoUrl.value) })
 </script>
 

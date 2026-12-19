@@ -129,6 +129,12 @@ const currentTitle = computed(() => activeItem.value.title)
 
 <style scoped>
 .nav-item { position: relative; }
+.nav-item[aria-busy="true"] :deep(.request-button-spinner) {
+  display: block;
+  margin: 0 auto 4px;
+  font-size: 20px;
+}
+.nav-item[aria-busy="true"] > .el-icon:not(.paid-lock) { display: none; }
 .nav-item .paid-lock {
   position: absolute;
   left: calc(50% + 9px);

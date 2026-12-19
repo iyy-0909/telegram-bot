@@ -1,10 +1,10 @@
 <template>
   <request-button text :circle="!conversation" :aria-label="conversation ? '常用语' : '私信设置'"
-    :title="conversation ? '常用语' : '私信设置'" :disabled="disabled" @click="open">
+    :title="conversation ? '常用语' : '私信设置'" :disabled="disabled" :loading="drawer?.busy" @click="open">
     <template v-if="conversation"><el-icon><ChatLineRound /></el-icon>常用语</template>
     <el-icon v-else><Setting /></el-icon>
   </request-button>
-  <ReplyPhraseDrawer v-if="visible" mobile :api="api" :account-id="accountId" :account-label="accountLabel"
+  <ReplyPhraseDrawer ref="drawer" v-if="visible" mobile :api="api" :account-id="accountId" :account-label="accountLabel"
     :conversation="conversation" :draft="draft" :rich-draft="richDraft" :has-file="hasFile"
     :prompt-example="shanghaiExample ? shanghaiPrompt : ''"
     @insert="emit('insert', $event)" @closed="visible = false">
@@ -30,6 +30,7 @@ defineProps({
 })
 const emit = defineEmits(["insert"])
 const visible = ref(false)
+const drawer = ref(null)
 const api = { getInboxPreferences, saveInboxPreferences, uploadPhraseMedia }
 function open() {
   visible.value = true

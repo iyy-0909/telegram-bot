@@ -1,7 +1,7 @@
 <template>
   <div class="account-actions">
     <request-button link type="primary" @click="action('edit', row)">编辑</request-button>
-    <request-button link type="primary" @click="$emit('phrases', row)">常用语</request-button>
+    <request-button link type="primary" :loading="phrasesLoading" @click="$emit('phrases', row)">常用语</request-button>
     <request-button link type="primary" @click="action('relogin', row)">重新登录</request-button>
     <request-button link type="primary" @click="action('toggle', { ...row, enabled: !row.enabled })">
       {{ row.enabled ? "禁用" : "启用" }}
@@ -12,7 +12,7 @@
 
 <script setup>
 defineEmits(["phrases"])
-defineProps({ row: { type: Object, required: true }, action: { type: Function, required: true } })
+defineProps({ phrasesLoading: Boolean, row: { type: Object, required: true }, action: { type: Function, required: true } })
 </script>
 
 <style scoped>

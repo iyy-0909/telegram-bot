@@ -145,3 +145,29 @@ test('request switches block repeated model changes until settled', async () => 
   assert.equal(render().props.beforeChange(), true)
   assert.equal(render().props.loading, false)
 })
+
+test('原生列表按钮保留名称，加载图标和禁用状态跟随请求', async () => {
+  const request = deferred()
+  const Button = createRequestButton({ defineComponent, h, ref }, 'unused', assert.fail)
+  let clicks = 0
+  const render = Button.setup({ native: true, onClick: () => { clicks++; return request.promise } }, {
+    attrs: { class: 'peer-row', 'aria-label': '查看会话' },
+    slots: { default: () => '示例' },
+    expose() {},
+  })
+  const click = render().props.onClick
+  click()
+  click()
+  const pending = render()
+  assert.equal(clicks, 1)
+  assert.equal(pending.type, 'button')
+  assert.equal(pending.props.disabled, true)
+  assert.equal(pending.props['aria-busy'], true)
+  assert.equal(pending.props['aria-label'], '查看会话')
+  assert.equal(pending.children[0].props.class, 'request-button-spinner')
+  assert.equal(pending.children[1], '示例')
+  request.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(render().props.disabled, false)
+  assert.equal(render().children[0], null)
+})

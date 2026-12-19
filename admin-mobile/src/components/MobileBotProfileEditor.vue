@@ -1,6 +1,6 @@
 <template>
   <div class="mobile-profile-editor">
-    <el-skeleton v-if="loading" :rows="10" animated />
+    <el-skeleton v-if="loading && !loaded && !loadError" :rows="10" animated />
     <el-result v-else-if="loadError" icon="error" title="公开资料加载失败" :sub-title="loadError">
       <template #extra><request-button type="primary" @click="loadProfile">重新加载</request-button></template>
     </el-result>
@@ -130,7 +130,7 @@
       <el-alert v-if="saveError" title="部分资料未保存" :description="saveError" type="error" :closable="false" show-icon class="save-error" />
       <div class="sticky-actions">
         <request-button :disabled="busy" @click="loadProfile">重新同步</request-button>
-        <request-button type="primary" :loading="saving" :disabled="destructiveBusy" @click="saveProfile">保存全部资料</request-button>
+        <request-button type="primary" :loading="saving" :disabled="loading || destructiveBusy" @click="saveProfile">保存全部资料</request-button>
       </div>
     </el-form>
   </div>
@@ -161,6 +161,7 @@ const CapabilityAlert = defineComponent({
 })
 const formRef = ref(null)
 const loading = ref(false)
+const loaded = ref(false)
 const saving = ref(false)
 const removingBotPhoto = ref(false)
 const removingDescriptionPhoto = ref(false)
@@ -281,7 +282,7 @@ async function loadDescriptionPhoto() {
 }
 async function loadProfile() {
   if (!props.bot?.id) return
-  loading.value = true; loadError.value = ""; saveError.value = ""; selectedBotPhoto.value = null; selectedDescriptionPhoto.value = null
+  loading.value = true; saveError.value = ""; selectedBotPhoto.value = null; selectedDescriptionPhoto.value = null
   try {
     const response = await getBotProfile(props.bot.id)
     const profile = response.data?.profile || response.data || {}
@@ -307,6 +308,8 @@ async function loadProfile() {
     assignCapability(capabilities.commands, profileCapability(profile, ["commands"], restricted()))
     assignCapability(capabilities.privacyPolicy, profileCapability(profile, ["privacy_policy", "privacyPolicy"], restricted()))
     await Promise.all([loadBotPhoto(), loadDescriptionPhoto()]); formRef.value?.clearValidate()
+    loaded.value = true
+    loadError.value = ""
   } catch (error) { loadError.value = errorMessage(error, "请检查 Bot Token 和 Telegram 网络连接") }
   finally { loading.value = false }
 }
@@ -365,7 +368,12 @@ async function saveProfile() {
   ElMessage.success("Telegram 公开资料已更新"); await loadProfile()
 }
 
-watch(() => [props.visible, props.bot?.id], ([visible, id]) => { if (visible && id) loadProfile() }, { immediate: true })
+watch(() => [props.visible, props.bot?.id], ([visible, id]) => {
+  if (!visible || !id) return
+  loaded.value = false
+  loadError.value = ""
+  loadProfile()
+}, { immediate: true })
 onBeforeUnmount(() => { revokeUrl(botPhotoUrl.value); revokeUrl(descriptionPhotoUrl.value) })
 </script>
 

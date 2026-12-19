@@ -1014,7 +1014,7 @@ class ListenerTaskCreate(BaseModel):
     ai_rewrite_model: str = ""
     ai_rewrite_prompt: str = ""
     ai_prompt_template_id: Optional[int] = None
-    ai_prompt_mode: Literal["fixed", "auto"] = "fixed"
+    ai_prompt_mode: Literal["fixed", "auto", "routed"] = "auto"
     ai_rewrite_max_chars: int = 800
     ai_rewrite_ratio: int = 70
     ai_rewrite_failure_mode: str = "fallback"
@@ -1053,7 +1053,7 @@ class ListenerTaskUpdate(BaseModel):
     ai_rewrite_model: Optional[str] = None
     ai_rewrite_prompt: Optional[str] = None
     ai_prompt_template_id: Optional[int] = None
-    ai_prompt_mode: Optional[Literal["fixed", "auto"]] = None
+    ai_prompt_mode: Optional[Literal["fixed", "auto", "routed"]] = None
     ai_rewrite_max_chars: Optional[int] = None
     ai_rewrite_ratio: Optional[int] = None
     ai_rewrite_failure_mode: Optional[str] = None
@@ -1220,7 +1220,7 @@ class CloneTaskCreate(BaseModel):
     ai_rewrite_model: str = ""
     ai_rewrite_prompt: str = ""
     ai_prompt_template_id: Optional[int] = None
-    ai_prompt_mode: Literal["fixed", "auto"] = "fixed"
+    ai_prompt_mode: Literal["fixed", "auto", "routed"] = "auto"
     ai_rewrite_max_chars: int = 800
     ai_rewrite_ratio: int = 70
     ai_rewrite_failure_mode: str = "fallback"
@@ -1267,7 +1267,7 @@ class CloneTaskUpdate(BaseModel):
     ai_rewrite_model: Optional[str] = None
     ai_rewrite_prompt: Optional[str] = None
     ai_prompt_template_id: Optional[int] = None
-    ai_prompt_mode: Optional[Literal["fixed", "auto"]] = None
+    ai_prompt_mode: Optional[Literal["fixed", "auto", "routed"]] = None
     ai_rewrite_max_chars: Optional[int] = None
     ai_rewrite_ratio: Optional[int] = None
     ai_rewrite_failure_mode: Optional[str] = None
@@ -1452,6 +1452,7 @@ class AiPromptUpdate(BaseModel):
 
 
 class AiRewritePreview(BaseModel):
+    prompt_mode: Literal["auto", "routed"] = "auto"
     text: str = Field(min_length=1, max_length=16000)
     provider: Literal["grok", "deepseek"] = "grok"
     max_chars: int = Field(default=800, ge=100, le=4000)
@@ -5152,7 +5153,7 @@ def api_ai_prompt_presets():
 
 async def api_ai_rewrite_preview(data: AiRewritePreview):
     from bot.grok_rewriter import rewrite_text
-    task = SimpleNamespace(ai_rewrite_enabled=True, ai_prompt_mode="auto",
+    task = SimpleNamespace(ai_rewrite_enabled=True, ai_prompt_mode=data.prompt_mode,
                            ai_rewrite_provider=data.provider, ai_rewrite_model="",
                            ai_rewrite_max_chars=data.max_chars, ai_rewrite_ratio=data.rewrite_ratio,
                            owner_user_id=current_tenant_user_id())

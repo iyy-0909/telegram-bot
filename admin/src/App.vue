@@ -347,6 +347,7 @@
 </template>
 
 <script setup>
+import { normalizePromptMode } from "../../frontend-shared/aiContentTypes.mjs"
 import { ElMessage, ElMessageBox } from "element-plus"
 import { confirmAccountChange } from "../../frontend-shared/accountImpact.mjs"
 import { paidPreviews } from "../../frontend-shared/paidFeatures.mjs"
@@ -786,7 +787,7 @@ const currentListenerTask = reactive({
   ai_rewrite_model: "",
   ai_rewrite_prompt: "",
   ai_prompt_template_id: null,
-  ai_prompt_mode: "fixed",
+  ai_prompt_mode: "auto",
   ai_rewrite_max_chars: 800,
   ai_rewrite_ratio: 70,
   ai_rewrite_failure_mode: "fallback",
@@ -873,7 +874,7 @@ const currentCloneTask = reactive({
   ai_rewrite_model: "",
   ai_rewrite_prompt: "",
   ai_prompt_template_id: null,
-  ai_prompt_mode: "fixed",
+  ai_prompt_mode: "auto",
   ai_rewrite_max_chars: 800,
   ai_rewrite_ratio: 70,
   ai_rewrite_failure_mode: "fallback",
@@ -1512,7 +1513,7 @@ function resetCurrentListenerTask() {
     ai_rewrite_model: "",
     ai_rewrite_prompt: "",
     ai_prompt_template_id: null,
-    ai_prompt_mode: "fixed",
+    ai_prompt_mode: "auto",
     ai_rewrite_max_chars: 800,
     ai_rewrite_ratio: 70,
     ai_rewrite_failure_mode: "fallback",
@@ -1586,7 +1587,7 @@ async function openEditListenerTaskDialog(row) {
     ai_rewrite_model: row.ai_rewrite_model || "",
     ai_rewrite_prompt: row.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(row.ai_prompt_template_id),
-    ai_prompt_mode: row.ai_prompt_mode === "auto" ? "auto" : "fixed",
+    ai_prompt_mode: normalizePromptMode(row.ai_prompt_mode),
     ai_rewrite_max_chars: toBoundedNumber(row.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: toBoundedNumber(row.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: row.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
@@ -1774,7 +1775,7 @@ async function submitListenerTask(formData) {
     ai_rewrite_model: (currentListenerTask.ai_rewrite_model || "").trim(),
     ai_rewrite_prompt: currentListenerTask.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(currentListenerTask.ai_prompt_template_id),
-    ai_prompt_mode: currentListenerTask.ai_prompt_mode === "auto" ? "auto" : "fixed",
+    ai_prompt_mode: normalizePromptMode(currentListenerTask.ai_prompt_mode),
     ai_rewrite_max_chars: toBoundedNumber(currentListenerTask.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: toBoundedNumber(currentListenerTask.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: currentListenerTask.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
@@ -2549,7 +2550,7 @@ function resetCurrentCloneTask() {
     ai_rewrite_model: "",
     ai_rewrite_prompt: "",
     ai_prompt_template_id: null,
-    ai_prompt_mode: "fixed",
+    ai_prompt_mode: "auto",
     ai_rewrite_max_chars: 800,
     ai_rewrite_ratio: 70,
     ai_rewrite_failure_mode: "fallback",
@@ -2618,7 +2619,7 @@ async function openEditCloneTaskDialog(row) {
     ai_rewrite_model: row.ai_rewrite_model || "",
     ai_rewrite_prompt: row.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(row.ai_prompt_template_id),
-    ai_prompt_mode: row.ai_prompt_mode === "auto" ? "auto" : "fixed",
+    ai_prompt_mode: normalizePromptMode(row.ai_prompt_mode),
     ai_rewrite_max_chars: toBoundedNumber(row.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: toBoundedNumber(row.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: row.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
@@ -2757,7 +2758,7 @@ async function submitCloneTask({ startAfterSave, ...formData }) {
     ai_rewrite_model: (currentCloneTask.ai_rewrite_model || "").trim(),
     ai_rewrite_prompt: currentCloneTask.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(currentCloneTask.ai_prompt_template_id),
-    ai_prompt_mode: currentCloneTask.ai_prompt_mode === "auto" ? "auto" : "fixed",
+    ai_prompt_mode: normalizePromptMode(currentCloneTask.ai_prompt_mode),
     ai_rewrite_max_chars: toBoundedNumber(currentCloneTask.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: toBoundedNumber(currentCloneTask.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: currentCloneTask.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",

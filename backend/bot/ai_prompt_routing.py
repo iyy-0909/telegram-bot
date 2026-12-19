@@ -6,10 +6,12 @@ import re
 import unicodedata
 from html.parser import HTMLParser
 
+from bot import grok_contacts
 from bot.ai_rewrite_depth import (
-    adapt_grok_defaults, grok_fragments, required_terms, validate_grok_depth, validate_grok_details,
+    grok_fragments, required_terms, validate_grok_depth, validate_grok_details,
 )
 from bot.logger import logger
+from db.crud_settings import adapt_builtin_prompts
 
 
 # Reusing the same key/model for rewriting cannot fix these analysis failures.
@@ -24,12 +26,21 @@ _REQUEST_FAILURES = {
 
 
 CONTENT_TYPES = {
-    "product": ("商品服务", "围绕产品或服务的特点、规格、价格和适用条件组织文案。只突出原文已有特点，不增加效果承诺，不强行补齐栏目。"),
-    "promotion": ("优惠活动", "优先说明活动内容、优惠、起止时间、参与方式和限制。保留价格与门槛的对应关系，不虚构紧迫性、名额或优惠。"),
-    "notice": ("通知公告", "明确通知事项、影响对象、执行时间和需要采取的行动。语言直接，保留例外与办理要求，不将不确定事项写成确定结论。"),
-    "tutorial": ("教程知识", "保持步骤顺序、依赖、参数、前提与注意事项。优化解释，不省略影响结果的步骤，不补充原文没有的操作。"),
-    "story": ("故事观点", "保持叙述视角、事件顺序、观点归属与情绪程度。改善衔接，不编造经历、对话、评价，不把观点写成事实。"),
-    "general": ("混合或未知", "保留主题边界和原有顺序，逐段保守润色。不合并不同对象的价格、日期和联系方式，信息不足时不扩写。"),
+    "product": ("商品服务", "让读者看清这家店或这项服务具体提供什么、怎么收费、有哪些限制。介绍有特点就写具体特点，只有参数就保留参数。多项费用可逐行排列，项目名、金额、单位和适用条件一起出现。区分起价、低消、套餐内含和另收费项目。不要把多家门店的资料混排，不为缺失的信息补栏目。"),
+    "promotion": ("优惠活动", "把优惠内容和享受优惠的条件放在一起，读者一眼就能看懂谁能用、何时能用。原价、活动价、适用时段、门槛、排除日期和叠加规则各自对应。保留原有参与方式。不要推算折扣、制造倒计时或添加名额紧张等说法。"),
+    "notice": ("通知公告", "优先讲清发生了什么变化、影响谁、什么时候生效。原文有后续安排或需要读者操作的事项，再写具体做法。区分原安排和新安排，保留例外、暂定、预计和待确认等限定。语言直接，不加宣传和客套。"),
+    "tutorial": ("教程知识", "保留前提、操作顺序、参数和判断条件。每一步尽量只说一个动作，相关提醒放在对应步骤旁。保留不同条件下的分支，不能把可选步骤写成必做。解释性内容用自然短句说清，不补原文没有的做法或结果。"),
+    "story": ("故事观点", "沿用讲述者的人称和口吻，按原事件顺序推进。保留有辨识度的细节、停顿、转折和情绪，区分亲历、转述和猜测。通过调整句子长短和衔接改善节奏，不添加对白、心理活动或总结。个人感受不要写成普遍结论，日常分享不套费用表或广告格式。"),
+    "general": ("混合或未知", "保留原有主题边界和先后关系。只在当前段落内按指定比例重写有明确含义的叙述，保留原有语气。独立资料保持独立，不跨段借用其他对象的价格、地址或联系方式。含义不明的局部照原文保留，其余部分正常改写，不强加统一标题或结尾。"),
+}
+
+DEEPSEEK_RULES = {
+    "product": "围绕产品或服务的特点、规格、价格和适用条件组织文案。只突出原文已有特点，不增加效果承诺，不强行补齐栏目。",
+    "promotion": "优先说明活动内容、优惠、起止时间、参与方式和限制。保留价格与门槛的对应关系，不虚构紧迫性、名额或优惠。",
+    "notice": "明确通知事项、影响对象、执行时间和需要采取的行动。语言直接，保留例外与办理要求，不将不确定事项写成确定结论。",
+    "tutorial": "保持步骤顺序、依赖、参数、前提与注意事项。优化解释，不省略影响结果的步骤，不补充原文没有的操作。",
+    "story": "保持叙述视角、事件顺序、观点归属与情绪程度。改善衔接，不编造经历、对话、评价，不把观点写成事实。",
+    "general": "保留主题边界和原有顺序，逐段保守润色。不合并不同对象的价格、日期和联系方式，信息不足时不扩写。",
 }
 
 LAYOUT_ACTIONS = "action 只能是 rewrite（可整理分段、列表、表情、加粗或轻微润色）或 preserve（纯联系方式/链接/标签/评分，或无需整理的固定信息）。名称标题、价格列表和含事实的叙述仍可 rewrite，只调整展示即可；不要因为需要保留措辞或事实就冻结整段。"
@@ -244,7 +255,10 @@ async def rewrite_automatically(task, text, model, request, report=None, *, open
         return text, None
     if len(source) > 100:
         return failed("源文案段落过多，请拆分为不超过 100 段后处理")
+    cleanup = grok and getattr(task, "remove_contact_lines", False)
     analysis_prompt = ANALYSIS_PROMPT.replace("{action_rules}", GROK_ACTIONS if grok else LAYOUT_ACTIONS)
+    if cleanup:
+        analysis_prompt += "\n残余联系方式或引流残句标为 rewrite，不能锁入 facts。"
     try:
         try:
             raw, error = await request({"model": model, "temperature": 0.1,
@@ -281,10 +295,10 @@ async def rewrite_automatically(task, text, model, request, report=None, *, open
         name, rule = CONTENT_TYPES[category]
         if template:
             name, rule = template["name"], template["content"]
-        if grok:
-            rule = adapt_grok_defaults(rule)
-            if rule == CONTENT_TYPES["general"][1]:
-                rule = "按指定比例改写各段，保持主题和事实归属，不合并不同对象的价格、日期和联系方式。"
+            rule = adapt_builtin_prompts(rule, grok=grok)
+        # A saved copy of a preset follows the provider, custom rules win.
+        if rule in (CONTENT_TYPES[category][1], DEEPSEEK_RULES[category]):
+            rule = CONTENT_TYPES[category][1] if grok else DEEPSEEK_RULES[category]
         matches.append({"segment_id": item["id"], "content_type": category, "action": item["action"], "name": name,
                         "prompt_id": template["id"] if template else None, "builtin": not bool(template)})
         if item["action"] == "rewrite":
@@ -326,6 +340,8 @@ async def rewrite_automatically(task, text, model, request, report=None, *, open
                                + "。请重新依据原文生成全部输入 id 的结果及完整 layout 排版方案，修正这一问题。"
                                "严格保留 facts、数字、联系方式和链接，不要删除事实来规避校验。"
                                + guidance + "仍只输出规定的 JSON。")
+        if cleanup:
+            attempt_system += "\n" + grok_contacts.CLEANUP_RULE
         report["rewrite_prompt"] = attempt_system + "\n" + work_json
         report["rewrite_attempts"] = attempt + 1
         report["rewrite_retried"] = attempt > 0
@@ -367,6 +383,8 @@ async def rewrite_automatically(task, text, model, request, report=None, *, open
                         raise ValueError(f"段落 {item['id']}：{exc}") from exc
                 candidates[item["id"]] = candidate
             output = assemble_document(parts, source, analysis, candidates, data.get("layout"), ratio)
+            if cleanup:
+                grok_contacts.validate_clean_output(output)
             if len(output) > max_chars:
                 raise ValueError("改写结果超过最大输出字数，已保留原文供失败策略处理")
             if _presentation_fingerprint(text) == _presentation_fingerprint(output):

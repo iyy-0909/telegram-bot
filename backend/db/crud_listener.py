@@ -29,7 +29,7 @@ DEFAULT_TASK_VALUES = {
     "ai_rewrite_model": "",
     "ai_rewrite_prompt": "",
     "ai_prompt_template_id": None,
-    "ai_prompt_mode": "fixed",
+    "ai_prompt_mode": "auto",
     "ai_rewrite_max_chars": 800,
     "ai_rewrite_ratio": 70,
     "ai_rewrite_failure_mode": "fallback",
@@ -130,8 +130,8 @@ def normalize_task_data(data):
         if key == "ai_rewrite_failure_mode" and value not in ("fallback", "skip"):
             value = "fallback"
 
-        if key == "ai_prompt_mode" and value not in ("fixed", "auto"):
-            value = "fixed"
+        if key == "ai_prompt_mode" and value not in ("fixed", "auto", "routed"):
+            value = default
 
         if key == "ai_rewrite_provider" and value not in ("grok", "deepseek"):
             value = "grok"

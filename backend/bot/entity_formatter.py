@@ -3,6 +3,7 @@ from difflib import SequenceMatcher
 from html import escape, unescape
 import re
 
+from bot import grok_contacts
 from bot.logger import logger
 from bot.link_rules import (
     ACTION_DELETE,
@@ -467,6 +468,8 @@ def _source_keys(message):
 
 def resolve_link_action(task, target, rules, url, source_keys=()):
     rule_key, parsed = get_rule_key_for_url(url, task, target, source_keys)
+    if parsed.get("kind") != "message_link" and grok_contacts.enabled(task) and grok_contacts.is_contact_link(url):
+        return ACTION_DELETE, "", rule_key
     if "unmatched_action" in rules:
         if rule_key == "source_message_link":
             mapped = find_target_message_url(task, parsed["message_id"], target)
@@ -678,6 +681,8 @@ def should_suppress_source_link_restore(item, task, contact_rule_config=None):
     )
     line_text = str(item.get("line_text") or "")
 
+    if grok_contacts.enabled(task) and grok_contacts.is_contact_link(item.get("url")):
+        return True
     if should_remove_line(line_text, contact_rule_config):
         return True
 

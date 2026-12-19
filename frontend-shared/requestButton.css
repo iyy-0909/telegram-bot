@@ -1,5 +1,22 @@
+/* Element Plus applies both the disabled palette and a mask while waiting.
+   Keep the spinner legible against the button's normal background. */
+.el-button.is-loading.is-disabled[aria-busy="true"] {
+  color: var(--el-button-text-color);
+  background-color: var(--el-button-bg-color);
+  border-color: var(--el-button-border-color);
+  cursor: progress;
+  pointer-events: auto;
+}
+.el-button.is-loading[aria-busy="true"]::before {
+  background: transparent;
+}
+.el-button.is-loading[aria-busy="true"] > span > .el-icon {
+  display: none;
+}
 .request-button-spinner {
   display: inline-block;
+  flex-shrink: 0;
+  box-sizing: border-box;
   width: 1em;
   height: 1em;
   margin-right: 6px;
@@ -11,4 +28,5 @@
 @keyframes request-button-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .request-button-spinner { animation-duration: 2s; }
+  .el-button[aria-busy="true"] > .is-loading { animation-duration: 2s; }
 }

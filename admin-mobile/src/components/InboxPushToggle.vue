@@ -6,7 +6,7 @@
         :disabled="busy || !!unavailable || blocked || !publicKey" aria-label="本机私信通知" @change="toggle" />
     </div>
     <small v-if="error || hint" role="status">{{ error || hint }}
-      <el-button v-if="error && !busy" link type="primary" @click="refresh">重试</el-button>
+      <request-button v-if="error" link type="primary" :loading="busy" @click="refresh">重试</request-button>
     </small>
   </div>
 </template>
@@ -26,11 +26,11 @@ const hint = computed(() => unavailable || (blocked.value ? "通知已被阻止�
 async function refresh() {
   if (unavailable || busy.value) return
   busy.value = true
-  error.value = ""
   try {
     blocked.value = Notification.permission === "denied"
     const sub = await localSubscription()
     const { data } = await pushStatus(props.accountId, sub?.endpoint || "")
+    error.value = ""
     publicKey.value = data.public_key
     enabled.value = !!(data.enabled && sub && Notification.permission === "granted")
     emit("endpoint", enabled.value ? sub.endpoint : "")

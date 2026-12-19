@@ -9,21 +9,21 @@
         <strong>消息 {{ i + 1 }}</strong>
         <div class="tools">
           <el-tooltip :content="item.media ? '更换附件' : '添加附件'" placement="top">
-            <el-button :icon="Paperclip" :loading="item.uploading" :disabled="locked || !accountId"
+            <request-button :icon="Paperclip" :loading="item.uploading" :disabled="locked || !accountId"
                        :aria-label="item.media ? '更换附件' : '添加附件'" @click="pick(item)">
               {{ item.uploading ? "上传中" : item.media ? "更换" : "附件" }}
-            </el-button>
+            </request-button>
           </el-tooltip>
-          <el-button :icon="ArrowUp" title="上移" aria-label="上移" :disabled="locked || !i" @click="move(i, -1)" />
-          <el-button :icon="ArrowDown" title="下移" aria-label="下移" :disabled="locked || i === items.length - 1" @click="move(i, 1)" />
-          <el-button :icon="Delete" title="删除消息" aria-label="删除消息" type="danger" plain
+          <request-button :icon="ArrowUp" title="上移" aria-label="上移" :disabled="locked || !i" @click="move(i, -1)" />
+          <request-button :icon="ArrowDown" title="下移" aria-label="下移" :disabled="locked || i === items.length - 1" @click="move(i, 1)" />
+          <request-button :icon="Delete" title="删除消息" aria-label="删除消息" type="danger" plain
                      :disabled="locked || items.length === 1" @click="remove(item, i)" />
         </div>
       </div>
       <div v-if="item.media" class="attached">
         <el-icon><Document /></el-icon>
         <span>{{ item.media.name }}</span>
-        <el-button text :icon="Close" aria-label="移除附件" title="移除附件" :disabled="locked" @click="remove(item, i, true)" />
+        <request-button text :icon="Close" aria-label="移除附件" title="移除附件" :disabled="locked" @click="remove(item, i, true)" />
       </div>
       <el-input v-model="item.text" type="textarea" :disabled="saving" :rows="2"
                 :aria-label="'消息 ' + (i + 1) + ' 文字'" maxlength="4096"
@@ -31,12 +31,12 @@
                 :placeholder="item.media ? '附件说明（选填，最多 1024 个字符）' : '填写问候文字，例如：您好，很高兴为您服务！'" />
       <div v-if="!item.uploading && (item.error || item.touched || showErrors) && greetingError(item)" role="alert" class="item-error">
         {{ greetingError(item) }}
-        <el-button v-if="item.error" link type="primary" @click="item.error = ''">取消本次上传</el-button>
+        <request-button v-if="item.error" link type="primary" @click="item.error = ''">取消本次上传</request-button>
       </div>
     </section>
     <div class="greeting-footer">
-      <el-button type="primary" plain :icon="Plus" :disabled="locked || items.length >= MAX_GREETINGS"
-                 @click="items.push({ text: '', media: null })">添加消息</el-button>
+      <request-button type="primary" plain :icon="Plus" :disabled="locked || items.length >= MAX_GREETINGS"
+                 @click="items.push({ text: '', media: null })">添加消息</request-button>
       <span>{{ accountId ? "图片、视频、音频或文件，每条 1 个，最大 50 MB" : "添加账号后可上传附件" }}</span>
     </div>
     <input ref="picker" type="file" hidden @change="uploadFile" />

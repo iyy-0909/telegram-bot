@@ -3,11 +3,11 @@
     <div class="common-rules-header">
       <div>
         <h2 id="common-rules-title">通用改写规则</h2>
-        <p>联系方式、链接、事实和排版要求只维护一处，统一用于当前账号的固定改写、自动改写和文案试写。</p>
+        <p>固定提示词和分类模板使用这里的规则。Grok 自动判断力度时使用独立提示词，仅沿用这里的原词保护清单。</p>
       </div>
       <request-button :loading="loading" :disabled="!loaded || forbidden" @click="openEditor">编辑通用规则</request-button>
     </div>
-    <el-skeleton v-if="loading && !loaded" :rows="2" animated />
+    <el-skeleton v-if="loading && !loaded && !loadError" :rows="2" animated />
     <div v-else-if="loadError" class="common-rules-feedback" role="status">
       <el-alert :title="loadError" type="error" :closable="false" show-icon />
       <request-button :loading="loading" @click="loadRules">重新加载规则</request-button>
@@ -27,10 +27,10 @@
       :close-on-press-escape="!saving"
       :show-close="!saving"
     >
-      <p class="common-rules-help">保存后应用于当前账号的所有 AI 改写。每套提示词只需填写对应文案的风格和分类要求。</p>
+      <p class="common-rules-help">Grok 自动模式仅使用以“原词保护：”开头的清单，多个词用 | 分隔。</p>
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" :disabled="saving" @submit.prevent="saveRules">
         <el-form-item label="通用规则内容" prop="content">
-          <el-input v-model="form.content" type="textarea" :rows="14" maxlength="20000" show-word-limit placeholder="填写所有改写共用的保留、事实和排版规则" />
+          <el-input v-model="form.content" type="textarea" :rows="14" maxlength="20000" show-word-limit placeholder="填写保留、事实和排版规则" />
         </el-form-item>
         <el-alert v-if="saveError" :title="saveError" type="error" :closable="false" show-icon />
       </el-form>
@@ -82,11 +82,11 @@ async function loadRules() {
   const generation = getAuthGeneration()
   loading.value = true
   saved.value = false
-  loadError.value = ""
   try {
     const response = await getAiCommonRules()
     if (!active || !isAuthGenerationCurrent(generation)) return
     savedContent.value = response.data?.content || ""
+    loadError.value = ""
     loaded.value = true
     forbidden.value = false
   } catch (error) {

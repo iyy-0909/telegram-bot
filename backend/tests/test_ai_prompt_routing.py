@@ -386,7 +386,10 @@ class AnalysisValidationTests(unittest.TestCase):
         from pydantic import ValidationError
         for schema in (CloneTaskCreate, ListenerTaskCreate):
             model = schema(name="测试", source_channel="@source", target_channels="[]")
-            self.assertEqual(model.ai_prompt_mode, "fixed")
+            self.assertEqual(model.ai_prompt_mode, "auto")
+            self.assertEqual(model.ai_rewrite_provider, "grok")
+            self.assertEqual(model.ai_rewrite_ratio, 70)
+            self.assertFalse(model.ai_rewrite_enabled)
         for schema in (CloneTaskUpdate, ListenerTaskUpdate):
             self.assertNotIn("ai_prompt_mode", schema(name="更新").dict(exclude_unset=True))
             self.assertEqual(schema(ai_prompt_mode="auto").ai_prompt_mode, "auto")
@@ -449,12 +452,18 @@ class PromptPersistenceTests(unittest.TestCase):
         with patch.object(crud_clone, "SessionLocal", self.sessions), patch.object(crud_listener, "SessionLocal", self.sessions), tenant_scope(1):
             for crud, create, update in [(crud_clone, crud_clone.create_clone_task, crud_clone.update_clone_task),
                                          (crud_listener, crud_listener.create_listener_task, crud_listener.update_listener_task)]:
-                created = create({"name": "自动任务", "source_channel": "@source", "target_channels": "[]", "account_id": 1, "owner_user_id": 1, "ai_prompt_mode": "auto"})
+                created = create({"name": "自动任务", "source_channel": "@source", "target_channels": "[]", "account_id": 1, "owner_user_id": 1})
                 self.assertEqual(created.ai_prompt_mode, "auto")
+                self.assertEqual(created.ai_rewrite_provider, "grok")
+                self.assertEqual(created.ai_rewrite_ratio, 70)
                 updated = update(created.id, {"name": "更名任务"})
                 self.assertEqual(updated.ai_prompt_mode, "auto")
-                updated = update(created.id, {"ai_prompt_mode": "fixed"})
+                update(created.id, {"ai_prompt_mode": "fixed", "ai_rewrite_ratio": 0,
+                                    "ai_rewrite_provider": "deepseek"})
+                updated = update(created.id, {"name": "保留手动选择"})
                 self.assertEqual(updated.ai_prompt_mode, "fixed")
+                self.assertEqual(updated.ai_rewrite_ratio, 0)
+                self.assertEqual(updated.ai_rewrite_provider, "deepseek")
 
     def test_migration_backs_up_existing_rows_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:

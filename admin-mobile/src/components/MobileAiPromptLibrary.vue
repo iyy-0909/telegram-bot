@@ -77,10 +77,10 @@ let active = true
 async function load() {
   if (loading.value || busy.value) return
   loading.value = true
-  error.value = ""
   try {
     const { data } = await aiPromptsApi.getAiPrompts()
     prompts.value = data || []
+    error.value = ""
     forbidden.value = false
   } catch (err) {
     if (!active || isCanceledRequest(err)) return

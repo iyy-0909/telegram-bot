@@ -38,7 +38,7 @@
 
     <el-checkbox v-if="status === 'pending' && !keyword.trim()" v-model="grouped" @change="loadAlerts">合并同类告警，显示最新详情</el-checkbox>
     <el-alert v-if="error" type="error" show-icon :closable="false" :title="error">
-      <request-button link type="primary" @click="loadAlerts">重新加载</request-button>
+      <request-button link type="primary" :loading="loading" @click="loadAlerts">重新加载</request-button>
     </el-alert>
 
     <div v-else v-loading="loading" class="alert-list">
@@ -139,7 +139,6 @@ async function loadAlerts(keepPage) {
   const id = ++requestId
   if (keepPage !== true) page.value = 1
   loading.value = true
-  error.value = ""
   try {
     const response = await getControlAlerts({
       status: status.value, q: keyword.value, grouped: grouped.value, limit: pageSize, offset: (page.value - 1) * pageSize,
@@ -147,6 +146,7 @@ async function loadAlerts(keepPage) {
     if (id !== requestId) return
     total.value = response.data?.total || 0
     items.value = response.data?.items || []
+    error.value = ""
     stats.value = response.data?.stats || {}
   } catch (requestError) {
     if (id !== requestId) return
@@ -174,7 +174,7 @@ function taskType(item) {
 
 function openTask(item) {
   const type = taskType(item)
-  if (type) emit("open-task", { alert: item, taskType: type })
+  if (type) return emit("open-task", { alert: item, taskType: type })
 }
 
 async function acknowledge(item) {

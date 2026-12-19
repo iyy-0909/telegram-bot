@@ -654,9 +654,9 @@ async function openSubmissionHistory(row) {
 async function loadSubmissionHistory() {
   if (!historySubmission.value?.id) return
   historyLoading.value = true
-  historyError.value = ""
   try {
     submissionHistory.value = (await getSearchBotSubmissionHistory(historySubmission.value.id)).data?.events || []
+    historyError.value = ""
   } catch (error) {
     historyError.value = readError(error, "加载提交状态历史失败")
   } finally {

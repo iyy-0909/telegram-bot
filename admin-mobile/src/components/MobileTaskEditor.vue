@@ -23,12 +23,12 @@
         <p class="hint">{{ form.ai_rewrite_enabled ? "先清洗原文，再改写并追加内容模板。" : "当前任务不调用 AI。开启后可选择提示词、改写比例和模型。" }}</p>
         <template v-if="form.ai_rewrite_enabled">
           <el-form-item label="改写提示词">
-            <el-skeleton v-if="loading" animated :rows="2" />
+            <el-skeleton v-if="loading && !promptError" animated :rows="2" />
             <div v-else-if="promptError" class="prompt-error">
               <el-alert type="warning" :closable="false" :title="promptError" />
               <request-button text type="primary" @click="loadPrompts">重新加载提示词</request-button>
             </div>
-            <AiPromptSelect v-else v-model="form.ai_prompt_template_id" v-model:mode="form.ai_prompt_mode"
+            <AiPromptSelect :provider="form.ai_rewrite_provider" v-else v-model="form.ai_prompt_template_id" v-model:mode="form.ai_prompt_mode"
               v-model:legacy="form.ai_rewrite_prompt" :prompts="prompts" />
           </el-form-item>
           <el-form-item label="模型供应商">
@@ -37,7 +37,7 @@
               <el-option label="DeepSeek" value="deepseek" />
             </el-select>
           </el-form-item>
-          <el-form-item label="改写比例">
+          <el-form-item v-if="!usesAdaptiveGrok(form.ai_rewrite_provider, form.ai_prompt_mode)" label="改写比例">
             <AiRewriteRatioField v-model="form.ai_rewrite_ratio" :provider="form.ai_rewrite_provider" />
           </el-form-item>
           <el-form-item label="模型名称（可选）">
@@ -87,7 +87,7 @@
     </footer>
     <el-drawer v-model="picker" title="选择目标频道" direction="btt" append-to-body size="74%" class="task-channel-picker">
       <el-input v-model="query" clearable class="channel-search" placeholder="搜索频道名、用户名或 ID" aria-label="搜索目标频道" />
-      <el-skeleton v-if="channelLoading" :rows="5" animated />
+      <el-skeleton v-if="channelLoading && !channelError" :rows="5" animated />
       <div v-else-if="channelError">
         <el-alert type="error" :title="channelError" :closable="false" />
         <request-button text type="primary" @click="loadChannels">重新加载</request-button>
@@ -107,6 +107,7 @@
 </template>
 
 <script setup>
+import { usesAdaptiveGrok } from "../../../frontend-shared/aiContentTypes.mjs"
 import { computed, nextTick, onMounted, ref } from "vue"
 import { ElMessage } from "element-plus"
 import AiRewriteRatioField from "../../../frontend-shared/AiRewriteRatioField.vue"
@@ -179,9 +180,9 @@ function submit() {
 async function loadPrompts() {
   if (loading.value) return
   loading.value = true
-  promptError.value = ""
   try {
     prompts.value = (await getAiPrompts()).data || []
+    promptError.value = ""
   } catch (error) {
     if (!isCanceledRequest(error)) promptError.value = getErrorMessage(error, "提示词加载失败，已保留原选择")
   } finally {
@@ -209,11 +210,11 @@ const options = computed(() => {
 })
 async function loadChannels() {
   if (channelLoading.value) return
-  channelError.value = ""
   channelLoading.value = true
   try {
     const { data } = await getMyChannels()
     channels.value = Array.isArray(data) ? data : data?.items || []
+    channelError.value = ""
   } catch (error) {
     if (!isCanceledRequest(error)) channelError.value = getErrorMessage(error, "频道加载失败")
   } finally {

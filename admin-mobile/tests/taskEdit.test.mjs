@@ -7,7 +7,10 @@ const form = { source_channel: "@source", target_channels: '["@target"]', accoun
 test("new tasks follow the default provider, existing tasks retain zero and legacy prompts", () => {
   const defaults = taskAiValues({}, "deepseek")
   assert.equal(defaults.ai_rewrite_provider, "deepseek")
-  assert.equal(defaults.ai_prompt_mode, "fixed")
+  assert.equal(defaults.ai_prompt_mode, "auto")
+  assert.equal(taskAiValues({}).ai_rewrite_provider, "grok")
+  assert.equal(taskAiValues({ id: 1 }).ai_prompt_mode, "fixed")
+  assert.equal(taskAiValues({ ai_prompt_mode: "fixed" }).ai_prompt_mode, "fixed")
   assert.equal(defaults.ai_rewrite_ratio, 70)
   const values = taskAiValues({
     ai_rewrite_provider: "grok", ai_rewrite_ratio: 0, ai_prompt_mode: "auto",

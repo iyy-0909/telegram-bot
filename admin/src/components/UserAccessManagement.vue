@@ -15,7 +15,7 @@
       </el-tab-pane>
     </el-tabs>
     <el-alert v-if="requestError" type="error" :title="requestError" show-icon :closable="false" />
-    <PlanReviews v-if="tab === 'requests'" :rows="requests" :loading="loading" @reviewed="onReviewed" />
+    <PlanReviews v-if="tab === 'requests'" :rows="requests" :loading="loading" :request-actions="{ reviewed: onReviewed }" />
 
     <div v-else class="table-panel">
       <div class="filters">
@@ -36,7 +36,7 @@
 
       <el-alert v-if="loadError" type="error" show-icon :closable="false" class="load-error">
         <template #title>{{ loadError }}</template>
-        <request-button link type="primary" @click="loadData">重新加载</request-button>
+        <request-button link type="primary" :loading="loading" @click="loadData">重新加载</request-button>
       </el-alert>
 
       <el-table v-else v-loading="loading" :data="pagedUsers" border height="500" row-key="id" empty-text="当前筛选条件下没有账号。">
@@ -256,13 +256,13 @@ async function onReviewed(item) {
 async function loadData() {
   if (loading.value) return
   loading.value = true
-  loadError.value = ""
   const applications = loadRequests()
   try {
     const [usersResponse, catalogResponse] = await Promise.all([getAdminUsers(), getFeatureCatalog()])
     users.value = normalizeList(usersResponse.data, ["items", "users"])
     const receivedPlans = normalizeList(catalogResponse.data, ["plans"])
     plans.value = receivedPlans.length ? receivedPlans : FALLBACK_PLANS
+    loadError.value = ""
   } catch (error) {
     loadError.value = readError(error, "加载后台管理数据失败")
   } finally {

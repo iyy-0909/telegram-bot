@@ -30,7 +30,7 @@
         <div class="meta">{{ phone(row) }} · Session {{ row.has_session_path ? '已配置' : '未配置' }}</div>
         <div class="meta">自动回复 · {{ replies(row) }}</div>
         <div v-if="row.remark" class="meta">{{ row.remark }}</div>
-        <AccountActions :row="row" :action="emit" @phrases="phraseAccountId = row.id" />
+        <AccountActions :row="row" :action="emit" :phrases-loading="phraseAccountId === row.id && !!phraseDrawer?.busy" @phrases="phraseAccountId = row.id" />
       </article>
     </div>
     <el-table v-else
@@ -101,11 +101,11 @@
 
       <el-table-column label="账号操作" width="264">
         <template #default="{ row }">
-          <AccountActions :row="row" :action="emit" @phrases="phraseAccountId = row.id" />
+          <AccountActions :row="row" :action="emit" :phrases-loading="phraseAccountId === row.id && !!phraseDrawer?.busy" @phrases="phraseAccountId = row.id" />
         </template>
       </el-table-column>
     </el-table>
-    <ReplyPhraseDrawer v-if="phraseAccount" :key="phraseAccount.id" :account-id="phraseAccount.id"
+    <ReplyPhraseDrawer ref="phraseDrawer" v-if="phraseAccount" :key="phraseAccount.id" :account-id="phraseAccount.id"
       :account-label="(phraseAccount.name || formatUsername(phraseAccount.username)) + ' · #' + phraseAccount.id"
       :api="phraseApi" @closed="phraseAccountId = null" />
   </el-card>
@@ -148,6 +148,7 @@ const rawEmit = defineEmits([
 ])
 const emit = useRequestEmit(rawEmit, props)
 const keyword = ref("")
+const phraseDrawer = ref(null)
 const phraseAccountId = ref(null)
 const phraseAccount = computed(() => props.accounts.find(row => row.id === phraseAccountId.value))
 const phraseApi = { getInboxPreferences, saveInboxPreferences, uploadPhraseMedia }

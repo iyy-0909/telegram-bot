@@ -13,7 +13,7 @@ export function taskAiValues(task, defaultProvider = "grok") {
     ai_rewrite_model: String(task.ai_rewrite_model || "").trim(),
     ai_rewrite_prompt: task.ai_rewrite_prompt || "",
     ai_prompt_template_id: Number.isInteger(id) && id > 0 ? id : null,
-    ai_prompt_mode: task.ai_prompt_mode === "auto" ? "auto" : "fixed",
+    ai_prompt_mode: task.ai_prompt_mode ?? (task.id ? "fixed" : "auto"),
     ai_rewrite_max_chars: bounded(task.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: bounded(task.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: task.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",

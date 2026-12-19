@@ -10,3 +10,11 @@ export const aiContentTypes = [
 export function contentTypeLabel(value) {
   return aiContentTypes.find((item) => item.value === value)?.label || "仅固定选择"
 }
+
+export function normalizePromptMode(mode) {
+  return mode === "auto" || mode === "routed" ? mode : "fixed"
+}
+
+export function usesAdaptiveGrok(provider, mode) {
+  return provider === "grok" && mode === "auto"
+}

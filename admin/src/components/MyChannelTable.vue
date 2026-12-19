@@ -1,6 +1,6 @@
 <template>
   <div class="page">
-    <ManagedChannelSyncDialog v-model:visible="managedSyncVisible" @changed="refreshManagedChannels" />
+    <ManagedChannelSyncDialog ref="managedSync" v-model:visible="managedSyncVisible" :request-actions="{ changed: refreshManagedChannels }" />
     <el-tabs v-model="currentTab" class="channel-tabs">
       <el-tab-pane v-for="tab in channelTabs" :key="tab.name" :name="tab.name" :label="tab.label">
         <div v-if="currentTab === tab.name" class="toolbar">
@@ -58,7 +58,7 @@
               <el-icon><Connection /></el-icon>
               批量检测 ({{ filteredChannels.length }})
             </request-button>
-            <el-button v-if="!disabledTab" @click="managedSyncVisible = true">同步账号频道</el-button>
+            <request-button v-if="!disabledTab" @click="openManagedSync">同步账号频道</request-button>
             <request-button v-if="!disabledTab" type="primary" @click="openCreate">
               <el-icon><Plus /></el-icon>
               新增频道
@@ -87,7 +87,7 @@
                     {{ activityLabels[row.update_status] || activityLabels.unknown }}
                   </span>
                 </el-tooltip>
-                <ChannelTaskLink :channel="row" @open="openChannelSubmissionStatus(row, 'running')" />
+                <ChannelTaskLink :channel="row" :open="() => openChannelSubmissionStatus(row, 'running')" />
               </div>
               <div v-if="row.collected_bots?.length" class="channel-card__collections">
                 <div class="channel-card__pair channel-card__label">
@@ -253,7 +253,7 @@
         <el-tab-pane label="关联任务" name="tasks" />
       </el-tabs>
       <div v-if="detailTab === 'tasks'">
-        <el-skeleton v-if="taskLoading" :rows="3" animated aria-label="正在加载关联任务" />
+        <el-skeleton v-if="taskLoading && !taskLoadError" :rows="3" animated aria-label="正在加载关联任务" />
         <div v-else-if="taskLoadError" class="task-entry">
           <el-alert type="error" :title="taskLoadError" :closable="false" />
           <request-button @click="loadDetailTab('tasks')">重试</request-button>
@@ -431,7 +431,7 @@
         </el-descriptions-item>
         <el-descriptions-item v-if="editing?.id" label="收录审核信息" :span="2">
           <p class="activity-help">以下为只读信息，展示各次提交记录的当前审核结果。</p>
-          <div v-if="editReviewLoading" role="status">正在加载收录审核信息…</div>
+          <div v-if="editReviewLoading && !editReviewError" role="status">正在加载收录审核信息…</div>
           <div v-else-if="editReviewError" role="alert">
             <el-alert :title="editReviewError" type="error" :closable="false" show-icon />
             <request-button text type="primary" @click="loadEditReviews(editing.id)">重新加载</request-button>
@@ -616,6 +616,11 @@ const currentTab = computed({
 const channels = ref([])
 const managedAccounts = ref([])
 const managedSyncVisible = ref(false)
+const managedSync = ref(null)
+function openManagedSync() {
+  managedSyncVisible.value = true
+  return managedSync.value.open()
+}
 const cloneChannels = ref([])
 const dialogVisible = ref(false)
 const cloneDialogVisible = ref(false)
@@ -803,6 +808,7 @@ function openChannelSubmit(row, bot = null) {
 }
 
 function openChannelSubmissionStatus(row, scope = "all") {
+  taskLoadError.value = submissionLoadError.value = ""
   taskKeyword.value = ""
   taskScope.value = scope
   detailTab.value = scope === "running" ? "tasks" : "submissions"
@@ -820,14 +826,15 @@ async function loadDetailTab(tab) {
   const tasks = tab === "tasks"
   taskLoading.value = tasks
   submissionStatusLoading.value = !tasks
-  taskLoadError.value = submissionLoadError.value = ""
   try {
     const { data } = tasks ? await getChannelOverview(row.id) : await getSearchBotSubmissions({ my_channel_id: row.id })
     if (request !== detailRequest) return
     if (tasks) {
+      taskLoadError.value = ""
       overview.value = data
       row.running_task_count = data.permissions.listener_tasks || data.permissions.clone_tasks ? runningTasks.value.length : null
     } else {
+      submissionLoadError.value = ""
       channelSubmissionRows.value = data.items || []
     }
   } catch (error) {
@@ -991,6 +998,7 @@ function openCreate() {
 
 function openEdit(row) {
   editing.value = row
+  editReviewError.value = ""
   Object.assign(form, {
     title: row.title || "",
     username: row.username || "",
@@ -1011,11 +1019,12 @@ function openEdit(row) {
 async function loadEditReviews(channelId) {
   const request = ++editReviewRequest
   editReviewRows.value = []
-  editReviewError.value = ""
   editReviewLoading.value = true
   try {
     const res = await getSearchBotSubmissions({ my_channel_id: channelId })
-    if (request === editReviewRequest) editReviewRows.value = res.data.items || []
+    if (request !== editReviewRequest) return
+    editReviewRows.value = res.data.items || []
+    editReviewError.value = ""
   } catch (error) {
     if (request === editReviewRequest) editReviewError.value = readError(error, "加载收录审核信息失败")
   } finally {

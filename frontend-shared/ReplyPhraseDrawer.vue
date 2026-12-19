@@ -9,7 +9,7 @@
       </div>
     </template>
     <slot v-if="!conversation" />
-    <div v-if="busy" role="status" class="loading">
+    <div v-if="busy && !error" role="status" class="loading">
       <span>正在读取常用语…</span>
       <el-skeleton animated :rows="3" />
     </div>
@@ -109,9 +109,9 @@ function hydrate(data) {
 }
 async function load() {
   busy.value = true
-  error.value = ""
   try {
     const { data } = await props.api.getInboxPreferences(props.accountId)
+    error.value = ""
     hydrate(data)
   } catch (e) {
     error.value = showError(e, "常用语加载失败，请重新加载")
@@ -119,6 +119,7 @@ async function load() {
     busy.value = false
   }
 }
+defineExpose({ busy })
 onMounted(load)
 
 async function beforeClose(done) {

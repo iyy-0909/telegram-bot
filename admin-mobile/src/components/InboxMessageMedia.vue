@@ -2,7 +2,7 @@
   <div ref="container" class="message-media">
     <div v-if="error" role="status" class="media-state">
       {{ error }}
-      <el-button v-if="retryable" link type="primary" @click="load">重试</el-button>
+      <request-button v-if="retryable" link type="primary" @click="load">重试</request-button>
     </div>
     <div v-else-if="unsupported" class="media-state">
       <strong>{{ message.media_name || "附件" }}</strong>
@@ -78,7 +78,6 @@ async function detectMedia(blob) {
 
 async function load() {
   if (request) return
-  error.value = ""
   const m = props.message
   const suffix = (m.media_name || "").toLowerCase().split(".").pop()
   const tagTypes = { photo: "image/jpeg", video: "video/mp4", animation: "video/mp4", voice: "audio/ogg", audio: "audio/mpeg" }
@@ -94,6 +93,7 @@ async function load() {
   try {
     const response = await getAccountPrivateMessageMedia(props.accountId, props.peerId, m.id, controller.signal)
     const blob = response.data
+    error.value = ""
     if (!format) {
       [format, mime] = previewType(await detectMedia(blob))
     }

@@ -70,7 +70,7 @@ class GrokOpenRouterTests(unittest.IsolatedAsyncioTestCase):
             response({"segments": [{"id": 1, "text": REWRITTEN.replace("20元", "30元")}]}),
             response({"segments": [{"id": 1, "text": REWRITTEN}]}),
         ]
-        result = await server.api_ai_rewrite_preview(server.AiRewritePreview(provider="grok", text=SOURCE))
+        result = await server.api_ai_rewrite_preview(server.AiRewritePreview(provider="grok", prompt_mode="routed", text=SOURCE))
         self.check_requests(3)
         self.assertFalse(result["analysis_fallback"])
         self.assertTrue(result["rewrite_retried"])
@@ -101,7 +101,7 @@ class GrokOpenRouterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_provider_error_after_http_success_does_not_return_content(self):
         self.post.side_effect = [response(ANALYSIS), response(body={"error": {"message": FAKE_KEY}})]
-        result = await server.api_ai_rewrite_preview(server.AiRewritePreview(text=SOURCE))
+        result = await server.api_ai_rewrite_preview(server.AiRewritePreview(prompt_mode="routed", text=SOURCE))
         self.check_requests(2)
         self.assertEqual(result["rewrite_status"], "failed")
         self.assertNotIn(FAKE_KEY, str(result))
@@ -119,7 +119,7 @@ class GrokOpenRouterTests(unittest.IsolatedAsyncioTestCase):
                 grok_api_key="native-placeholder", grok_model="x-ai/grok-4.6",
             ))
             self.post.return_value = response(status=401)
-            result = await server.api_ai_rewrite_preview(server.AiRewritePreview(text=SOURCE))
+            result = await server.api_ai_rewrite_preview(server.AiRewritePreview(prompt_mode="routed", text=SOURCE))
             self.assertTrue(result["analysis_fallback"])
             self.assertEqual(self.post.call_count, 2)
             self.assertEqual(self.post.call_args.args[0], "https://native.invalid/chat")

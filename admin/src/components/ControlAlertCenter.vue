@@ -81,7 +81,7 @@
       </el-checkbox>
       <el-alert v-if="loadError" type="error" show-icon :closable="false" class="load-error">
         <template #title>{{ loadError }}</template>
-        <request-button link type="primary" @click="loadAlerts">重新加载</request-button>
+        <request-button link type="primary" :loading="loading" @click="loadAlerts">重新加载</request-button>
       </el-alert>
 
       <el-table
@@ -232,7 +232,6 @@ function errorText(error, fallback) {
 async function loadAlerts() {
   const id = ++requestId
   loading.value = true
-  loadError.value = ""
   try {
     const response = await getControlAlerts({
       ...filters,
@@ -241,6 +240,7 @@ async function loadAlerts() {
     })
     if (id !== requestId) return
     alerts.value = response.data?.items || []
+    loadError.value = ""
     stats.value = response.data?.stats || {}
     total.value = Number(response.data?.total || 0)
   } catch (error) {

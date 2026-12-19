@@ -10,12 +10,13 @@ import threading
 
 import aiohttp
 
+from bot import grok_contacts
 from bot.ai_rewrite_depth import (
-    adapt_grok_defaults, grok_fragments, grok_ratio_directive, required_terms,
+    grok_fragments, grok_ratio_directive, required_terms,
     validate_grok_depth, validate_grok_details,
 )
 from bot.logger import logger
-from db.crud_settings import DEFAULT_AI_REWRITE_PROMPT
+from db.crud_settings import DEFAULT_AI_REWRITE_PROMPT, adapt_builtin_prompts
 
 
 DEFAULT_PROMPT = DEFAULT_AI_REWRITE_PROMPT
@@ -632,8 +633,7 @@ def build_common_rewrite_rules(task, max_chars, *, grok=False):
     content = get_ai_common_rewrite_rules(
         owner_user_id=getattr(task, "owner_user_id", None),
     )
-    if grok:
-        content = adapt_grok_defaults(content)
+    content = adapt_builtin_prompts(content, grok=grok)
     values = {
         "max_chars": str(max_chars),
         "rewrite_ratio": str(normalize_rewrite_ratio(task)),
@@ -660,8 +660,7 @@ def build_prompt(task, text, layout=None, *, grok=None, common_rules=None):
         getattr(task, "ai_rewrite_prompt", ""),
         owner_user_id=getattr(task, "owner_user_id", None),
     ) or DEFAULT_PROMPT
-    if grok:
-        template = adapt_grok_defaults(template)
+    template = adapt_builtin_prompts(template, grok=grok)
     common_rules = common_rules or build_common_rewrite_rules(task, max_chars, grok=grok)
     prompt = (
         template
@@ -765,7 +764,7 @@ class _OutputTooLong(ValueError):
     pass
 
 
-def _checked_fixed_output(source, raw, max_chars, ratio, *, grok, terms):
+def _checked_output(source, raw, max_chars, ratio, *, grok, terms):
     from bot.ai_prompt_routing import _expression_fingerprint, validate_rewrite
 
     if not isinstance(raw, str):
@@ -800,6 +799,11 @@ async def rewrite_text(task, text, *, details=None):
         return text, None
 
     provider_name = resolve_rewrite_provider(task)
+    cleanup = provider_name == "grok" and getattr(task, "remove_contact_lines", False)
+    if cleanup:
+        text = grok_contacts.clean_source(text)
+        if not text:
+            return "", None
     provider = PROVIDERS.get(provider_name)
     if not provider:
         return text, "不支持的 AI 供应商"
@@ -822,11 +826,15 @@ async def rewrite_text(task, text, *, details=None):
         api_url, model_name = resolve_chat_target(provider_name, api_key, model_name)
     except ValueError as exc:
         return text, str(exc)
-    if getattr(task, "ai_prompt_mode", "fixed") == "auto":
+    mode = getattr(task, "ai_prompt_mode", "fixed")
+    if mode in ("auto", "routed"):
         from bot.ai_prompt_routing import rewrite_automatically
         async def request(payload):
             return await _request_completion(api_url, api_key, payload)
         try:
+            if provider_name == "grok" and mode == "auto":
+                from bot.grok_adaptive import rewrite_adaptively
+                return await rewrite_adaptively(task, text, model_name, request, details)
             return await rewrite_automatically(
                 task, text, model_name, request, details,
                 grok=provider_name == "grok",
@@ -852,6 +860,8 @@ async def rewrite_text(task, text, *, details=None):
                 "\n\n【纠正上次改写】" + correction +
                 "。请重新依据原文和指定比例完成改写，保留所有敏感原词、收费项目和条件、完整地址与联系方式。只返回完整正文。"
             )
+        if cleanup:
+            payload["messages"].insert(0, {"role": "system", "content": grok_contacts.CLEANUP_RULE})
         if details is not None:
             details.update(rewrite_attempts=attempt + 1, rewrite_retried=bool(attempt),
                            rewrite_prompt=message["content"])
@@ -868,7 +878,9 @@ async def rewrite_text(task, text, *, details=None):
                 break
             return text, f"{provider_name} 请求失败（{error}）"
         try:
-            candidate = _checked_fixed_output(text, raw, max_chars, ratio, grok=grok, terms=terms)
+            candidate = _checked_output(text, raw, max_chars, ratio, grok=grok, terms=terms)
+            if cleanup:
+                grok_contacts.validate_clean_output(candidate)
         except ValueError as exc:
             if best and (grok or not isinstance(exc, _OutputTooLong)):
                 break

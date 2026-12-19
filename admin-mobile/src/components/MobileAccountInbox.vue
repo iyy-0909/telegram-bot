@@ -75,10 +75,9 @@
         <el-button link type="primary" @click="resetFilters">查看全部私信</el-button>
       </div>
       <div v-else-if="peers.length" class="peer-list" aria-label="私信联系人列表">
-        <button
+        <request-button native
           v-for="peer in visiblePeers"
           :key="peer.id"
-          type="button"
           class="peer-row"
           @click="openPeer(peer)"
         >
@@ -94,7 +93,7 @@
               <el-badge v-if="peer.unread_count" :value="peer.unread_count" class="peer-unread" />
             </span>
           </span>
-        </button>
+        </request-button>
       </div>
     </template>
 
@@ -191,6 +190,7 @@
 </template>
 
 <script setup>
+import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import { Check, Close, Loading, MagicStick, Paperclip, Promotion, Refresh, Search } from "@element-plus/icons-vue"
@@ -211,12 +211,14 @@ import {
 import { getErrorMessage } from "../api/client"
 
 const props = defineProps({
+  requestActions: { type: Object, default: () => ({}) },
   accounts: { type: Array, default: () => [] },
   initialAccountId: Number,
   accountsLoading: Boolean,
   drafts: { type: Map, required: true },
 })
-const emit = defineEmits(["conversation-change", "account-change", "reload-accounts"])
+const rawEmit = defineEmits(["conversation-change", "account-change", "reload-accounts"])
+const emit = useRequestEmit(rawEmit, props)
 
 const enabledAccounts = computed(() => props.accounts.filter((account) => account.enabled))
 const selectedAccountId = ref(props.initialAccountId)

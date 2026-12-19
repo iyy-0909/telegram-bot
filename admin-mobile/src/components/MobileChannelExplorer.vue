@@ -32,17 +32,16 @@
         >{{ item.label }}</button>
       </div>
 
-      <div v-if="loading" class="channel-list-loading" role="status" aria-label="正在加载频道">
+      <div v-if="loading && !listError && !channels.length" class="channel-list-loading" role="status" aria-label="正在加载频道">
         <el-skeleton v-for="index in 5" :key="index" animated :rows="1" />
       </div>
       <div v-else-if="listError" class="detail-error">
         <el-alert type="error" show-icon :closable="false" :title="listError" />
-        <request-button type="primary" @click="emit('retry-list')">重新加载</request-button>
+        <request-button type="primary" :loading="loading" @click="emit('retry-list')">重新加载</request-button>
       </div>
       <div v-else-if="visibleChannels.length" class="channel-list" aria-label="频道列表">
         <article v-for="item in visibleChannels" :key="item.id" class="channel-entry">
-          <button
-            type="button"
+          <request-button native
             class="channel-row"
             :aria-label="`查看${item.title || item.username || `频道 ${item.id}`}的详情`"
             @click="openChannel(item, false)"
@@ -63,9 +62,9 @@
               </span>
             </span>
             <el-icon class="channel-chevron" aria-hidden="true"><ArrowRight /></el-icon>
-          </button>
+          </request-button>
           <div class="channel-tasks">
-            <ChannelTaskLink :channel="item" @open="openChannel(item, true)" />
+            <ChannelTaskLink :channel="item" :open="() => openChannel(item, true)" />
           </div>
           <div v-if="item.collected_bots?.length" class="channel-collections">
             <span class="collection-pair collection-labels"><span>收录机器人 ID</span><span>提交账号</span></span>
@@ -84,18 +83,18 @@
         :title="keyword.trim() || filter !== 'all' ? '没有匹配的频道' : disabledTab ? '暂无已停用频道' : '还没有频道'"
         :text="keyword.trim() || filter !== 'all' ? '试着清空搜索或切换筛选。' : disabledTab ? '' : '点击新增频道，开始管理投放和收录。'"
       />
-      <div v-if="!disabledTab && !listError && !loading" class="list-bottom-action">
+      <div v-if="!disabledTab && !listError && (!loading || channels.length)" class="list-bottom-action">
         <request-button plain :disabled="loading || disabledTab || !visibleChannels.length" @click="emit('batch-check', visibleChannels)">批量检测 ({{ visibleChannels.length }})</request-button>
       </div>
     </template>
 
     <template v-else>
-      <div v-if="overviewLoading && !overview" class="detail-loading" role="status" aria-label="正在加载频道详情">
+      <div v-if="overviewLoading && !overview && !overviewError" class="detail-loading" role="status" aria-label="正在加载频道详情">
         <el-skeleton animated :rows="9" />
       </div>
       <div v-else-if="overviewError" class="detail-error">
         <el-alert type="error" show-icon :closable="false" :title="overviewError" />
-        <request-button type="primary" @click="emit('retry')">重新加载</request-button>
+        <request-button type="primary" :loading="overviewLoading" @click="emit('retry')">重新加载</request-button>
       </div>
       <template v-else-if="channel">
         <div class="detail-hero">
@@ -217,6 +216,7 @@
 </template>
 
 <script setup>
+import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { computed, ref, watch } from 'vue'
 import { ArrowRight, CopyDocument, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -228,6 +228,7 @@ import ChannelTaskLink from '../../../frontend-shared/ChannelTaskLink.vue'
 import { copyText } from '../../../frontend-shared/clipboard.mjs'
 
 const props = defineProps({
+  requestActions: { type: Object, default: () => ({}) },
   disabledTab: Boolean,
   toggleStatus: { type: Function, required: true },
   channels: { type: Array, default: () => [] },
@@ -240,10 +241,11 @@ const props = defineProps({
   overviewLoading: Boolean,
   overviewError: { type: String, default: '' },
 })
-const emit = defineEmits([
+const rawEmit = defineEmits([
   'update:keyword', 'open', 'retry', 'retry-list', 'create', 'batch-check', 'edit', 'check',
   'submit', 'submissions', 'delete', 'open-task', 'create-task',
 ])
+const emit = useRequestEmit(rawEmit, props)
 const filter = ref('all')
 const filters = [
   { key: 'all', label: '全部' },
@@ -269,7 +271,7 @@ const visibleTasks = computed(() => taskScope.value === 'running' ? runningTasks
 const canViewTasks = computed(() => props.overview?.permissions?.listener_tasks || props.overview?.permissions?.clone_tasks)
 function openChannel(item, runningOnly) {
   taskScope.value = runningOnly ? 'running' : 'all'
-  emit('open', item.id)
+  return emit('open', item.id)
 }
 watch(taskSection, section => {
   if (section && taskScope.value === 'running') section.scrollIntoView({ block: 'start' })

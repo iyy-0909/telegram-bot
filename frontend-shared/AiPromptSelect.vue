@@ -2,9 +2,13 @@
   <div class="ai-prompt-select">
     <el-select :model-value="mode" :disabled="disabled" aria-label="提示词模式" class="full-width" @update:model-value="emit('update:mode', $event)">
       <el-option label="固定提示词" value="fixed" />
-      <el-option label="自动分析并匹配提示词" value="auto" />
+      <el-option :label="provider === 'grok' ? 'Grok 自动判断力度' : '自动分析并匹配提示词'" value="auto" />
+      <el-option v-if="provider === 'grok' || mode === 'routed'" label="匹配分类模板，手动设定比例" value="routed" />
     </el-select>
-    <div v-if="mode === 'auto'" class="field-help">
+    <div v-if="usesAdaptiveGrok(provider, mode)" class="field-help">
+      Grok 通读全文，按段决定保留、润色或重写。保留价格和受保护原词。勾选“删除旧联系方式”后，自动清理并补顺语句。
+    </div>
+    <div v-else-if="mode !== 'fixed'" class="field-help">
       先分析源正文，再按类型改写，最后追加内容模板。通常需要两次 AI 调用。
       同类型采用最近保存且启用的提示词；未配置时采用内置规则，分类不明确时使用通用规则。
       <div v-for="category in aiContentTypes" :key="category.value" class="routing-line">
@@ -38,7 +42,7 @@
     <div v-else-if="mode === 'fixed' && (missing || selected?.enabled === false)" class="field-help">
       此提示词不可用，改写将使用{{ legacy ? "原自定义提示词" : "系统默认提示词" }}。可重新选择。
     </div>
-    <div v-else-if="mode !== 'auto'" class="field-help">
+    <div v-else-if="mode === 'fixed'" class="field-help">
       选择“系统默认提示词”时，会自动跟随 AI 配置中的默认项；以后修改默认提示词，无需逐个修改任务。
     </div>
   </div>
@@ -46,10 +50,11 @@
 
 <script setup>
 import { computed } from "vue"
-import { aiContentTypes } from "./aiContentTypes.mjs"
+import { aiContentTypes, usesAdaptiveGrok } from "./aiContentTypes.mjs"
 
 const props = defineProps({
-  mode: { type: String, default: "fixed" },
+  provider: { type: String, required: true },
+  mode: { type: String, default: "auto" },
   legacy: { type: String, default: "" },
   modelValue: {
     type: [Number, String],

@@ -3,7 +3,7 @@ from datetime import datetime
 from auth.tenant import current_tenant_user_id
 from db.database import SessionLocal
 from db.models import AiPromptTemplate, CloneTask, ListenerTask, SystemSetting
-from db.crud_settings import DEFAULT_AI_REWRITE_PROMPT
+from db.crud_settings import DEFAULT_AI_REWRITE_PROMPT, adapt_builtin_prompts
 
 
 DEFAULT_PROMPT_NAME = "系统默认提示词"
@@ -150,7 +150,7 @@ def prompt_to_dict(prompt, db=None, owner_user_id=None):
         return {
             "id": prompt.id,
             "name": prompt.name,
-            "content": prompt.content,
+            "content": adapt_builtin_prompts(prompt.content, grok=True),
             "content_type": prompt.content_type or "",
             "is_default": bool(prompt.is_default),
             "enabled": bool(prompt.enabled),
@@ -345,4 +345,4 @@ def get_prompt_content_for_task(prompt_id=None, legacy_prompt="", owner_user_id=
 
 
 def get_default_ai_prompt_content(owner_user_id=None):
-    return get_prompt_content_for_task(owner_user_id=owner_user_id)
+    return adapt_builtin_prompts(get_prompt_content_for_task(owner_user_id=owner_user_id), grok=True)

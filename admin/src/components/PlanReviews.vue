@@ -71,14 +71,20 @@
 </template>
 
 <script setup>
+import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { computed, ref, watch } from "vue"
 import { Search } from "@element-plus/icons-vue"
 import { ElMessage } from "element-plus"
 import { reviewPlanRequest } from "../api/userAccess"
 import { planStates, planTime, extendedExpiry } from "../../../frontend-shared/planApi.mjs"
 
-const props = defineProps({ rows: { type: Array, required: true }, loading: Boolean })
-const emit = defineEmits(["reviewed"])
+const props = defineProps({
+  requestActions: { type: Object, default: () => ({}) },
+  rows: { type: Array, required: true },
+  loading: Boolean,
+})
+const rawEmit = defineEmits(["reviewed"])
+const emit = useRequestEmit(rawEmit, props)
 const keyword = ref("")
 const state = ref("all")
 const page = ref(1)
@@ -120,7 +126,7 @@ async function review() {
     const { data } = await reviewPlanRequest(selected.value.id, decision.value, decision.value === "rejected" ? reason.value.trim() : "")
     ElMessage.success(data.item.status === "approved" ? "付费版已开通至 " + planTime(data.item.granted_until) : "已拒绝申请")
     visible.value = false
-    emit("reviewed", data.item)
+    await emit("reviewed", data.item)
   } catch (err) {
     const detail = err.response?.data?.detail
     error.value = typeof detail === "string" ? detail : "审核结果未确认，请刷新后核对"

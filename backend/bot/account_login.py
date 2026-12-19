@@ -4,7 +4,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from telethon import TelegramClient
-from telethon.errors import AuthKeyDuplicatedError, SessionPasswordNeededError
+from telethon.errors import (
+    AuthKeyDuplicatedError,
+    FloodWaitError,
+    PasswordHashInvalidError,
+    PhoneCodeExpiredError,
+    PhoneCodeInvalidError,
+    SessionPasswordNeededError,
+)
 from telethon.network import ConnectionTcpFull
 
 from bot.logger import logger
@@ -26,6 +33,27 @@ from utils.redaction import mask_phone, redact_sensitive_text
 
 
 LOGIN_TTL_MINUTES = 10
+
+
+def _flood_wait_response(error, session=None):
+    seconds = max(1, int(error.seconds))
+    logger.warning(
+        "后台账号登录限流 | step=%s | retry_after=%s",
+        "verify" if session is not None else "send_code",
+        seconds,
+    )
+    restart = session is not None and (
+        datetime.utcnow() + timedelta(seconds=seconds)
+        >= session.created_at + timedelta(minutes=LOGIN_TTL_MINUTES)
+    )
+    action = "重新获取验证码" if restart else "重试"
+    return {
+        "ok": False,
+        "code": "flood_wait",
+        "retry_after": seconds,
+        "restart_required": restart,
+        "message": f"操作过于频繁，请等待 {seconds} 秒后{action}。",
+    }
 
 
 def _required_owner_id(owner_user_id=None):
@@ -323,6 +351,8 @@ class AccountLoginManager:
             retry_delay=3,
             timeout=30,
             auto_reconnect=True,
+            # Report even short waits to the login form instead of silently sleeping.
+            flood_sleep_threshold=0,
         )
 
         try:
@@ -359,6 +389,8 @@ class AccountLoginManager:
         except Exception as e:
             await client.disconnect()
             self.reserved_session_paths.discard(session_path_key(session_path))
+            if isinstance(e, FloodWaitError):
+                return _flood_wait_response(e)
             safe_error = redact_sensitive_text(e)
             logger.exception(
                 "后台账号登录发送验证码失败 | account_id=%s | error=%s",
@@ -418,7 +450,7 @@ class AccountLoginManager:
             }
 
         code = str(code or "").strip()
-        password = str(password or "").strip()
+        password = str(password or "")
 
         if not code:
             return {
@@ -468,6 +500,21 @@ class AccountLoginManager:
                 "message": "登录成功",
             }
 
+        except PasswordHashInvalidError:
+            logger.warning("后台账号登录验证失败 | 二步验证密码错误 | account_id=%s", session.account_id)
+            return {
+                "ok": False,
+                "code": "password_invalid",
+                "need_password": True,
+                "message": "Telegram 二步验证密码错误，请重新输入。",
+            }
+        except FloodWaitError as e:
+            return _flood_wait_response(e, session)
+        except PhoneCodeInvalidError:
+            return {"ok": False, "code": "code_invalid", "message": "验证码错误，请重新输入。"}
+        except PhoneCodeExpiredError:
+            await self._discard_session(login_id)
+            return {"ok": False, "code": "login_expired", "message": "验证码已过期，请重新获取验证码。"}
         except Exception as e:
             safe_error = redact_sensitive_text(e)
             logger.exception(

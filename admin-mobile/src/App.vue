@@ -205,23 +205,25 @@
         :keyword="keyword[channelView]"
         :loading="loading.channels"
         :list-error="channelListError"
-        @retry-list="loadChannels()"
         :selected-id="selectedChannelId"
         :overview="channelOverview"
         :overview-loading="channelOverviewLoading"
         :overview-error="channelOverviewError"
         @update:keyword="keyword[channelView] = $event"
-        @open="openChannel"
-        @retry="loadChannelOverview"
-        @create="openCreate('channel')"
-        @batch-check="batchCheckChannels"
-        @edit="openEdit('channel', $event)"
-        @check="checkChannel"
-        @submit="openChannelSubmit"
-        @submissions="openChannelSubmissionStatus"
-        @delete="removeItem('channel', $event)"
-        @open-task="openChannelTask"
-        @create-task="(type, channel) => openCreate(type, '', channel)"
+        :request-actions="{
+          'retry-list': () => loadChannels(),
+          open: openChannel,
+          retry: loadChannelOverview,
+          create: () => openCreate('channel'),
+          'batch-check': batchCheckChannels,
+          edit: channel => openEdit('channel', channel),
+          check: checkChannel,
+          submit: openChannelSubmit,
+          submissions: openChannelSubmissionStatus,
+          delete: channel => removeItem('channel', channel),
+          'open-task': openChannelTask,
+          'create-task': (type, channel) => openCreate(type, '', channel),
+        }"
       />
       <MobileSearchBots
         ref="searchBotPanelRef"
@@ -238,7 +240,7 @@
       :drafts="inboxDrafts"
       :initial-account-id="inboxAccountId"
       :accounts-loading="loading.accounts"
-      @reload-accounts="loadAccounts()"
+      :request-actions="{ 'reload-accounts': () => loadAccounts() }"
       @account-change="inboxAccountId = $event"
       @conversation-change="onInboxConversation"
     />
@@ -353,10 +355,7 @@
     >
       <AccountLoginForm
         :account="accountLoginTarget"
-        :loading="accountLoginLoading"
-        :request-actions="{ 'cancel': ($event) => (accountLoginVisible = false), 'start': startAccountLoginFlow, 'verify': verifyAccountLoginFlow }"
-
-
+        :request-actions="{ 'cancel': () => (accountLoginVisible = false), 'success': handleAccountLoginSuccess }"
       />
     </el-drawer>
 
@@ -419,6 +418,7 @@
 </template>
 
 <script setup>
+import { usesAdaptiveGrok } from "../../frontend-shared/aiContentTypes.mjs"
 import PostLinkOptions from '../../frontend-shared/PostLinkOptions.vue'
 import { linkFallback, linkSummary, postLinkConfig } from '../../frontend-shared/linkRules.mjs'
 import { confirmAccountChange } from "../../frontend-shared/accountImpact.mjs"
@@ -426,6 +426,7 @@ import { paidPreviews } from "../../frontend-shared/paidFeatures.mjs"
 import { taskName, needsSubscriptionCheck, cloneStartLabel, taskChannels, normalizeChannelInput, findListenerChannelConflict } from "../../frontend-shared/taskSetup.mjs"
 import { taskAiValues, taskConfig } from "./utils/taskEdit.mjs"
 import MobileTaskEditor from "./components/MobileTaskEditor.vue"
+import { useAccountLogin } from "../../frontend-shared/useAccountLogin.mjs"
 import { useRequestEmit } from '../../frontend-shared/requestActions.mjs'
 import { monospace, formatSelection } from '../../frontend-shared/telegramFormat.mjs'
 
@@ -669,7 +670,6 @@ watch(editVisible, visible => {
 const saving = ref(false)
 const uploadingMedia = ref(false)
 const accountLoginVisible = ref(false)
-const accountLoginLoading = ref(false)
 const accountLoginTarget = ref(null)
 const defaultAccountSettingId = ref(null)
 const logLoading = ref(false)
@@ -1511,10 +1511,10 @@ async function loadChannelOverview() {
   const requestId = ++channelOverviewRequest
   const generation = getSessionGeneration()
   channelOverviewLoading.value = true
-  channelOverviewError.value = ""
   try {
     const response = await getMyChannelOverview(id)
     if (requestId !== channelOverviewRequest || !isCurrentSession(generation) || selectedChannelId.value !== id) return false
+    channelOverviewError.value = ""
     channelOverview.value = response.data || null
     if (channelOverview.value?.channel) {
       const item = channels.value.find(row => Number(row.id) === id)
@@ -2064,41 +2064,9 @@ function openAccountLogin(account = null) {
   accountLoginVisible.value = true
 }
 
-async function startAccountLoginFlow(payload, done) {
-  accountLoginLoading.value = true
-  try {
-    const res = await startAccountLogin(payload)
-    const data = res.data || {}
-    if (typeof done === "function") done(data)
-    return data
-  } catch (error) {
-    ElMessage.error(getErrorMessage(error, "发送验证码失败"))
-    if (typeof done === "function") done({ ok: false })
-    return { ok: false }
-  } finally {
-    accountLoginLoading.value = false
-  }
-}
-
-async function verifyAccountLoginFlow(payload, done) {
-  accountLoginLoading.value = true
-  try {
-    const res = await verifyAccountLogin(payload)
-    const data = res.data || {}
-    if (data.ok) {
-      ElMessage.success("账号登录成功")
-      accountLoginVisible.value = false
-      await loadAccounts()
-    }
-    if (typeof done === "function") done(data)
-    return data
-  } catch (error) {
-    ElMessage.error(getErrorMessage(error, "登录验证失败"))
-    if (typeof done === "function") done({ ok: false })
-    return { ok: false }
-  } finally {
-    accountLoginLoading.value = false
-  }
+async function handleAccountLoginSuccess() {
+  accountLoginVisible.value = false
+  await loadAccounts()
 }
 
 async function removeItem(type, item) {
@@ -3087,14 +3055,15 @@ const AccountLoginForm = defineComponent({
   props: {
     requestActions: { type: Object, default: () => ({}) },
     account: Object,
-    loading: Boolean,
   },
-  emits: ["cancel", "start", "verify"],
+  emits: ["cancel", "success"],
   setup(props, { emit: rawEmit }) {
     const emit = useRequestEmit(rawEmit, props)
-    const step = ref(0)
-    const loginId = ref("")
-    const needPassword = ref(false)
+    const { step, loading, needPassword, verifyForm, waiting, notice, submit } = useAccountLogin({
+      startAccountLogin,
+      verifyAccountLogin,
+      onSuccess: () => emit("success"),
+    })
     const form = reactive({
       account_id: props.account?.id || null,
       name: props.account?.name || "",
@@ -3103,48 +3072,6 @@ const AccountLoginForm = defineComponent({
       remark: props.account?.remark || "",
       update_existing: Boolean(props.account?.id),
     })
-    const verifyForm = reactive({
-      code: "",
-      password: "",
-    })
-
-    async function start() {
-      if (!form.name || (!form.account_id && !form.phone)) {
-        ElMessage.warning(form.account_id ? "账号名称不能为空" : "账号名称和手机号不能为空")
-        return
-      }
-      const data = await emitAsync(emit, "start", { ...form })
-      if (data?.ok && data.already_authorized) {
-        step.value = 2
-        return
-      }
-      if (data?.ok) {
-        loginId.value = data.login_id
-        step.value = 1
-        ElMessage.success(data.message || "验证码已发送")
-      }
-      if (data?.need_password) {
-        needPassword.value = true
-      }
-    }
-
-    async function verify() {
-      if (!verifyForm.code) {
-        ElMessage.warning("请输入验证码")
-        return
-      }
-      const data = await emitAsync(emit, "verify", {
-        login_id: loginId.value,
-        code: verifyForm.code,
-        password: verifyForm.password,
-      })
-      if (data?.need_password) {
-        needPassword.value = true
-      }
-      if (data?.ok) {
-        step.value = 2
-      }
-    }
 
     return () => h("div", [
       step.value === 0 ? h(resolve("el-form"), { labelPosition: "top" }, [
@@ -3171,19 +3098,17 @@ const AccountLoginForm = defineComponent({
         loginInput(verifyForm, "code", "验证码"),
         needPassword.value ? loginInput(verifyForm, "password", "二步验证密码", "password") : null,
       ]) : null,
-      step.value === 2 ? h(resolve("el-result"), {
-        icon: "success",
-        title: "账号登录成功",
-        subTitle: "请刷新账号列表确认状态。",
+      notice.value ? h(resolve("el-alert"), {
+        title: notice.value, type: waiting.value ? "warning" : "error", showIcon: true, closable: false,
       }) : null,
       h("div", { class: "form-actions" }, [
         h(resolve("request-button"), { onClick: () => emit("cancel") }, () => "关闭"),
-        step.value === 0
-          ? h(resolve("request-button"), { type: "primary", loading: props.loading, onClick: start }, () => "发送验证码")
-          : null,
-        step.value === 1
-          ? h(resolve("request-button"), { type: "primary", loading: props.loading, onClick: verify }, () => needPassword.value ? "提交密码" : "登录")
-          : null,
+        h(resolve("request-button"), {
+          type: "primary",
+          loading: loading.value,
+          disabled: waiting.value || loading.value,
+          onClick: () => submit(form),
+        }, () => step.value === 0 ? "发送验证码" : needPassword.value ? "提交密码" : "登录"),
       ]),
     ])
   },
@@ -3210,12 +3135,6 @@ function loginPlaceholder(key) {
     password: "填写 Telegram 二步验证密码",
   }
   return map[key] || "请输入内容"
-}
-
-function emitAsync(emit, event, payload) {
-  return new Promise((resolvePromise) => {
-    return emit(event, payload, resolvePromise)
-  })
 }
 
 function validateWizardStep(type, section, form) {
@@ -3297,11 +3216,14 @@ function formSummaryRows(type, form, props) {
   const contactName = optionName(props.templates, form.selected_contact_template_group_id)
   const source = normalizeChannelInput(form.source_channel)
   const targets = taskChannels(form.target_channels).join("\n")
-  const prompt = form.ai_prompt_mode === "auto" ? "自动分析并匹配提示词"
+  const adaptive = usesAdaptiveGrok(form.ai_rewrite_provider, form.ai_prompt_mode)
+  const prompt = adaptive ? "Grok 自动判断力度"
+    : form.ai_prompt_mode === "routed" ? "匹配分类模板，手动设定比例"
+    : form.ai_prompt_mode === "auto" ? "自动分析并匹配提示词"
     : optionName(props.prompts, form.ai_prompt_template_id)
       || (form.ai_prompt_template_id ? "提示词 #" + form.ai_prompt_template_id : form.ai_rewrite_prompt ? "原自定义提示词" : "系统默认提示词")
   const commonContent = [
-    ["AI 改写", form.ai_rewrite_enabled ? (form.ai_rewrite_provider === "deepseek" ? "DeepSeek" : "Grok") + " · " + form.ai_rewrite_ratio + "%" : "关闭"],
+    ["AI 改写", form.ai_rewrite_enabled ? (form.ai_rewrite_provider === "deepseek" ? "DeepSeek" : "Grok") + (adaptive ? " · 自动" : " · " + form.ai_rewrite_ratio + "%") : "关闭"],
     ...(form.ai_rewrite_enabled ? [["改写提示词", prompt], ["输出限制", form.ai_rewrite_max_chars + " 字"], ["调用失败时", form.ai_rewrite_failure_mode === "skip" ? "跳过本条内容" : "发送清洗后的原文"]] : []),
     ["删除联系方式", form.remove_contact_lines ? "开启" : "关闭"],
     ["仅移除二维码图片", form.filter_qr_code ? "开启" : "关闭"],

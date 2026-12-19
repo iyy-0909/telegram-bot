@@ -9,8 +9,8 @@
         <el-option label="全部已启用账号" :value="0" />
         <el-option v-for="account in accounts" :key="account.id" :label="`${account.name}${account.enabled ? '' : '（已停用）'}`" :value="account.id" :disabled="!account.enabled" />
       </el-select>
-      <el-button type="primary" :loading="syncing" :disabled="loading || importing || !accounts.some(a => a.enabled)" @click="sync">同步管理关系</el-button>
-      <el-button :loading="loading" :disabled="syncing || importing" @click="load">刷新结果</el-button>
+      <request-button type="primary" :loading="syncing" :disabled="loading || importing || !accounts.some(a => a.enabled)" @click="sync">同步管理关系</request-button>
+      <request-button :loading="loading" :disabled="syncing || importing" @click="load">刷新结果</request-button>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="sync-feedback" />
     <el-alert v-if="progress" :title="progress" :type="syncing ? 'info' : syncFailed ? 'warning' : 'success'" :closable="false" class="sync-feedback" />
@@ -46,21 +46,26 @@
     <template #footer>
       <div class="sync-footer">
         <span>已选择 {{ selection.length }} 个频道（每次最多 200 个）</span>
-        <el-button :disabled="busy" @click="$emit('update:visible', false)">关闭</el-button>
-        <el-button type="primary" :loading="importing" :disabled="loading || syncing || !selection.length || selection.length > 200" @click="importSelected">导入所选频道</el-button>
+        <request-button :disabled="busy" @click="$emit('update:visible', false)">关闭</request-button>
+        <request-button type="primary" :loading="importing" :disabled="loading || syncing || !selection.length || selection.length > 200" @click="importSelected">导入所选频道</request-button>
       </div>
     </template>
   </el-dialog>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
+import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getManagedChannelDiscovery, syncManagedAccountChannels, importManagedChannels } from '../api/myChannels'
 import ChannelAccountRoles from './ChannelAccountRoles.vue'
 import { searchRows } from '../utils/search'
-const props = defineProps({ visible: Boolean })
-const emit = defineEmits(['update:visible', 'changed'])
+const props = defineProps({
+  requestActions: { type: Object, default: () => ({}) },
+  visible: Boolean,
+})
+const rawEmit = defineEmits(['update:visible', 'changed'])
+const emit = useRequestEmit(rawEmit, props)
 const accounts = ref([]), items = ref([]), selection = ref([]), accountId = ref(0), keyword = ref('')
 const loading = ref(false), syncing = ref(false), importing = ref(false), error = ref(''), progress = ref(''), tableRef = ref(null), syncFailed = ref(false)
 const busy = computed(() => syncing.value || importing.value)
@@ -73,7 +78,11 @@ const statusLabel = status => ({ success: '已同步', error: '未确认 · 同�
 const canImport = row => row.managed_accounts.some(member => member.status === 'success')
 const selectable = row => !busy.value && !row.existing_id && canImport(row)
 function clearSelection() { tableRef.value?.clearSelection(); selection.value = [] }
-watch(() => props.visible, visible => { if (visible) { progress.value = ''; error.value = ''; load() } })
+function open() {
+  progress.value = ''
+  return load()
+}
+defineExpose({ open })
 async function load() {
   loading.value = true
   error.value = ''
@@ -105,7 +114,7 @@ async function sync() {
     syncFailed.value = failed > 0
     progress.value = `同步结束：${targets.length - failed} 个成功，${failed} 个失败。`
     if (failed) error.value ||= failures.join('；')
-    emit('changed')
+    await emit('changed')
   } finally { syncing.value = false }
 }
 async function importSelected() {
@@ -115,7 +124,7 @@ async function importSelected() {
     const { data } = await importManagedChannels(selection.value.map(row => row.chat_id))
     ElMessage.success(`已导入 ${data.added} 个频道，${data.matched} 个已存在频道已关联`)
     await load()
-    emit('changed')
+    await emit('changed')
   } catch (err) { error.value = readError(err, '导入失败，请重试') }
   finally { importing.value = false }
 }

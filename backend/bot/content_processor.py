@@ -2,9 +2,10 @@ import json
 import re
 from html import escape, unescape
 
+from bot import grok_contacts
 from bot.logger import logger
 from bot.link_rules import VISIBLE_URL, get_link_rules
-from db.crud_templates import get_contact_rule_config, get_filter_keywords, pick_template_content
+from db.crud_templates import DEFAULT_CONTACT_RULE_CONFIG, get_contact_rule_config, get_filter_keywords, pick_template_content
 
 
 TEXT_LIMIT = 4096
@@ -154,15 +155,18 @@ def has_custom_regex(line: str, patterns) -> bool:
     return False
 
 
-def should_remove_line(line: str, config=None) -> bool:
+def should_remove_line(line: str, config=None, *, grok_cleanup=False) -> bool:
     config = config or {}
+    keyword_text = line
+    if grok_cleanup and config.get("keywords") == DEFAULT_CONTACT_RULE_CONFIG["keywords"]:
+        keyword_text = grok_contacts.mask_narrative_mentions(line)
     return (
         (config.get("remove_phone", True) and has_phone_number(line))
         or (config.get("remove_links", True) and has_link(line))
         or (config.get("remove_usernames", True) and has_telegram_username(line))
         or (
             config.get("remove_keywords", True)
-            and has_contact_keyword(line, config.get("keywords"))
+            and has_contact_keyword(keyword_text, config.get("keywords"))
         )
         or has_custom_regex(line, config.get("custom_regex"))
     )
@@ -187,14 +191,15 @@ def compact_blank_lines(text: str) -> str:
     return "\n".join(result_lines).strip()
 
 
-def remove_contact_lines(text: str, config=None, *, preserve_links=False) -> str:
+def remove_contact_lines(text: str, config=None, *, preserve_links=False, grok_cleanup=False) -> str:
     if not text:
         return ""
 
     clean_lines = [
         line
         for line in text.splitlines()
-        if not should_remove_line(VISIBLE_URL.sub(" ", line) if preserve_links else line, config)
+        if not should_remove_line(VISIBLE_URL.sub(" ", line) if preserve_links else line,
+                                  config, grok_cleanup=grok_cleanup)
     ]
     return compact_blank_lines("\n".join(clean_lines))
 
@@ -623,7 +628,11 @@ def process_content(raw_text: str, task, apply_templates: bool = True):
         if VISIBLE_URL.search(text):
             rules = get_link_rules(getattr(task, "selected_link_template_group_id", None))
             preserve_links = bool(rules and "unmatched_action" in rules)
-        text = remove_contact_lines(text, contact_rule_config, preserve_links=preserve_links)
+        cleanup = grok_contacts.enabled(task)
+        if cleanup:
+            text = grok_contacts.clean_source(text)
+        text = remove_contact_lines(text, contact_rule_config, preserve_links=preserve_links,
+                                    grok_cleanup=cleanup)
         contact_cleanup_changed = text != before_contact_cleanup
     else:
         contact_cleanup_changed = False
@@ -646,6 +655,8 @@ def process_content(raw_text: str, task, apply_templates: bool = True):
     before_replace = text
     text = apply_replace_words(text, replace_words)
     replace_changed = text != before_replace
+    if replace_changed and grok_contacts.enabled(task):
+        text = grok_contacts.clean_source(text)
     text = compact_blank_lines(text)
 
     if not text.strip():
@@ -705,7 +716,7 @@ def process_content(raw_text: str, task, apply_templates: bool = True):
 
 
 async def process_content_async(raw_text: str, task):
-    """固定执行顺序：基础内容处理 -> Head/Body/Footer 模板规则 -> AI 改写。"""
+    """清理源文。自动模式和 Grok 去联系模式都在改写后追加目标模板。"""
     # 第一阶段只做过滤、联系方式、链接和替换词等基础处理。
     result = process_content(raw_text, task, apply_templates=False)
     if result.get("blocked"):
@@ -719,12 +730,20 @@ async def process_content_async(raw_text: str, task):
     if _protect_grok_caption(task):
         result["_protect_caption"] = True
 
-    if is_rewrite_enabled(task) and getattr(task, "ai_prompt_mode", "fixed") == "auto":
+    if is_rewrite_enabled(task) and (
+        getattr(task, "ai_prompt_mode", "fixed") in ("auto", "routed") or grok_contacts.enabled(task)
+    ):
         source = result.get("text") or ""
         if not has_meaningful_rewrite_input(strip_html_tags(source)):
             return {"blocked": True, "text": "", "reason": "empty_after_process",
                     "filter_detail": "源正文没有可分析的内容"}
         rewritten, error = await rewrite_text(task, source)
+        # Recheck the final normalized body before merging any destination contacts.
+        if not error and grok_contacts.enabled(task):
+            try:
+                grok_contacts.validate_clean_output(rewritten)
+            except ValueError as exc:
+                error = str(exc)
         if error and getattr(task, "ai_rewrite_failure_mode", "fallback") == "skip":
             return {"blocked": True, "text": source, "reason": "ai_rewrite_failed", "filter_detail": error}
         if not error and not rewritten.strip():

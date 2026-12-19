@@ -2,24 +2,26 @@
   <span v-if="channel.running_task_count == null" class="task-unavailable">
     运行中任务 · {{ channel.running_task_count === null ? "无权限" : "未知" }}
   </span>
-  <el-button
+  <request-button
     v-else
     link
     type="primary"
     class="channel-task-link"
     :aria-label="`查看${channel.title || channel.username || '频道'}的运行中任务，共 ${channel.running_task_count} 项`"
-    @click="emit('open')"
+    @click="open()"
   >
     运行中任务 <strong>{{ channel.running_task_count }}</strong>
     <el-icon aria-hidden="true"><ArrowRight /></el-icon>
-  </el-button>
+  </request-button>
 </template>
 
 <script setup>
 import { ArrowRight } from "@element-plus/icons-vue"
 
-defineProps({ channel: { type: Object, required: true } })
-const emit = defineEmits(["open"])
+defineProps({
+  channel: { type: Object, required: true },
+  open: { type: Function, required: true },
+})
 </script>
 
 <style scoped>

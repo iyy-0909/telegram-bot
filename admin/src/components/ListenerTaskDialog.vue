@@ -191,11 +191,11 @@
             <el-form-item label="最大输出字数"><el-input-number v-model="localForm.ai_rewrite_max_chars" :min="100" :max="4000" /></el-form-item>
             <el-form-item label="调用失败时"><el-select v-model="localForm.ai_rewrite_failure_mode"><el-option label="发送清洗后的原文" value="fallback" /><el-option label="跳过本条内容" value="skip" /></el-select></el-form-item>
           </div>
-          <el-form-item label="改写比例">
+          <el-form-item v-if="!usesAdaptiveGrok(localForm.ai_rewrite_provider, localForm.ai_prompt_mode)" label="改写比例">
             <AiRewriteRatioField v-model="localForm.ai_rewrite_ratio" :provider="localForm.ai_rewrite_provider" />
           </el-form-item>
           <el-form-item label="改写提示词">
-            <AiPromptSelect v-model="localForm.ai_prompt_template_id" v-model:mode="localForm.ai_prompt_mode" v-model:legacy="localForm.ai_rewrite_prompt" :prompts="aiPrompts" />
+            <AiPromptSelect :provider="localForm.ai_rewrite_provider" v-model="localForm.ai_prompt_template_id" v-model:mode="localForm.ai_prompt_mode" v-model:legacy="localForm.ai_rewrite_prompt" :prompts="aiPrompts" />
           </el-form-item>
         </template>
       </section>
@@ -225,6 +225,7 @@
 </template>
 
 <script setup>
+import { normalizePromptMode, usesAdaptiveGrok } from "../../../frontend-shared/aiContentTypes.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, reactive, ref, watch } from "vue"
@@ -295,7 +296,7 @@ const localForm = reactive({
   ai_rewrite_model: "",
   ai_rewrite_prompt: "",
   ai_prompt_template_id: null,
-  ai_prompt_mode: "fixed",
+  ai_prompt_mode: "auto",
   ai_rewrite_max_chars: 800,
   ai_rewrite_ratio: 70,
   ai_rewrite_failure_mode: "fallback",
@@ -366,7 +367,7 @@ watch(
       ai_rewrite_model: val.ai_rewrite_model || "",
       ai_rewrite_prompt: val.ai_rewrite_prompt || "",
       ai_prompt_template_id: normalizeTemplateId(val.ai_prompt_template_id),
-      ai_prompt_mode: val.ai_prompt_mode === "auto" ? "auto" : "fixed",
+      ai_prompt_mode: normalizePromptMode(val.ai_prompt_mode),
       ai_rewrite_max_chars: toBoundedNumber(val.ai_rewrite_max_chars, 800, 100, 4000),
       ai_rewrite_ratio: toBoundedNumber(val.ai_rewrite_ratio, 70, 0, 100),
       ai_rewrite_failure_mode: val.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
@@ -409,7 +410,7 @@ function applyCopyTask(taskId) {
     ai_rewrite_model: task.ai_rewrite_model || "",
     ai_rewrite_prompt: task.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(task.ai_prompt_template_id),
-    ai_prompt_mode: task.ai_prompt_mode === "auto" ? "auto" : "fixed",
+    ai_prompt_mode: normalizePromptMode(task.ai_prompt_mode),
     ai_rewrite_max_chars: toBoundedNumber(task.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: toBoundedNumber(task.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: task.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
@@ -461,7 +462,7 @@ function submit() {
     ai_rewrite_model: (localForm.ai_rewrite_model || "").trim(),
     ai_rewrite_prompt: localForm.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(localForm.ai_prompt_template_id),
-    ai_prompt_mode: localForm.ai_prompt_mode === "auto" ? "auto" : "fixed",
+    ai_prompt_mode: normalizePromptMode(localForm.ai_prompt_mode),
     ai_rewrite_max_chars: toBoundedNumber(localForm.ai_rewrite_max_chars, 800, 100, 4000),
     ai_rewrite_ratio: toBoundedNumber(localForm.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: localForm.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",

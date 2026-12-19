@@ -97,9 +97,9 @@ const selectedPreset = computed(() => presets.value.find((item) => item.content_
 async function loadPresets() {
   if (presetsLoading.value) return
   presetsLoading.value = true
-  presetsError.value = ""
   try {
     presets.value = (await props.loadPresets()).data || []
+    presetsError.value = ""
   } catch {
     presetsError.value = "内置规则加载失败，请重试。也可以直接填写提示词。"
   } finally {

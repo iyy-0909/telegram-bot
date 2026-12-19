@@ -9,7 +9,7 @@
     destroy-on-close
   >
     <el-alert
-      title="验证码和二步验证密码只用于本次登录，不会保存到数据库，也不会写入日志。"
+      title="验证码和二步验证密码仅用于本次登录。"
       type="info"
       show-icon
       :closable="false"
@@ -17,7 +17,7 @@
 
     <el-steps :active="activeStep" finish-status="success" class="login-steps">
       <el-step title="基础信息" />
-      <el-step title="验证码" />
+      <el-step :title="needPassword ? '二步验证' : '验证码'" />
       <el-step title="完成" />
     </el-steps>
 
@@ -57,8 +57,9 @@
 
     <div v-else-if="activeStep === 1" class="verify-panel">
       <el-alert
+        v-if="!notice"
         :title="verifyHint"
-        type="success"
+        type="info"
         show-icon
         :closable="false"
       />
@@ -68,7 +69,7 @@
           <el-input v-model="verifyForm.code" placeholder="请输入 Telegram 验证码" />
         </el-form-item>
 
-        <el-form-item v-if="needPassword" label="二步密码" required>
+        <el-form-item v-if="needPassword" label="二步验证密码" required>
           <el-input
             v-model="verifyForm.password"
             type="password"
@@ -87,25 +88,25 @@
       />
     </div>
 
+    <el-alert
+      v-if="notice"
+      :title="notice"
+      :type="waiting ? 'warning' : 'error'"
+      show-icon
+      :closable="false"
+    />
+
     <template #footer>
-      <request-button @click="closeDialog">关闭</request-button>
+      <request-button @click="handleVisibleChange(false)">关闭</request-button>
 
       <request-button
-        v-if="activeStep === 0"
+        v-if="activeStep !== 2"
         type="primary"
         :loading="loading"
-        @click="sendCode"
+        :disabled="waiting || loading"
+        @click="submit(form)"
       >
-        发送验证码
-      </request-button>
-
-      <request-button
-        v-if="activeStep === 1"
-        type="primary"
-        :loading="loading"
-        @click="verifyCode"
-      >
-        {{ needPassword ? "提交二步验证" : "登录" }}
+        {{ activeStep === 0 ? "发送验证码" : needPassword ? "提交密码" : "登录" }}
       </request-button>
     </template>
   </el-dialog>
@@ -115,7 +116,7 @@
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, reactive, ref, watch } from "vue"
-import { ElMessage } from "element-plus"
+import { useAccountLogin } from "../../../frontend-shared/useAccountLogin.mjs"
 import { startAccountLogin, verifyAccountLogin } from "../api/accounts"
 
 const props = defineProps({
@@ -130,11 +131,15 @@ const props = defineProps({
 const rawEmit = defineEmits(["update:visible", "success"])
 const emit = useRequestEmit(rawEmit, props)
 
-const loading = ref(false)
-const activeStep = ref(0)
-const loginId = ref("")
-const needPassword = ref(false)
 const savedAccount = ref(null)
+const { step: activeStep, loading, needPassword, verifyForm, waiting, notice, submit, reset } = useAccountLogin({
+  startAccountLogin,
+  verifyAccountLogin,
+  onSuccess(account) {
+    savedAccount.value = account
+    return emit("success", account)
+  },
+})
 
 const form = reactive({
   account_id: null,
@@ -143,11 +148,6 @@ const form = reactive({
   proxy: "",
   remark: "",
   update_existing: false,
-})
-
-const verifyForm = reactive({
-  code: "",
-  password: "",
 })
 
 const isRelogin = computed(() => Boolean(form.account_id))
@@ -167,6 +167,7 @@ const successText = computed(() => {
 watch(
   () => props.visible,
   (visible) => {
+    reset()
     if (!visible) return
     resetState()
   },
@@ -174,14 +175,7 @@ watch(
 
 function resetState() {
   const account = props.account || {}
-  activeStep.value = 0
-  loading.value = false
-  loginId.value = ""
-  needPassword.value = false
   savedAccount.value = null
-  verifyForm.code = ""
-  verifyForm.password = ""
-
   form.account_id = account.id || null
   form.name = account.name || ""
   form.phone = account.phone || ""
@@ -190,107 +184,8 @@ function resetState() {
   form.update_existing = Boolean(account.id)
 }
 
-function closeDialog() {
-  emit("update:visible", false)
-}
-
 function handleVisibleChange(value) {
   emit("update:visible", value)
-}
-
-function validateBaseForm() {
-  if (!form.name) {
-    ElMessage.error("账号名称不能为空")
-    return false
-  }
-
-  if (!form.phone && !isRelogin.value) {
-    ElMessage.error("手机号不能为空")
-    return false
-  }
-
-  return true
-}
-
-async function sendCode() {
-  if (!validateBaseForm()) {
-    return
-  }
-
-  loading.value = true
-
-  try {
-    const payload = {
-      account_id: form.account_id || null,
-      name: form.name,
-      phone: form.phone,
-      proxy: form.proxy,
-      remark: form.remark,
-      update_existing: form.update_existing,
-    }
-
-    const res = await startAccountLogin(payload)
-    const data = res.data || {}
-
-    if (data.ok && data.already_authorized) {
-      savedAccount.value = data.account
-      activeStep.value = 2
-      await emit("success", data.account)
-      ElMessage.success(data.message || "账号已授权")
-      return
-    }
-
-    if (data.ok) {
-      loginId.value = data.login_id
-      activeStep.value = 1
-      ElMessage.success(data.message || "验证码已发送")
-      return
-    }
-
-    ElMessage.error(data.message || "发送验证码失败")
-  } catch (error) {
-    ElMessage.error(error?.response?.data?.message || error.message || "发送验证码失败")
-  } finally {
-    loading.value = false
-  }
-}
-
-async function verifyCode() {
-  if (!verifyForm.code) {
-    ElMessage.error("验证码不能为空")
-    return
-  }
-
-  loading.value = true
-
-  try {
-    const res = await verifyAccountLogin({
-      login_id: loginId.value,
-      code: verifyForm.code,
-      password: verifyForm.password,
-    })
-    const data = res.data || {}
-
-    if (data.ok) {
-      savedAccount.value = data.account
-      activeStep.value = 2
-      await emit("success", data.account)
-      ElMessage.success("账号登录成功")
-      return
-    }
-
-    if (data.need_password) {
-      needPassword.value = true
-      ElMessage.warning(data.message || "请输入二步验证密码")
-      return
-    }
-
-    ElMessage.error(data.message || "登录验证失败")
-  } catch (error) {
-    ElMessage.error(error?.response?.data?.message || error.message || "登录验证失败")
-  } finally {
-    loading.value = false
-  }
 }
 </script>
 

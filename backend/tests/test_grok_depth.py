@@ -5,10 +5,13 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
 from bot import grok_rewriter as gr
-from bot.ai_prompt_routing import fallback_analysis, split_source
+from bot.ai_prompt_routing import fallback_analysis, prompt_presets, split_source
 from bot.ai_rewrite_depth import required_terms, validate_grok_depth
 from bot.content_processor import compose_content_templates_html, process_content_async
-from db.crud_settings import DEFAULT_AI_COMMON_REWRITE_RULES, DEFAULT_AI_REWRITE_PROMPT
+from db.crud_settings import (
+    DEFAULT_AI_COMMON_REWRITE_RULES, DEFAULT_AI_REWRITE_PROMPT,
+    DEEPSEEK_COMMON_RULES, DEEPSEEK_FIXED_STYLE,
+)
 
 
 PROSE = "以前朋友来这里唱歌，经常担心声音太吵，聊起天来得一直扯着嗓子喊。"
@@ -64,11 +67,45 @@ class GrokDepthTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.common.return_value, RULES)
         self.assertEqual(self.style.return_value, DEFAULT_AI_REWRITE_PROMPT)
 
+    def test_saved_original_defaults_use_new_grok_style_and_keep_owner_additions(self):
+        self.common.return_value = DEEPSEEK_COMMON_RULES + "\n原词保护：微醺局"
+        self.style.return_value = DEEPSEEK_FIXED_STYLE
+        prompt, _ = gr.build_prompt(task(70), SOURCE)
+        self.assertIn("读者在手机上", prompt)
+        self.assertIn("不要沿着原句逐词换近义词", prompt)
+        self.assertIn("原词保护：微醺局", prompt)
+        self.assertNotIn("不得大幅改写", prompt)
+        self.assertNotIn("{{", prompt)
+        self.assertEqual(prompt.count(PROSE), 1)
+
+    async def test_grok_routed_uses_each_preset_and_shared_rules_once(self):
+        expected = {"product": "起价", "promotion": "排除日期", "notice": "原安排",
+                    "tutorial": "可选步骤", "story": "亲历", "general": "主题边界"}
+        presets = {p["content_type"]: p["content"] for p in prompt_presets()}
+        self.assertEqual(expected.keys(), presets.keys())
+        for category, keyword in expected.items():
+            with self.subTest(category=category):
+                analysis = fallback_analysis(split_source(PROSE)[1])
+                analysis["segments"][0].update(content_type=category, confidence=0.95)
+                self.request.side_effect = [(json.dumps(analysis), None), reply(NEW)]
+                result, error = await gr.rewrite_text(task(70, "routed"), PROSE)
+                self.assertIsNone(error)
+                self.assertEqual(result, NEW)
+                messages = self.request.await_args.args[2]["messages"]
+                system = messages[0]["content"]
+                self.assertEqual(system.count("读者在手机上"), 1)
+                self.assertIn("【Grok 改写比例：70%】深度改写", system)
+                self.assertNotIn("{{", system)
+                self.assertNotIn("不得大幅改写", system)
+                rule = json.loads(messages[1]["content"])[0]["rule"]
+                self.assertEqual(rule, presets[category])
+                self.assertIn(keyword, rule)
+
     async def test_actual_default_provider_drives_both_modes_and_supports_user_templates(self):
         self.style.return_value = "店铺介绍用口语。{{content}}"
         with patch("db.crud_settings.get_default_ai_provider", return_value="grok"):
             self.request.side_effect = [(GOOD, None), analysis_of(SOURCE), reply(GOOD)]
-            for mode in ("fixed", "auto"):
+            for mode in ("fixed", "routed"):
                 details = {}
                 output, error = await gr.rewrite_text(task(100, mode, ""), SOURCE, details=details)
                 self.assertIsNone(error)
@@ -84,7 +121,7 @@ class GrokDepthTests(IsolatedAsyncioTestCase):
 
     async def test_deep_rewrites_reject_decoration_and_retry_once_in_both_modes(self):
         unchanged = "✨ <b>推荐</b>\n" + SOURCE.replace("，", "，\n")
-        for mode in ("fixed", "auto"):
+        for mode in ("fixed", "routed"):
             with self.subTest(mode=mode):
                 self.request.reset_mock()
                 self.request.side_effect = ([(unchanged, None), (GOOD, None)] if mode == "fixed" else
@@ -99,7 +136,7 @@ class GrokDepthTests(IsolatedAsyncioTestCase):
                 self.assertEqual(self.request.await_count, 2 if mode == "fixed" else 3)
 
     async def test_failed_analysis_and_fixed_mode_cannot_lose_protected_values(self):
-        for mode in ("fixed", "auto"):
+        for mode in ("fixed", "routed"):
             for bad in (GOOD.replace("微醺局", "普通聚会"), GOOD.replace("蓝桔灯", "青灯"),
                         GOOD.replace("青石路", "青山路"), GOOD.replace("@example_demo", "@example_demoX"),
                         GOOD.replace("680", "TEMP").replace("980", "680").replace("TEMP", "980"),
@@ -114,7 +151,7 @@ class GrokDepthTests(IsolatedAsyncioTestCase):
                     self.assertTrue(error)
                     self.assertNotIn("蓝桔灯", error)
                     self.assertTrue(details["rewrite_retried"])
-                    if mode == "auto":
+                    if mode == "routed":
                         self.assertTrue(details["analysis_fallback"])
                         self.assertEqual(details["rewrite_status"], "failed")
                     self.assertEqual(self.request.await_count, 2 if mode == "fixed" else 3)
@@ -135,7 +172,7 @@ class GrokDepthTests(IsolatedAsyncioTestCase):
             item["layout_group"] = 1
         swapped = {"segments": segments, "layout": {"order": [1, 7, 5, 3], "separators": ["\n\n"] * 3}}
         self.request.side_effect = [(json.dumps(data), None) for data in (analysis, swapped, swapped)]
-        text, error = await gr.rewrite_text(task(80, "auto"), source)
+        text, error = await gr.rewrite_text(task(80, "routed"), source)
         self.assertEqual(text, source)
         self.assertIn("门店", error)
 

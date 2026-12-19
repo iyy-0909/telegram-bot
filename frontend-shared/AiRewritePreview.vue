@@ -2,7 +2,7 @@
   <el-card shadow="never" class="preview-card">
     <template #header><strong>文案试写</strong></template>
     <p class="help">
-      {{ provider === "deepseek" ? "DeepSeek 主要整理排版，可少量润色措辞。" : "Grok 在 0% 时仅排版，100% 时保留事实重新创作。" }}
+      {{ provider === "deepseek" ? "DeepSeek 主要整理排版，可少量润色措辞。" : "Grok 默认按段自动判断力度。切换到手动比例可沿用分类模板。" }}
       试写会调用已配置的 AI，结果不符合要求时自动重试一次，不会发送到频道。
     </p>
     <el-form label-position="top" :disabled="loading" @submit.prevent="runPreview">
@@ -18,7 +18,13 @@
         </el-form-item>
         <el-form-item label="最大输出字数"><el-input-number v-model="maxChars" :min="100" :max="4000" /></el-form-item>
       </div>
-      <el-form-item label="改写比例">
+      <el-form-item v-if="provider === 'grok'" label="改写方式">
+        <el-select v-model="promptMode" aria-label="试写改写方式">
+          <el-option label="Grok 自动判断力度" value="auto" />
+          <el-option label="匹配分类模板，手动设定比例" value="routed" />
+        </el-select>
+      </el-form-item>
+      <el-form-item v-if="!usesAdaptiveGrok(provider, promptMode)" label="改写比例">
         <AiRewriteRatioField v-model="rewriteRatio" :provider="provider" />
       </el-form-item>
       <request-button type="primary" :loading="loading" native-type="submit">{{ loading ? "正在分析并改写…" : "分析并试写" }}</request-button>
@@ -58,7 +64,7 @@
 
 <script setup>
 import { defineComponent, h, nextTick, onBeforeUnmount, ref, watch } from "vue"
-import { contentTypeLabel } from "./aiContentTypes.mjs"
+import { contentTypeLabel, usesAdaptiveGrok } from "./aiContentTypes.mjs"
 import { previewRequestError } from "./aiPromptApi.mjs"
 import AiRewriteRatioField from "./AiRewriteRatioField.vue"
 import { createTelegramTextPreview } from "./telegramPreview.mjs"
@@ -74,6 +80,7 @@ const text = ref("")
 const provider = ref("grok")
 const maxChars = ref(800)
 const rewriteRatio = ref(70)
+const promptMode = ref("auto")
 const loading = ref(false)
 const inputError = ref("")
 const error = ref("")
@@ -89,7 +96,7 @@ watch(
   { immediate: true },
 )
 
-watch([text, provider, maxChars, rewriteRatio], () => {
+watch([text, provider, promptMode, maxChars, rewriteRatio], () => {
   inputVersion += 1
   result.value = null
   error.value = ""
@@ -106,7 +113,13 @@ async function runPreview() {
   const requestVersion = inputVersion
   const startedAt = performance.now()
   try {
-    const response = await props.preview({ text: text.value, provider: provider.value, max_chars: maxChars.value || 800, rewrite_ratio: rewriteRatio.value })
+    const response = await props.preview({
+      text: text.value,
+      provider: provider.value,
+      max_chars: maxChars.value || 800,
+      prompt_mode: provider.value === "grok" ? promptMode.value : "auto",
+      ...(usesAdaptiveGrok(provider.value, promptMode.value) ? {} : { rewrite_ratio: rewriteRatio.value }),
+    })
     if (!active || requestVersion !== inputVersion) return
     if (typeof response.data?.text !== "string" ||
         (!response.data.text.trim() && !response.data.error)) {
