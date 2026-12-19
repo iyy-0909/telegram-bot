@@ -10,9 +10,9 @@ const free = {
 
 test("preview only paid add-ons without changing the member's actual grants", () => {
   const keys = [...free.feature_keys]
-  assert.deepEqual(paidPreviews(free).map(item => item.key), ["channels", "ai_settings", "system_settings"])
+  assert.deepEqual(paidPreviews(free).map(item => item.key), ["channels", "ai_settings", "system_settings", "notifications"])
   assert.deepEqual(free.feature_keys, keys)
-  const custom = { ...free, feature_keys: [...keys, "channels"] }
+  const custom = { ...free, feature_keys: [...keys, "channels", "notifications"] }
   assert.deepEqual(paidPreviews(custom).map(item => item.key), ["ai_settings", "system_settings"])
 })
 

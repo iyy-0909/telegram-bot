@@ -200,4 +200,7 @@ class BarkStorageTests(unittest.TestCase):
             store.upsert_notification_setting(3, "", True, provider="bark")
             self.assertEqual(store.get_notification_setting(3, include_secret=True)["bark_key"], "test_device_key")
             with tenant_scope(2):
+                self.assertEqual(store.list_notification_settings(), [])
                 self.assertIsNone(store.get_notification_setting(3, include_secret=True))
+                self.assertIsNone(store.upsert_notification_setting(3, "other", True))
+            self.assertEqual(store.get_notification_setting(3)["provider"], "bark")

@@ -65,6 +65,7 @@ class PlanRequestTests(unittest.TestCase):
         updated = crud_users.get_user_by_id(self.member)
         self.assertEqual(updated["access_expires_at"], results[0]["granted_until"])
         self.assertIn("channels", updated["feature_keys"])
+        self.assertIn("notifications", updated["feature_keys"])
         with self.assertRaises(AccessConflict):
             crud_users.update_user_access(self.member, plan_tier="free",
                                           expected_revision=original["access_revision"])
@@ -106,6 +107,7 @@ class PlanRequestTests(unittest.TestCase):
         for method, path, expected in [
             ("GET", "/api/plan-requests", 204), ("POST", "/api/plan-requests", 204),
             ("POST", "/api/plan-requests/1/cancel", 204), ("GET", "/api/listener-tasks", 403),
+            ("GET", "/api/notification-settings", 403), ("POST", "/api/notification-settings/1/test", 403),
             ("GET", "/api/admin/plan-requests", 403), ("POST", "/api/plan-requests/1/review", 403),
         ]:
             result = asyncio.run(server.require_admin_auth(
@@ -115,4 +117,6 @@ class PlanRequestTests(unittest.TestCase):
         result = plan_requests.decide_request(row["id"], "approved", 12)
         self.assertEqual(datetime.fromisoformat(result["granted_until"]) -
                          datetime.fromisoformat(result["reviewed_at"]), timedelta(days=365))
-        self.assertTrue(crud_users.get_user_by_session_token(login["token"])[0]["available"])
+        renewed = crud_users.get_user_by_session_token(login["token"])[0]
+        self.assertTrue(renewed["available"])
+        self.assertIn("notifications", renewed["feature_keys"])

@@ -42,6 +42,20 @@ class RuntimeAccessDecisionTests(unittest.TestCase):
         self.assertFalse(support.allowed)
         self.assertEqual(support.reason, "feature_revoked")
 
+    def test_notification_access_follows_plan_and_current_account_status(self):
+        # A paid member may still have the old feature list saved in the database.
+        member = self.user(plan_tier="paid", feature_keys_json='["accounts"]')
+        self.assertTrue(evaluate_user_runtime_access(member, "notifications").allowed)
+        member.plan_tier = "free"
+        member.feature_keys_json = '["accounts","notifications"]'
+        self.assertFalse(evaluate_user_runtime_access(member, "notifications").allowed)
+        member.plan_tier = "paid"
+        member.access_expires_at = datetime.utcnow() - timedelta(seconds=1)
+        self.assertFalse(evaluate_user_runtime_access(member, "notifications").allowed)
+        member.access_expires_at = None
+        member.status = "disabled"
+        self.assertFalse(evaluate_user_runtime_access(member, "notifications").allowed)
+
     def test_disabled_expired_and_missing_feature_fail_closed(self):
         disabled = evaluate_user_runtime_access(
             self.user(status="disabled"),

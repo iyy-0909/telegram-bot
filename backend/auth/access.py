@@ -92,7 +92,7 @@ PLAN_FEATURES = {
     PLAN_PAID: tuple(
         key
         for key in FEATURE_ORDER
-        if key not in {"bulk_replace", "support", "notifications", "alerts"}
+        if key not in {"bulk_replace", "support", "alerts"}
     ),
 }
 
@@ -108,7 +108,7 @@ PLAN_DEFINITIONS = (
     {
         "key": PLAN_PAID,
         "name": "付费版",
-        "description": "开放主要运营功能和内容处理，不开放批量替换、客服、消息通知与系统告警。",
+        "description": "开放主要运营功能、内容处理和账号消息通知，不含批量替换、客服机器人和系统告警。",
         "feature_keys": PLAN_FEATURES[PLAN_PAID],
         "advertisement_required": False,
         "content_processing_enabled": True,

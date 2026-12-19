@@ -646,6 +646,19 @@ class UserSessionTests(unittest.TestCase):
                 "server": ("127.0.0.1", 8000),
             })
 
+        notification_routes = (
+            ("GET", "/api/notification-settings"),
+            ("PUT", "/api/notification-settings/1"),
+            ("POST", "/api/notification-settings/1/generate"),
+            ("POST", "/api/notification-settings/1/test"),
+        )
+        for method, path in notification_routes:
+            denied_next = AsyncMock(return_value=server.Response(status_code=204))
+            denied = asyncio.run(server.require_admin_auth(build_request(path, method), denied_next))
+            self.assertEqual(denied.status_code, 403, (method, path))
+            self.assertEqual(json.loads(denied.body)["code"], "FEATURE_FORBIDDEN")
+            denied_next.assert_not_awaited()
+
         restricted_next = AsyncMock(return_value=server.Response(status_code=204))
         restricted = asyncio.run(
             server.require_admin_auth(
@@ -670,6 +683,7 @@ class UserSessionTests(unittest.TestCase):
                 "bots",
                 "channels",
                 "accounts",
+                "notifications",
                 "ai_settings",
                 "system_settings",
             ],
@@ -713,6 +727,7 @@ class UserSessionTests(unittest.TestCase):
             ("GET", "/api/accounts"),
             ("GET", "/api/bots"),
             ("POST", "/api/bots"),
+            *notification_routes,
         ):
             dependency_next = AsyncMock(
                 return_value=server.Response(status_code=204)
@@ -836,7 +851,6 @@ class UserSessionTests(unittest.TestCase):
         for path in (
             "/api/bulk-replace/preview",
             "/api/support/bots",
-            "/api/notification-settings",
             "/api/control-alerts",
         ):
             request = Request({
@@ -912,6 +926,7 @@ class UserSessionTests(unittest.TestCase):
                 "bots",
                 "channels",
                 "accounts",
+                "notifications",
                 "ai_settings",
                 "system_settings",
             ],

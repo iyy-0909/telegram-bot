@@ -93,7 +93,7 @@ class PlanEditionTests(unittest.TestCase):
         )
         self.assertNotIn("bulk_replace", PLAN_FEATURES["paid"])
         self.assertNotIn("support", PLAN_FEATURES["paid"])
-        self.assertNotIn("notifications", PLAN_FEATURES["paid"])
+        self.assertIn("notifications", PLAN_FEATURES["paid"])
         self.assertNotIn("alerts", PLAN_FEATURES["paid"])
         self.assertIn("ai_settings", PLAN_FEATURES["paid"])
         self.assertIn("system_settings", PLAN_FEATURES["paid"])

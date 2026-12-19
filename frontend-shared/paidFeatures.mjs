@@ -21,6 +21,13 @@ export const paidFeatures = [
     detail: "在监听和克隆任务中复用关键词过滤、联系方式删除、链接处理和头尾模板。",
     example: "为多个任务选用同一份底部模板。更换联系方式时，更新一次模板即可用于后续分发。",
   },
+  {
+    key: "notifications",
+    title: "消息通知",
+    headline: "按账号接收 Telegram 消息提醒",
+    detail: "在「账号管理」中选择 ntfy 或 Bark，设置通知标题和正文，测试成功后再启用。",
+    example: "例如，只为接待客户的账号开启提醒，在通知标题中显示账号名称，方便区分消息来源。",
+  },
 ]
 
 export function paidPreviews(user) {

@@ -222,8 +222,9 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
         setting = dict(has_setting=True, configured=True, enabled=True, account_enabled=True,
                        ntfy_url="work", account_name="工作号", title_template="{account} · {source}",
                        body_template="{account_name} {chat_title} {sender} {username}\n{text} {time}")
+        paid_user = self.runtime_user(plan_tier="paid")
         service = NotificationService(make_config(only_unmuted=False), setting_loader=lambda _: setting,
-                                      access_loader=lambda _: SimpleNamespace(allowed=True))
+                                      access_loader=lambda _: evaluate_user_runtime_access(paid_user, "notifications"))
         event = FakeEvent(private=True)
         event.message.message = "{username}"
         event.message.photo = object()
@@ -265,14 +266,14 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
         values.update(overrides)
         return SimpleNamespace(**values)
 
-    async def test_sync_registers_admin_but_denies_free_paid_disabled_and_expired(self):
+    async def test_sync_registers_admin_but_denies_free_disabled_and_expired(self):
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         denied_users = {
             "free": self.runtime_user(plan_tier="free"),
-            "paid": self.runtime_user(plan_tier="paid"),
+            "disabled_paid": self.runtime_user(plan_tier="paid", status="disabled"),
             "disabled": self.runtime_user(role="admin", status="disabled"),
             "expired": self.runtime_user(
-                plan_tier="free",
+                plan_tier="paid",
                 access_expires_at=now - timedelta(seconds=1),
             ),
         }
@@ -324,10 +325,10 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
         admin_client.add_event_handler.assert_called_once()
         self.assertIn(3, service.registrations)
 
-    async def test_revoked_access_removes_registered_handler_and_blocks_event(self):
+    async def test_paid_downgrade_removes_registered_handler_and_blocks_event(self):
         ntfy = SimpleNamespace(publish=AsyncMock())
         current = {
-            "user": self.runtime_user(role="admin", plan_tier="paid"),
+            "user": self.runtime_user(plan_tier="paid"),
         }
         service = self.make_service(
             make_config(),
@@ -344,7 +345,7 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
         service.account_manager = SimpleNamespace(clients={3: client})
         service.sync_clients()
         handler = service.registrations[3][1]
-        current["user"] = self.runtime_user(plan_tier="paid")
+        current["user"] = self.runtime_user(plan_tier="free")
         event = FakeEvent(private=True)
         event.client = client
 

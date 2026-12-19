@@ -153,7 +153,7 @@ import PlanReviews from "./PlanReviews.vue"
 const DEFAULT_AD_TEXT = "本消息由 Telegram 运营系统免费版自动发送。"
 const FALLBACK_PLANS = [
   { key: "free", name: "免费版", description: "不限任务和资源数量，原文克隆，每日发送一次广告。", advertisement_required: true, content_processing_enabled: false },
-  { key: "paid", name: "付费版", description: "开放主要运营和内容处理功能，不发送广告。", advertisement_required: false, content_processing_enabled: true },
+  { key: "paid", name: "付费版", description: "开放主要运营功能、内容处理和账号消息通知，不发送广告。", advertisement_required: false, content_processing_enabled: true },
 ]
 const users = ref([])
 const tab = ref("users")

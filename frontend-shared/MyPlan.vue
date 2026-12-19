@@ -17,7 +17,7 @@
         <div>{{ user.access_expires_at ? '到期时间：' + planTime(user.access_expires_at) : '永久有效' }}</div>
         <p v-if="expired">业务已暂停。审核通过后，请检查采集账号并手动启动已停止的任务。</p>
         <p v-else-if="!paid">免费版按原文分发，每天发送一次广告，任务、账号和 Bot 数量不限。</p>
-        <p v-else>已开通频道管理、内容处理、AI 改写和系统设置，不发送免费版广告。</p>
+        <p v-else>已开通频道管理、内容处理、AI 改写和系统设置，免每日广告。可在「账号管理」中为每个账号单独配置消息通知。</p>
         <details v-if="features.length">
           <summary>{{ expired ? '套餐包含' : '已开通' }} {{ features.length }} 项功能</summary>
           <p>{{ features.join('、') }}</p>
@@ -47,7 +47,7 @@
       </div>
       <div v-else-if="!paid || user.access_expires_at" class="apply">
         <h3>{{ paid ? "续期付费版" : "升级付费版" }}</h3>
-        <p v-if="!paid && !previews.length">开放频道管理、内容处理、AI 改写和系统设置，免每日广告。</p>
+        <p v-if="!paid && !previews.length">开放频道管理、内容处理、AI 改写、系统设置和消息通知，免每日广告。</p>
         <div class="choices">
           <el-radio-group v-model="days" aria-label="申请时长" :disabled="busy">
             <el-radio-button v-for="day in [30, 90, 365]" :key="day" :value="day">{{ day }} 天</el-radio-button>
@@ -56,7 +56,7 @@
         </div>
         <p v-if="paid && !expired">管理员审核后从当前到期日顺延 {{ days }} 天，不自动扣费。</p>
         <p v-else>管理员审核通过后生效 {{ days }} 天，不自动扣费。</p>
-        <p v-if="!paid" class="excluded">不含批量替换、客服机器人、消息通知和系统告警。</p>
+        <p v-if="!paid" class="excluded">不含批量替换、客服机器人和系统告警。</p>
       </div>
 
       <div class="history">
