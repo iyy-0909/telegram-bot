@@ -303,6 +303,12 @@ class NotificationService:
             provider = "Bark" if isinstance(client, BarkClient) else "ntfy"
             chat = await event.get_chat()
             sender = await event.get_sender()
+            # In a private chat the peer can be the only available sender entity.
+            if getattr(sender, "bot", False) or (
+                source == "private" and getattr(chat, "bot", False)
+            ):
+                return
+
             chat_title = entity_display_name(chat, fallback=str(chat_id or "-"))
             username = entity_username(sender)
             if username == "-":

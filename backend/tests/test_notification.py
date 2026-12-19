@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from auth.runtime_access import evaluate_user_runtime_access
+from notification.bark_client import BarkClient
 from notification.config import NotificationConfig
 from notification.formatter import (
     format_notification_body,
@@ -381,6 +382,45 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
         ntfy.publish.assert_not_awaited()
         event.client.remove_event_handler.assert_called_once_with(handler, builder)
         self.assertNotIn(3, service.registrations)
+
+    async def test_bot_senders_are_skipped_before_membership_and_mute_checks(self):
+        for provider in (NtfyClient, BarkClient):
+            for source in ("private", "group", "channel"):
+                with self.subTest(provider=provider.__name__, source=source):
+                    client = Mock(spec=provider)
+                    service = self.make_service(make_config(), client)
+                    event = FakeEvent(**{source: True})
+                    event.get_sender = AsyncMock(return_value=SimpleNamespace(bot=True))
+                    event.message.mentioned = True
+                    with (
+                        patch("notification.service.is_chat_member", return_value=True) as member,
+                        patch("notification.service.is_chat_muted", return_value=False) as muted,
+                    ):
+                        await service.handle_event(3, event)
+                    member.assert_not_awaited()
+                    muted.assert_not_awaited()
+                    client.publish.assert_not_awaited()
+
+    async def test_private_bot_peer_without_sender_is_not_published(self):
+        client = Mock(spec=NtfyClient)
+        service = self.make_service(make_config(only_unmuted=False), client)
+        event = FakeEvent(private=True)
+        event.get_chat = AsyncMock(return_value=SimpleNamespace(bot=True))
+        event.get_sender = AsyncMock(return_value=None)
+        await service.handle_event(3, event)
+        client.publish.assert_not_awaited()
+
+    async def test_human_messages_with_bot_references_still_notify(self):
+        client = Mock(spec=NtfyClient)
+        service = self.make_service(make_config(only_unmuted=False), client)
+        event = FakeEvent(group=True)
+        event.get_sender = AsyncMock(return_value=SimpleNamespace(bot=False, username="robot"))
+        event.message.via_bot_id = 123
+        await service.handle_event(3, event)
+        event.message.via_bot_id = None
+        event.message.fwd_from = SimpleNamespace(from_id=123)
+        await service.handle_event(3, event)
+        self.assertEqual(client.publish.await_count, 2)
 
     async def test_muted_chat_is_not_published(self):
         ntfy = SimpleNamespace(publish=AsyncMock())
