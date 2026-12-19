@@ -43,7 +43,8 @@
     <el-dialog v-model="visible" class="push-dialog" title="配置消息通知" width="min(560px, calc(100vw - 24px))"
       align-center append-to-body destroy-on-close :close-on-click-modal="false"
       :close-on-press-escape="!busy" :show-close="!busy" @closed="draft = null">
-      <el-form v-if="draft" ref="form" class="push-form" :model="draft" label-position="top" @submit.prevent>
+      <el-form v-if="draft" ref="form" class="push-form" :class="{ 'show-filters': tab === 'filters' }"
+        :model="draft" label-position="top" @submit.prevent>
         <div class="identity">
           <strong>{{ draft.account_name }} · {{ draft.username }}</strong>
           <el-switch v-model="draft.enabled" active-text="启用" :disabled="!draft.account_enabled || busy" />
@@ -107,6 +108,28 @@
               <div class="preview-text">{{ preview.body }}</div>
             </section>
           </el-tab-pane>
+          <el-tab-pane label="过滤规则" name="filters">
+            <div class="filter-hint">匹配任一规则，当前账号就不推送该消息。</div>
+            <div v-for="source in filterSources" :key="source.key" class="filter-row">
+              <strong>{{ source.label }}</strong>
+              <el-radio-group v-model="draft.filters[source.key]" :aria-label="source.label + '过滤范围'" :disabled="busy">
+                <el-radio-button value="none">不过滤</el-radio-button>
+                <el-radio-button value="bots">仅过滤机器人</el-radio-button>
+                <el-radio-button value="all">全部过滤</el-radio-button>
+              </el-radio-group>
+            </div>
+            <div class="filter-extra">
+              <strong>额外过滤</strong>
+              <el-checkbox v-model="draft.filters.forwarded" :disabled="busy">转发的消息</el-checkbox>
+              <el-checkbox v-model="draft.filters.via_bot" :disabled="busy">通过内联机器人发送的消息</el-checkbox>
+            </div>
+            <el-form-item label="过滤关键词（可选）" prop="filters.keywords" :rules="keywordRules">
+              <el-input v-model="draft.filters.keywords" type="textarea" :rows="3" :disabled="busy"
+                placeholder="每行一个关键词，例如&#10;广告&#10;抽奖" />
+              <div class="subtle">匹配正文和媒体说明，忽略大小写。最多 50 行，共 2000 个字符。</div>
+            </el-form-item>
+            <div class="subtle">按 Telegram 标明的发送者识别机器人。测试推送不受过滤规则影响。</div>
+          </el-tab-pane>
         </el-tabs>
       </el-form>
       <template #footer>
@@ -122,11 +145,17 @@
 import { computed, nextTick, onMounted, reactive, ref } from "vue"
 import { ArrowLeft, MagicStick, Promotion, Refresh, RefreshLeft, Setting } from "@element-plus/icons-vue"
 import { ElMessage, ElMessageBox } from "element-plus"
+import { filterKeywordError, notificationFilters } from "./accountNotifications.mjs"
 import { searchRows } from "./search.mjs"
 
 const props = defineProps({ api: { type: Object, required: true }, mobile: Boolean })
 defineEmits(["back"])
 const sounds = ["bell", "chime", "glass", "minuet", "pop", "success"]
+const filterSources = [
+  { key: "private", label: "私聊" },
+  { key: "group", label: "群聊" },
+  { key: "channel", label: "频道" },
+]
 let feedback
 function notify(type, message) {
   feedback?.close()
@@ -212,6 +241,7 @@ async function load() {
 function edit(row) {
   feedback?.close()
   draft.value = { ...row, key: "", encryption: "", encrypted: row.bark_encrypted,
+    filters: notificationFilters(row.filters),
     title_template: row.title_template || defaultTitle, body_template: row.body_template || defaultBody }
   tab.value = "delivery"
   target.value = "body_template"
@@ -257,6 +287,8 @@ function templateError(value, limit) {
 }
 const titleRules = [rule(value => templateError(value, 100))]
 const bodyRules = [rule(value => templateError(value, 1000))]
+
+const keywordRules = [rule(filterKeywordError)]
 
 function rule(check) {
   return { validator: (_, value, done) => {
@@ -310,7 +342,7 @@ async function save(alsoTest) {
     const invalid = await form.value.validate().then(() => null, fields => fields)
     if (invalid) {
       const field = Object.keys(invalid)[0]
-      tab.value = field.endsWith("_template") ? "content" : "delivery"
+      tab.value = field.startsWith("filters.") ? "filters" : field.endsWith("_template") ? "content" : "delivery"
       await nextTick()
       form.value.scrollToField(field)
       return
@@ -335,7 +367,7 @@ async function save(alsoTest) {
       bark_encryption_key: d.encrypted ? d.encryption || undefined : "",
     } : { ntfy_url: topic(d.ntfy_url) }
     const result = await props.api.save(d.account_id, {
-      ...payload, provider: d.provider, enabled: d.enabled,
+      ...payload, provider: d.provider, enabled: d.enabled, filters: d.filters,
       title_template: d.title_template.trim() === defaultTitle ? "" : d.title_template.trim(),
       body_template: d.body_template.trim() === defaultBody ? "" : d.body_template.trim(),
     })
@@ -416,7 +448,21 @@ article:last-child { padding-bottom: 0; }
 .push-preview strong { display: block; color: var(--el-text-color-primary); margin: 6px 0 2px; }
 .preview-text { white-space: pre-wrap; line-height: 1.5; max-height: 160px; overflow: auto; }
 .topic { width: 100%; }
+.filter-hint { padding: 10px 12px; margin-bottom: 8px; background: var(--el-fill-color-light); border-radius: var(--el-border-radius-base); }
+.filter-row, .filter-extra { display: flex; align-items: center; gap: 12px; }
+.filter-row { justify-content: space-between; min-height: 46px; padding-right: 1px; }
+.filter-extra { flex-wrap: wrap; gap: 0 16px; margin: 8px 0 12px; padding-top: 8px; border-top: 1px solid var(--el-border-color-lighter); }
+.filter-extra .el-checkbox { margin: 0; }
+.filter-hint, .push-form .subtle { line-height: 1.5; }
+.push-form .el-textarea + .subtle { margin-top: 6px; }
 @media (max-width: 600px) {
+  .push-form.show-filters { max-height: calc(100dvh - 164px); }
+  .filter-row { gap: 4px; flex-wrap: wrap; }
+  .filter-row :deep(.el-radio-button__inner) { padding: 12px 8px; }
+  .filter-extra strong { width: 100%; }
+  .filter-extra .el-checkbox { height: 40px; }
+  .filter-extra :deep(.el-checkbox__label) { white-space: normal; }
+  .push-form :deep(.el-tabs__item) { padding-inline: 12px; }
   .variables .el-button { padding-inline: 2px; height: 36px; }
   .push-form :deep(.el-input__inner), .push-form :deep(.el-textarea__inner) { font-size: 16px; }
   :global(.push-dialog .el-dialog__footer) { display: flex; justify-content: flex-end; gap: 6px; }

@@ -127,10 +127,46 @@ class BarkStorageTests(unittest.TestCase):
                     self.assertNotIn("title_template", {r[1] for r in old.execute("pragma table_info(notification_account_settings)")})
                 with engine.connect() as conn:
                     self.assertEqual(tuple(conn.exec_driver_sql(
-                        "SELECT enabled, ntfy_url, bark_key, title_template, body_template FROM notification_account_settings"
-                    ).one()), (1, "topic", "sample", "", ""))
+                        "SELECT enabled, ntfy_url, bark_key, title_template, body_template, filters_json "
+                        "FROM notification_account_settings"
+                    ).one()), (1, "topic", "sample", "", "", "{}"))
             finally:
                 engine.dispose()
+
+    def test_filter_api_roundtrip_isolated_and_preserved_on_legacy_updates(self):
+        from api.server import NotificationSettingUpdate, api_update_notification_setting
+
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Account.__table__.create(engine)
+        NotificationAccountSetting.__table__.create(engine)
+        sessions = sessionmaker(bind=engine)
+        with sessions.begin() as db:
+            for i in [3, 4]:
+                db.add(Account(id=i, owner_user_id=1, name="test", session_path=f"test-{i}"))
+        with patch.object(store, "SessionLocal", sessions), tenant_scope(1):
+            defaults = store.get_notification_setting(4)["filters"]
+            self.assertEqual(defaults, dict(private="bots", group="none", channel="none",
+                                            forwarded=False, via_bot=False, keywords=""))
+            rules = dict(private="none", group="bots", channel="all", forwarded=True,
+                         via_bot=True, keywords="  优惠 \n\n SALE ")
+            saved = api_update_notification_setting(3, NotificationSettingUpdate(
+                enabled=True, ntfy_url="demo", filters=rules))
+            self.assertEqual(saved["filters"], dict(rules, keywords="优惠\nSALE"))
+            store.upsert_notification_setting(3, "", True, provider="bark", bark_key="sample_device")
+            store.update_notification_test_result(3, "success", "OK")
+            self.assertEqual(store.get_notification_setting(3)["filters"], saved["filters"])
+            self.assertEqual(store.get_notification_setting(4)["filters"], defaults)
+            with tenant_scope(2):
+                self.assertIsNone(store.upsert_notification_setting(3, "demo", True, filters={}))
+                self.assertEqual(store.list_notification_settings(), [])
+            for invalid in ({"group": "invalid"}, {"bad_key": True}, {"via_bot": "false"},
+                            {"keywords": "x\n" * 51}, {"keywords": "x" * 2001}):
+                with self.assertRaises(ValueError):
+                    NotificationSettingUpdate(filters=invalid)
+            self.assertEqual(store.get_notification_setting(3)["filters"], saved["filters"])
+            reset = api_update_notification_setting(3, NotificationSettingUpdate(ntfy_url="demo", filters={}))
+            self.assertEqual(reset["filters"], defaults)
 
     def test_template_roundtrip_reset_and_legacy_update(self):
         engine = create_engine("sqlite://")

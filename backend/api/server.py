@@ -216,6 +216,7 @@ from db.crud_notification import (
 from notification.config import NotificationConfig
 from notification.bark_client import validate_server as validate_bark_server
 from notification.client import create_push_client
+from notification.filters import NotificationFilters
 from notification.formatter import render_notification
 from notification.ntfy_client import (
     generate_ntfy_topic,
@@ -1159,6 +1160,7 @@ class AccountUpdate(BaseModel):
 
 
 class NotificationSettingUpdate(BaseModel):
+    filters: Optional[NotificationFilters] = None
     title_template: Optional[str] = None
     body_template: Optional[str] = None
     provider: Literal["ntfy", "bark"] = "ntfy"
@@ -4848,6 +4850,7 @@ def api_update_notification_setting(account_id: int, data: NotificationSettingUp
             bark_key=data.bark_key, bark_sound=data.bark_sound,
             bark_encryption_key=data.bark_encryption_key,
             title_template=data.title_template, body_template=data.body_template,
+            filters=data.filters,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

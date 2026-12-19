@@ -13,6 +13,7 @@ from db.models import Account
 from notification.config import NotificationConfig
 from notification.bark_client import BarkClient, telegram_link
 from notification.client import create_push_client
+from notification.filters import NotificationFilters
 from notification.formatter import (
     entity_display_name,
     entity_username,
@@ -303,10 +304,8 @@ class NotificationService:
             provider = "Bark" if isinstance(client, BarkClient) else "ntfy"
             chat = await event.get_chat()
             sender = await event.get_sender()
-            # In a private chat the peer can be the only available sender entity.
-            if getattr(sender, "bot", False) or (
-                source == "private" and getattr(chat, "bot", False)
-            ):
+            filters = NotificationFilters.model_validate(setting.get("filters", {}))
+            if filters.blocks(source, message, sender, chat):
                 return
 
             chat_title = entity_display_name(chat, fallback=str(chat_id or "-"))

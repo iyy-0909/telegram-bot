@@ -384,12 +384,24 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
         event.client.remove_event_handler.assert_called_once_with(handler, builder)
         self.assertNotIn(3, service.registrations)
 
-    async def test_bot_senders_are_skipped_before_membership_and_mute_checks(self):
+    async def test_only_private_bot_messages_are_filtered_by_default(self):
+        for provider in (NtfyClient, BarkClient):
+            for source in ("private", "group", "channel"):
+                with self.subTest(provider=provider.__name__, source=source):
+                    client = Mock(spec=provider)
+                    service = self.make_service(make_config(only_unmuted=False), client)
+                    event = FakeEvent(**{source: True})
+                    event.get_sender = AsyncMock(return_value=SimpleNamespace(bot=True))
+                    await service.handle_event(3, event)
+                    self.assertEqual(client.publish.await_count, int(source != "private"))
+
+    async def test_selected_bot_filters_apply_before_membership_and_mute_checks(self):
         for provider in (NtfyClient, BarkClient):
             for source in ("private", "group", "channel"):
                 with self.subTest(provider=provider.__name__, source=source):
                     client = Mock(spec=provider)
                     service = self.make_service(make_config(), client)
+                    service.resolve_push_client.return_value = (client, "", {"filters": {source: "bots"}})
                     event = FakeEvent(**{source: True})
                     event.get_sender = AsyncMock(return_value=SimpleNamespace(bot=True))
                     event.message.mentioned = True
@@ -410,6 +422,32 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
         event.get_sender = AsyncMock(return_value=None)
         await service.handle_event(3, event)
         client.publish.assert_not_awaited()
+
+    async def test_per_account_filters_check_original_content_and_chat_type(self):
+        client = Mock(spec=NtfyClient)
+        service = self.make_service(make_config(only_unmuted=False), client)
+        rules = {"private": "none", "group": "bots", "channel": "all",
+                 "forwarded": True, "via_bot": True, "keywords": "  AdVeRt  \n\n优惠"}
+        service.resolve_push_client.return_value = (client, "", {"filters": rules, "body_template": "新消息"})
+        private = FakeEvent(private=True)
+        private.get_chat = AsyncMock(return_value=SimpleNamespace(bot=True))
+        await service.handle_event(3, private)
+        # Telegram supergroups may set both flags. Use the group rule first.
+        group = FakeEvent(group=True, channel=True)
+        await service.handle_event(3, group)
+        self.assertEqual(client.publish.await_count, 2)
+        group.get_sender = AsyncMock(return_value=SimpleNamespace(bot=True))
+        await service.handle_event(3, group)
+        await service.handle_event(3, FakeEvent(channel=True))
+        for fields in ({"via_bot_id": 7}, {"fwd_from": SimpleNamespace(from_id=7)},
+                       {"message": "An ADVERT here"}, {"message": "领取优惠", "photo": object()}):
+            event = FakeEvent(group=True)
+            vars(event.message).update(fields)
+            await service.handle_event(3, event)
+        self.assertEqual(client.publish.await_count, 2)
+        service.resolve_push_client.return_value = (client, "", {"filters": {}})
+        await service.handle_event(4, group)
+        self.assertEqual(client.publish.await_count, 3)
 
     async def test_human_messages_with_bot_references_still_notify(self):
         client = Mock(spec=NtfyClient)
