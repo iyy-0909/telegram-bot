@@ -70,27 +70,28 @@
         </el-table-column>
         <el-table-column label="最后登录" width="168"><template #default="{ row }">{{ formatTime(row.last_login_at) }}</template></el-table-column>
         <el-table-column label="操作" width="116" fixed="right">
-          <template #default="{ row }"><request-button link type="primary" @click="openDrawer(row)">{{ row.role === "admin" ? "查看" : "配置" }}</request-button></template>
+          <template #default="{ row }"><request-button link type="primary" @click="openDialog(row)">{{ row.role === "admin" ? "查看" : "配置" }}</request-button></template>
         </el-table-column>
       </el-table>
 
       <el-pagination v-if="filteredUsers.length > pageSize" v-model:current-page="page" background layout="prev, pager, next, total" :page-size="pageSize" :total="filteredUsers.length" />
     </div>
 
-    <el-drawer v-model="drawerVisible" class="user-access-drawer" :title="drawerTitle" size="600px" destroy-on-close
-      :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
+    <el-dialog v-model="dialogVisible" class="user-access-dialog form-dialog" :title="dialogTitle"
+      width="min(840px, calc(100vw - 24px))" align-center append-to-body destroy-on-close
+      :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
       <template v-if="selectedUser">
-        <el-alert v-if="isSelectedAdmin" type="warning" show-icon :closable="false" title="管理员始终拥有全部功能，不受版本和使用期限限制。" class="drawer-alert" />
+        <el-alert v-if="isSelectedAdmin" type="warning" show-icon :closable="false" title="管理员始终拥有全部功能，不受版本和使用期限限制。" class="dialog-alert" />
 
         <el-form label-position="top" class="access-form">
-          <section class="form-section">
+          <section class="form-section account-state">
             <div class="section-heading"><h3>账号状态</h3><p>停用后，现有登录会立即失效。</p></div>
             <el-radio-group v-model="form.status" :disabled="isSelectedAdmin || saving">
               <el-radio-button value="active">正常</el-radio-button><el-radio-button value="disabled">停用</el-radio-button>
             </el-radio-group>
           </section>
 
-          <section class="form-section">
+          <section class="form-section account-plan">
             <div class="section-heading"><h3>账号版本</h3><p>版本权限由系统固定，不能单独勾选功能。</p></div>
             <el-radio-group v-model="form.plan_tier" class="plan-options" :disabled="isSelectedAdmin || saving">
               <el-radio v-for="plan in plans" :key="plan.key" :value="plan.key" border>
@@ -132,12 +133,12 @@
       </template>
 
       <template #footer>
-        <div class="drawer-footer">
-          <request-button :disabled="saving" @click="drawerVisible = false">关闭</request-button>
+        <div class="dialog-footer">
+          <request-button :disabled="saving" @click="dialogVisible = false">关闭</request-button>
           <request-button v-if="!isSelectedAdmin" type="primary" :loading="saving" @click="saveAccess">保存配置</request-button>
         </div>
       </template>
-    </el-drawer>
+    </el-dialog>
   </section>
 </template>
 
@@ -149,8 +150,8 @@ import { ElMessage, ElMessageBox } from "element-plus"
 import { getAdminUsers, getFeatureCatalog, updateAdminUserAccess, getPlanRequests } from "../api/userAccess"
 import { extendedExpiry } from "../../../frontend-shared/planApi.mjs"
 import PlanReviews from "./PlanReviews.vue"
+import { DEFAULT_AD_TEXT } from "../../../frontend-shared/branding.mjs"
 
-const DEFAULT_AD_TEXT = "本消息由 Telegram 运营系统免费版自动发送。"
 const FALLBACK_PLANS = [
   { key: "free", name: "免费版", description: "不限任务和资源数量，原文克隆，每日发送一次广告。", advertisement_required: true, content_processing_enabled: false },
   { key: "paid", name: "付费版", description: "开放主要运营功能、内容处理和账号消息通知，不发送广告。", advertisement_required: false, content_processing_enabled: true },
@@ -164,7 +165,7 @@ const adErrors = reactive({ text: "", time: "" })
 const plans = ref(FALLBACK_PLANS)
 const loading = ref(false)
 const loadError = ref("")
-const drawerVisible = ref(false)
+const dialogVisible = ref(false)
 const selectedUser = ref(null)
 const saving = ref(false)
 const expiryMode = ref("permanent")
@@ -176,7 +177,7 @@ const filters = reactive({ keyword: "", plan: "all", state: "all" })
 const form = reactive({ status: "active", plan_tier: "free", advertisement_text: DEFAULT_AD_TEXT, advertisement_send_time: "12:00", access_expires_at: null })
 
 const isSelectedAdmin = computed(() => selectedUser.value?.role === "admin")
-const drawerTitle = computed(() => selectedUser.value ? `${isSelectedAdmin.value ? "查看" : "配置"}账号 · ${selectedUser.value.username}` : "配置账号")
+const dialogTitle = computed(() => selectedUser.value ? `${isSelectedAdmin.value ? "查看" : "配置"}账号 · ${selectedUser.value.username}` : "配置账号")
 const selectedPlan = computed(() => plans.value.find((item) => item.key === form.plan_tier))
 const renewalBase = computed(() => {
   const user = selectedUser.value
@@ -270,7 +271,7 @@ async function loadData() {
     loading.value = false
   }
 }
-function openDrawer(user) {
+function openDialog(user) {
   adErrors.text = adErrors.time = ""
   selectedUser.value = user
   form.status = user.status === "disabled" ? "disabled" : "active"
@@ -280,7 +281,7 @@ function openDrawer(user) {
   form.access_expires_at = toPickerValue(user.access_expires_at)
   expiryMode.value = user.access_expires_at ? "custom" : "permanent"
   dateError.value = ""
-  drawerVisible.value = true
+  dialogVisible.value = true
 }
 function handleExpiryModeChange(mode) { dateError.value = ""; if (mode === "permanent") form.access_expires_at = null; else if (!form.access_expires_at) setQuickDays(30) }
 function setQuickDays(days) { form.access_expires_at = toPickerValue(extendedExpiry(renewalBase.value, days)); expiryMode.value = "custom"; dateError.value = "" }
@@ -326,7 +327,7 @@ async function saveAccess() {
       if (index >= 0) users.value.splice(index, 1, updatedUser)
     }
     ElMessage.success("账号配置已保存")
-    drawerVisible.value = false
+    dialogVisible.value = false
   } catch (error) {
     ElMessage.error(readError(error, "保存账号配置失败"))
   } finally {
@@ -353,7 +354,7 @@ onMounted(loadData)
 .ad-cell small, .expiry-cell small { overflow: hidden; color: var(--el-text-color-secondary); text-overflow: ellipsis; white-space: nowrap; }
 .muted-text { color: var(--el-text-color-secondary); }
 .el-pagination { justify-content: flex-end; margin-top: 14px; }
-.drawer-alert { margin-bottom: 16px; }
+.dialog-alert { margin-bottom: 16px; }
 .access-form { display: grid; min-width: 0; gap: 16px; }
 .form-section { min-width: 0; padding: 16px; border: 1px solid var(--el-border-color); border-radius: 8px; }
 .section-heading { margin-bottom: 14px; }
@@ -369,12 +370,19 @@ onMounted(loadData)
 .quick-days .el-button { margin-left: 0; }
 .expiry-picker, .time-picker { width: 100% !important; }
 .field-error { margin-top: 6px; color: var(--el-color-danger); font-size: 12px; }
-.drawer-footer { display: flex; justify-content: flex-end; gap: 8px; }
+.dialog-footer { display: flex; justify-content: flex-end; gap: 8px; }
+.dialog-footer .el-button { margin: 0; }
+@media (min-width: 760px) {
+  .access-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .account-state, .account-plan, .account-plan + :last-child { grid-column: 1 / -1; }
+  .account-state { display: flex; align-items: center; justify-content: space-between; }
+  .account-state .section-heading { margin-bottom: 0; }
+  .plan-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 900px) {
   .page-header { align-items: stretch; flex-direction: column; }
   .filters { grid-template-columns: 1fr; max-width: none; }
   .table-panel { padding: 12px; overflow: hidden; }
-  :global(.user-access-drawer) { width: 100% !important; }
 }
 @media (max-width: 520px) {
   .form-section { padding: 12px; }

@@ -87,7 +87,7 @@
 </template>
 
 <script setup>
-import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
+import { useRequestEmit } from './requestActions.mjs'
 
 const props = defineProps({
   requestActions: { type: Object, default: () => ({}) },

@@ -2,11 +2,13 @@ import { http } from "./client"
 import { aiPromptApi } from "../../../frontend-shared/aiPromptApi.mjs"
 import { notificationApi } from "../../../frontend-shared/notificationApi.mjs"
 import { planApi } from "../../../frontend-shared/planApi.mjs"
+import { scheduledTaskApi } from "../../../frontend-shared/scheduledTaskApi.mjs"
 
 export const notifications = notificationApi(http)
 export const aiPromptsApi = aiPromptApi(http)
 export const { getAiPrompts } = aiPromptsApi
 export const myPlan = planApi(http)
+export const scheduledTasks = scheduledTaskApi(http)
 
 export function loginAdmin(password, username = "") {
   return http.post("/api/auth/login", { username, password })

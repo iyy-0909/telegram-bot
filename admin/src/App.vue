@@ -91,6 +91,12 @@
       />
     </div>
 
+    <ScheduledTasks
+      v-if="activeMenu === 'scheduled-tasks' && hasFeature('scheduled_tasks')"
+      :key="currentUser.id"
+      :api="scheduledTasks"
+    />
+
     <div v-if="activeMenu === 'settings'">
       <SystemSettingsWorkspace
         :settings="sendSettings"
@@ -359,6 +365,8 @@ import MainLayout from "./layouts/MainLayout.vue"
 import StatusCards from "./components/StatusCards.vue"
 const ListenerTaskTable = defineAsyncComponent(() => import("./components/ListenerTaskTable.vue"))
 const ListenerTaskDialog = defineAsyncComponent(() => import("./components/ListenerTaskDialog.vue"))
+const ScheduledTasks = defineAsyncComponent(() => import("../../frontend-shared/ScheduledTasks.vue"))
+import { scheduledTasks } from "./api/scheduledTasks"
 const AiConfigWorkspace = defineAsyncComponent(() => import("./components/AiConfigWorkspace.vue"))
 import AiPromptDialog from "../../frontend-shared/AiPromptDialog.vue"
 const SystemSettingsWorkspace = defineAsyncComponent(() => import("./components/SystemSettingsWorkspace.vue"))
@@ -612,6 +620,7 @@ const MENU_FEATURES = {
   home: "dashboard",
   rules: "listener_tasks",
   clone: "clone_tasks",
+  "scheduled-tasks": "scheduled_tasks",
   bots: "bots",
   "my-channels": "channels",
   "bulk-replace": "bulk_replace",
@@ -628,6 +637,7 @@ const MENU_FEATURES = {
 const FEATURE_DEPENDENCIES = {
   listener_tasks: ["accounts", "bots"],
   clone_tasks: ["accounts", "bots"],
+  scheduled_tasks: ["channels", "bots"],
   notifications: ["accounts"],
 }
 const VALID_MENUS = Object.keys(MENU_FEATURES)

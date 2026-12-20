@@ -86,6 +86,17 @@ class PlanEditionTests(unittest.TestCase):
         finally:
             db.close()
 
+    def test_product_name_in_api_and_free_plan_default_preserves_custom_text(self):
+        self.assertEqual(server.app.title, "云帆频道助手 API")
+        custom_id = self.add_user("custom")
+        with self.session_local.begin() as db:
+            user = UserAccount(username="new", password_hash="test-hash")
+            db.add(user)
+            db.flush()
+            self.assertEqual(user.advertisement_text, "本消息由云帆频道助手免费版自动发送。")
+            self.assertEqual(crud_users.user_to_dict(db.get(UserAccount, custom_id))["advertisement_text"],
+                             "custom 的广告")
+
     def test_fixed_plan_features_match_product_rules(self):
         self.assertEqual(
             plan_feature_keys("free"),

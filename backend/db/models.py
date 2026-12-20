@@ -7,6 +7,7 @@ from sqlalchemy import DateTime
 from sqlalchemy import UniqueConstraint
 from sqlalchemy import Index, text
 from datetime import datetime
+from branding import DEFAULT_FREE_ADVERTISEMENT_TEXT
 from db.database import Base
 from sqlalchemy import JSON
 
@@ -532,6 +533,38 @@ class MyChannel(Base):
     updated_at = Column(DateTime, default=datetime.utcnow)
 
 
+class ScheduledTask(Base):
+    """Text post or single-post clone. All persisted instants are UTC, wall times are Beijing time."""
+
+    __tablename__ = "scheduled_tasks"
+    __table_args__ = (
+        Index("ix_scheduled_due", "status", "next_run_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id = Column(Integer, primary_key=True)
+    owner_user_id = Column(Integer, nullable=False, index=True)
+    my_channel_id = Column(Integer, nullable=False, index=True)
+    target_channel = Column(String, nullable=False)
+    content = Column(Text, nullable=False)
+    buttons = Column(JSON, nullable=False, default=list)
+    clone_config = Column(JSON, nullable=True)
+    repeat = Column(String(8), nullable=False)
+    interval_minutes = Column(Integer, nullable=True)
+    schedule_date = Column(String(10), nullable=False)
+    send_time = Column(String(5), nullable=False)
+    end_time = Column(String(5))
+    status = Column(String(16), nullable=False, default="pending")
+    next_run_at = Column(DateTime)
+    claimed_at = Column(DateTime)
+    last_run_at = Column(DateTime)
+    last_status = Column(String(16))
+    last_error = Column(Text, nullable=False, default="")
+    last_message_id = Column(Integer)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class TaskChannelLink(Base):
     """Stable link between a task and one of its source or target channels."""
 
@@ -916,7 +949,7 @@ class UserAccount(Base):
     access_expires_at = Column(DateTime, nullable=True)
     advertisement_text = Column(
         Text,
-        default="本消息由 Telegram 运营系统免费版自动发送。",
+        default=DEFAULT_FREE_ADVERTISEMENT_TEXT,
         nullable=False,
     )
     advertisement_send_time = Column(

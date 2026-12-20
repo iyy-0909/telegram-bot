@@ -236,7 +236,7 @@ import { taskChannels, uniqueChannels } from "../../../frontend-shared/taskSetup
 import AiPromptSelect from "../../../frontend-shared/AiPromptSelect.vue"
 import AiRewriteRatioField from "../../../frontend-shared/AiRewriteRatioField.vue"
 import ReplaceRulesEditor from "../../../frontend-shared/ReplaceRulesEditor.vue"
-import TemplateRulePanel from "./TemplateRulePanel.vue"
+import TemplateRulePanel from "../../../frontend-shared/TemplateRulePanel.vue"
 
 const props = defineProps({
   requestActions: { type: Object, default: () => ({}) },

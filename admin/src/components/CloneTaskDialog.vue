@@ -61,129 +61,8 @@
         description="内容过滤、替换、联系方式处理、二维码过滤、AI 改写和内容模板均不可配置。"
       />
 
-      <section v-if="contentProcessingEnabled" class="form-section">
-        <div class="section-title">内容处理</div>
-
-        <div class="form-grid two">
-          <el-form-item label="通用过滤规则">
-            <el-select
-              v-model="localForm.selected_filter_template_group_id"
-              clearable
-              filterable
-              placeholder="选择过滤规则"
-            >
-              <el-option
-                v-for="group in enabledTemplateGroupsByType('filter')"
-                :key="group.id"
-                :label="templateLabel(group)"
-                :value="group.id"
-              />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="链接配置">
-            <el-select
-              v-model="localForm.selected_link_template_group_id"
-              clearable
-              filterable
-              placeholder="不选则保持当前链接处理逻辑"
-            >
-              <el-option
-                v-for="group in enabledTemplateGroupsByType('link')"
-                :key="group.id"
-                :label="templateLabel(group)"
-                :value="group.id"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="联系方式配置">
-            <el-select
-              v-model="localForm.selected_contact_template_group_id"
-              clearable
-              filterable
-              placeholder="不选则使用默认联系方式删除配置"
-            >
-              <el-option
-                v-for="group in enabledTemplateGroupsByType('contact')"
-                :key="group.id"
-                :label="templateLabel(group)"
-                :value="group.id"
-              />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="任务补充过滤词">
-            <el-select
-              v-model="blockedKeywordList"
-              multiple
-              filterable
-              allow-create
-              default-first-option
-              placeholder="输入关键词后回车"
-            >
-              <el-option
-                v-for="keyword in blockedKeywordList"
-                :key="keyword"
-                :label="keyword"
-                :value="keyword"
-              />
-            </el-select>
-          </el-form-item>
-        </div>
-
-        <el-form-item label="替换词">
-          <ReplaceRulesEditor v-model="localForm.replace_words" />
-        </el-form-item>
-
-        <div class="switch-grid">
-          <div class="switch-row">
-            <span>删除旧联系方式</span>
-            <el-switch v-model="localForm.remove_contact_lines" />
-          </div>
-          <div class="switch-row">
-            <span>仅移除二维码图片</span>
-            <el-switch v-model="localForm.filter_qr_code" aria-label="仅移除二维码图片" />
-          </div>
-          <div class="switch-row">
-            <span>跳过含日期或节日的内容</span>
-            <el-switch v-model="localForm.filter_dates_holidays" aria-label="跳过含日期或节日的内容" />
-          </div>
-        </div>
-        <div v-if="localForm.filter_dates_holidays" class="field-help">
-          仅历史克隆：正文或图注含 12.1、12月15日、春节等，跳过整条消息或整组相册。“今天”“今晚”不触发。
-        </div>
-      </section>
-
-      <section v-if="contentProcessingEnabled" class="form-section">
-        <div class="section-title">AI 改写</div>
-        <div class="switch-row">
-          <span>启用 AI 改写</span>
-          <el-switch v-model="localForm.ai_rewrite_enabled" />
-        </div>
-        <template v-if="localForm.ai_rewrite_enabled">
-          <div class="field-help">先执行现有过滤和联系方式清理，再调用所选模型；未配置密钥或调用失败时按下方策略处理。</div>
-          <div class="form-grid two ai-grid">
-            <el-form-item label="模型供应商"><el-select v-model="localForm.ai_rewrite_provider"><el-option label="Grok（xAI）" value="grok" /><el-option label="DeepSeek" value="deepseek" /></el-select></el-form-item>
-            <el-form-item label="模型名称（可选）"><el-input v-model="localForm.ai_rewrite_model" :placeholder="localForm.ai_rewrite_provider === 'deepseek' ? '默认 deepseek-v4-flash' : '默认 grok-4.6'" /></el-form-item>
-            <el-form-item label="最大输出字数"><el-input-number v-model="localForm.ai_rewrite_max_chars" :min="100" :max="4000" /></el-form-item>
-            <el-form-item label="调用失败时"><el-select v-model="localForm.ai_rewrite_failure_mode"><el-option label="发送清洗后的原文" value="fallback" /><el-option label="跳过本条内容" value="skip" /></el-select></el-form-item>
-          </div>
-          <el-form-item v-if="!usesAdaptiveGrok(localForm.ai_rewrite_provider, localForm.ai_prompt_mode)" label="改写比例">
-            <AiRewriteRatioField v-model="localForm.ai_rewrite_ratio" :provider="localForm.ai_rewrite_provider" />
-          </el-form-item>
-          <el-form-item label="改写提示词">
-            <AiPromptSelect :provider="localForm.ai_rewrite_provider" v-model="localForm.ai_prompt_template_id" v-model:mode="localForm.ai_prompt_mode" v-model:legacy="localForm.ai_rewrite_prompt" :prompts="aiPrompts" />
-          </el-form-item>
-        </template>
-      </section>
-
-      <section v-if="contentProcessingEnabled" class="form-section">
-        <TemplateRulePanel
-          :values="localForm"
-          :templates="templates"
-          :request-actions="{ 'update': updateTemplateField }"
-        />
-      </section>
+      <CloneContentFields v-if="contentProcessingEnabled" :local-form="localForm"
+        :templates="templates" :ai-prompts="aiPrompts" />
 
       <section class="form-section">
         <div class="section-title">任务开关</div>
@@ -209,16 +88,14 @@
 </template>
 
 <script setup>
-import { normalizePromptMode, usesAdaptiveGrok } from "../../../frontend-shared/aiContentTypes.mjs"
+import { normalizePromptMode } from "../../../frontend-shared/aiContentTypes.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, reactive, ref, watch } from "vue"
 import TaskDeliveryFields from "./TaskDeliveryFields.vue"
 import { taskChannels, uniqueChannels, normalizeChannelInput } from "../../../frontend-shared/taskSetup.mjs"
-import AiPromptSelect from "../../../frontend-shared/AiPromptSelect.vue"
-import AiRewriteRatioField from "../../../frontend-shared/AiRewriteRatioField.vue"
-import ReplaceRulesEditor from "../../../frontend-shared/ReplaceRulesEditor.vue"
-import TemplateRulePanel from "./TemplateRulePanel.vue"
+import CloneContentFields from "../../../frontend-shared/CloneContentFields.vue"
+import { normalizeJsonArrayString } from "../../../frontend-shared/cloneKeywords.mjs"
 
 const props = defineProps({
   requestActions: { type: Object, default: () => ({}) },
@@ -306,15 +183,6 @@ const targetChannelValues = computed({
   },
   set(value) {
     localForm.target_channels = JSON.stringify(uniqueChannels(value))
-  },
-})
-
-const blockedKeywordList = computed({
-  get() {
-    return parseJsonArray(localForm.blocked_keywords)
-  },
-  set(value) {
-    localForm.blocked_keywords = JSON.stringify(uniqueStrings(value), null, 0)
   },
 })
 
@@ -435,43 +303,6 @@ function submit(startAfterSave) {
   return emit("submit", { ...payload, startAfterSave })
 }
 
-function enabledTemplateGroupsByType(type) {
-  return props.templates.filter(
-    (template) => template.type === type && template.enabled && !template.parent_id,
-  )
-}
-
-function templateLabel(template) {
-  return template.name || `模板 ${template.id}`
-}
-
-function parseJsonArray(value) {
-  try {
-    const parsed = JSON.parse(value || "[]")
-    return Array.isArray(parsed) ? uniqueStrings(parsed) : []
-  } catch {
-    return uniqueStrings(String(value || "").split(/[\n,，\s]+/))
-  }
-}
-
-function normalizeJsonArrayString(value) {
-  return JSON.stringify(parseJsonArray(value), null, 0)
-}
-
-function uniqueStrings(items) {
-  const seen = new Set()
-  const result = []
-
-  for (const item of items || []) {
-    const text = String(item || "").trim()
-    if (!text || seen.has(text)) continue
-    seen.add(text)
-    result.push(text)
-  }
-
-  return result
-}
-
 function normalizeTemplateId(value) {
   if (value === null || value === undefined || value === "") {
     return null
@@ -501,11 +332,6 @@ function toBoundedNumber(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.floor(numberValue)))
 }
 
-function updateTemplateField({ key, value }) {
-  if (Object.prototype.hasOwnProperty.call(localForm, key)) {
-    localForm[key] = value
-  }
-}
 </script>
 
 <style scoped>

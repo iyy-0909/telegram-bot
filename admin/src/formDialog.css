@@ -1,0 +1,32 @@
+/* Long desktop forms scroll between the title and actions, even on short screens. */
+.el-dialog.form-dialog {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-height: calc(100dvh - 32px);
+  padding: 20px;
+}
+.form-dialog .el-dialog__header,
+.form-dialog .el-dialog__footer {
+  flex: none;
+}
+.form-dialog .el-dialog__header {
+  overflow-wrap: anywhere;
+}
+.form-dialog .el-dialog__body {
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 2px 8px;
+  margin-inline: -8px;
+}
+.form-dialog .el-dialog__footer {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+@media (max-width: 540px) {
+  .el-dialog.form-dialog { padding: 14px; }
+  .form-dialog .el-dialog__footer .el-button { min-height: 40px; }
+}

@@ -54,6 +54,7 @@
 </template>
 
 <script setup>
+import { PRODUCT_NAME } from "../../../frontend-shared/branding.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
@@ -109,7 +110,7 @@ onMounted(() => {
 onBeforeUnmount(() => headerObserver?.disconnect())
 
 const allNavItems = [
-  { key: "home", label: "首页", title: "移动运营台", icon: House },
+  { key: "home", label: "首页", title: PRODUCT_NAME, icon: House },
   { key: "listeners", label: "监听", title: "监听任务", icon: Switch },
   { key: "clones", label: "克隆", title: "克隆任务", icon: Collection },
   { key: "channels", label: "频道", title: "我的频道", icon: Grid },

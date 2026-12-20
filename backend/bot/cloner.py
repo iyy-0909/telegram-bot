@@ -209,6 +209,18 @@ def _clone_date_filter(task, raw_text, album_messages=None):
     return None
 
 
+async def process_clone_content(raw_text, task, *, album_messages=None):
+    blocked = _clone_date_filter(task, raw_text, album_messages)
+    if blocked:
+        return blocked
+
+    with tenant_scope(
+        getattr(task, "owner_user_id", None),
+        is_admin=False,
+    ):
+        return await process_content_async(raw_text, task)
+
+
 async def process_current_clone_content(raw_text, task, *, album_messages=None):
     """Process content against fresh policy and revalidate after awaited AI."""
     current_task = load_current_clone_runtime_task(task, persist_stop=True)
@@ -224,15 +236,7 @@ async def process_current_clone_content(raw_text, task, *, album_messages=None):
             policy_signature=signature,
         )
 
-    blocked = _clone_date_filter(current_task, raw_text, album_messages)
-    if blocked:
-        return current_task, blocked
-
-    with tenant_scope(
-        getattr(current_task, "owner_user_id", None),
-        is_admin=False,
-    ):
-        result = await process_content_async(raw_text, current_task)
+    result = await process_clone_content(raw_text, current_task, album_messages=album_messages)
 
     refreshed_task = load_current_clone_runtime_task(
         current_task,

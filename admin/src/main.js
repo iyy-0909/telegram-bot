@@ -7,6 +7,7 @@ import { createRequestButton, createRequestSwitch } from '../../frontend-shared/
 import '../../frontend-shared/requestButton.css'
 import 'element-plus/dist/index.css'
 import './taskTables.css'
+import './formDialog.css'
 import axios from 'axios'
 import App from './App.vue'
 import { redirectToMobileSite } from './deviceRedirect'

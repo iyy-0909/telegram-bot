@@ -1,6 +1,8 @@
 import json
 from datetime import datetime, timezone
 
+from branding import DEFAULT_FREE_ADVERTISEMENT_TEXT
+
 
 FEATURE_DEFINITIONS = (
     {
@@ -19,6 +21,12 @@ FEATURE_DEFINITIONS = (
         "name": "克隆任务",
         "description": "查看和管理历史克隆任务。",
         "requires": ("accounts", "bots"),
+    },
+    {
+        "key": "scheduled_tasks",
+        "name": "定时任务",
+        "description": "向我的频道发送消息，支持单次、每天或按固定间隔发送。",
+        "requires": ("channels", "bots"),
     },
     {
         "key": "bots",
@@ -78,7 +86,6 @@ FEATURE_DEPENDENCIES = {
 PLAN_FREE = "free"
 PLAN_PAID = "paid"
 PLAN_KEYS = frozenset({PLAN_FREE, PLAN_PAID})
-DEFAULT_FREE_ADVERTISEMENT_TEXT = "本消息由 Telegram 运营系统免费版自动发送。"
 DEFAULT_ADVERTISEMENT_SEND_TIME = "12:00"
 
 PLAN_FEATURES = {

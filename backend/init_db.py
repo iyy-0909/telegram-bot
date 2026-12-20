@@ -26,6 +26,7 @@ from db.models import ListenerSendEvent
 from db.models import ListenerSentMessage
 from db.models import ListenerTask
 from db.models import MyChannel
+from db.models import ScheduledTask
 from db.models import NotificationAccountSetting
 from db.models import SearchBot
 from db.models import SearchBotChannelSubmission
@@ -62,6 +63,7 @@ _REGISTERED_MODELS = (
     ListenerSentMessage,
     ListenerTask,
     MyChannel,
+    ScheduledTask,
     NotificationAccountSetting,
     SearchBot,
     SearchBotChannelSubmission,

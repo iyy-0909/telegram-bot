@@ -2,9 +2,9 @@
   <main class="mobile-auth-page">
     <section class="mobile-auth-panel" aria-labelledby="mobile-auth-title">
       <header class="mobile-auth-header">
-        <div class="mobile-product-mark">TG</div>
+        <div class="mobile-product-mark" aria-hidden="true">云帆</div>
         <div>
-          <h1 id="mobile-auth-title">移动运营台</h1>
+          <h1 id="mobile-auth-title">{{ PRODUCT_NAME }}</h1>
           <p>{{ mode === "login" ? "正常登录请输入用户名和密码" : "注册即开通免费版。按原文分发，每个目标频道每天发送一次广告。" }}</p>
         </div>
       </header>
@@ -122,6 +122,7 @@
 </template>
 
 <script setup>
+import { PRODUCT_NAME } from "../../../frontend-shared/branding.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 const requestProps = defineProps({ requestActions: { type: Object, default: () => ({}) } })

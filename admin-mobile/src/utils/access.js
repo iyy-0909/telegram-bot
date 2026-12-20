@@ -2,6 +2,7 @@ export const FEATURE_DEFINITIONS = [
   { key: "dashboard", label: "运行首页" },
   { key: "listener_tasks", label: "监听任务", requires: ["accounts", "bots"] },
   { key: "clone_tasks", label: "克隆任务", requires: ["accounts", "bots"] },
+  { key: "scheduled_tasks", label: "定时任务", requires: ["channels", "bots"] },
   { key: "bots", label: "Bot 管理" },
   { key: "channels", label: "频道管理" },
   { key: "bulk_replace", label: "批量替换", desktopOnly: true },

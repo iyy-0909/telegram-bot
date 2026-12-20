@@ -267,6 +267,15 @@
       @back="morePage = 'menu'"
     />
 
+    <ScheduledTasks
+      v-else-if="morePage === 'scheduled_tasks' && hasFeature(currentUser, 'scheduled_tasks')"
+      ref="scheduledPage"
+      :key="currentUser.id"
+      :api="scheduledTasks"
+      class="page"
+      mobile
+    />
+
     <MobileControlAlerts
       v-else-if="morePage === 'alerts'"
       :request-actions="{ 'back': ($event) => (morePage = 'menu'), 'open-task': openTaskFromAlert }"
@@ -443,6 +452,7 @@ const MobileSearchBotCollections = defineAsyncComponent(() => import("./componen
 const MobileSettingsPage = defineAsyncComponent(() => import("./components/MobileSettingsPage.vue"))
 const MobileControlAlerts = defineAsyncComponent(() => import("./components/MobileControlAlerts.vue"))
 const NotificationPanel = defineAsyncComponent(() => import("../../frontend-shared/NotificationPanel.vue"))
+const ScheduledTasks = defineAsyncComponent(() => import("../../frontend-shared/ScheduledTasks.vue"))
 import GreetingEditor from "../../frontend-shared/GreetingEditor.vue"
 import { greetingDrafts, greetingPayload } from "../../frontend-shared/greetings.mjs"
 import MobileBotProfileEditor from "./components/MobileBotProfileEditor.vue"
@@ -464,6 +474,7 @@ import {
 } from "./api/client"
 import {
   notifications,
+  scheduledTasks,
   catchupListenerTask,
   checkListenerCatchup,
   checkListenerSourceSubscription,
@@ -545,6 +556,7 @@ const authReady = ref(false)
 const authLoadError = ref("")
 const currentUser = ref(null)
 const planPage = ref(null)
+const scheduledPage = ref(null)
 const planFocus = ref("")
 const previews = computed(() => paidPreviews(currentUser.value))
 const previewChannel = computed(() => previews.value.some(feature => feature.key === "channels"))
@@ -562,6 +574,7 @@ const mobileNavKeys = computed(() => {
 })
 
 const MORE_PAGE_FEATURES = {
+  scheduled_tasks: ["scheduled_tasks"],
   notifications: ["notifications"],
   alerts: ["alerts"],
   bots: ["bots"],
@@ -589,6 +602,7 @@ const listenerView = ref("tasks")
 const cloneView = ref("tasks")
 const morePage = ref("menu")
 const moreTitle = computed(() => ({
+  scheduled_tasks: "定时任务",
   accounts: "Telegram 账号",
   bots: "Bot 管理",
   support: "客服机器人",
@@ -596,7 +610,7 @@ const moreTitle = computed(() => ({
 })[morePage.value] || "")
 const canRefreshActive = computed(() => {
   if (activeTab.value !== "more") return true
-  return ["access", "bots", "support", "settings", "accounts"].includes(morePage.value)
+  return ["access", "scheduled_tasks", "bots", "support", "settings", "accounts"].includes(morePage.value)
 })
 const editVisible = ref(false)
 const detailVisible = ref(false)
@@ -1086,6 +1100,7 @@ async function loadActive() {
   }
   if (activeTab.value !== "more") return
   if (morePage.value === "access") return planPage.value ? planPage.value.load(true) : refreshAccessAndData()
+  if (morePage.value === "scheduled_tasks") return scheduledPage.value?.refresh()
   if (morePage.value === "bots" && hasFeature(currentUser.value, "bots")) return loadBots()
   if (morePage.value === "support" && hasFeature(currentUser.value, "support")) return loadSupportBots()
   if (morePage.value === "settings") {
@@ -2688,6 +2703,7 @@ const MorePage = defineComponent({
         const entries = [
           ["access", props.isAdmin ? "授权信息" : "我的套餐", "查看使用期限、开通和续期记录", null],
           ["alerts", "系统告警", "查看错误、警告并在系统内确认", "alerts"],
+          ["scheduled_tasks", "定时任务", "支持单次、每天或按固定间隔发送", "scheduled_tasks"],
           ["notifications", "消息通知", "Bark 和 ntfy 账号推送", "notifications"],
           ["bots", "Bot 管理", "测试、启用和维护分发 Bot", "bots"],
           ["support", "客服机器人", "查看状态、测试和调整欢迎语", "support"],

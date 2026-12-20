@@ -1,0 +1,323 @@
+<template>
+  <component
+    :is="mobile ? ElDrawer : ElDialog"
+    v-model="visible" class="schedule-editor" :title="title"
+    v-bind="mobile ? { direction: 'btt', size: '92dvh' } : { alignCenter: true, width: 'min(820px, calc(100vw - 24px))' }"
+    :class="{ 'form-dialog': !mobile }" append-to-body destroy-on-close
+    :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving"
+  >
+    <el-form ref="form" :model="draft" :rules="rules" label-position="top" class="schedule-form"
+      :disabled="saving" scroll-to-error :scroll-into-view-options="{ block: 'center' }" @submit.prevent="save">
+      <el-alert v-if="task?.last_error" type="warning" :title="'上次执行提示 · ' + task.last_error" :closable="false" />
+      <template v-if="draft.clone">
+        <el-alert v-if="!options.accounts.length" title="没有可用的采集账号，请先在账号管理中启用账号。" type="warning" :closable="false" />
+        <el-form-item label="源帖子链接" prop="clone.source_url">
+          <el-input v-model="draft.clone.source_url" placeholder="https://t.me/example/123" inputmode="url" autocapitalize="off" clearable />
+          <div class="hint">到点读取这一条帖子，相册整组发送。不会转为监听。</div>
+        </el-form-item>
+        <div class="clone-source">
+          <el-form-item label="采集账号" prop="clone.account_id">
+            <el-select v-model="draft.clone.account_id" filterable placeholder="请选择可读取源帖的账号">
+              <el-option v-for="a in options.accounts" :key="a.id" :label="a.name" :value="a.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="任务名称（可选）">
+            <el-input v-model="draft.clone.name" placeholder="方便日后搜索" maxlength="100" />
+          </el-form-item>
+        </div>
+      </template>
+      <div class="schedule-destination">
+        <el-form-item v-if="draft.clone" label="目标频道" prop="channelIds">
+          <ChannelSelect v-model="draft.channelIds" multiple :channels="channels" value-key="id" fit-input-width
+            :format-label="c => [c.title || c.username || c.chat_id, chosenBot?.name || c.bot_name].join(' / ')"
+            placeholder="可多选，使用各频道绑定的 Bot" />
+          <div v-if="draft.channelIds.length" class="hint">依次发送至 {{ selectedNames }}</div>
+        </el-form-item>
+        <el-form-item v-else label="目标频道" prop="my_channel_id">
+          <ScheduledChannelSelect v-model="draft.my_channel_id" :channels="channels" :disabled="saving" />
+          <div v-if="channel" class="hint">发送 Bot · {{ channel.bot_name }}</div>
+          <div v-else-if="draft.my_channel_id" class="hint">
+            {{ task?.channel_title }} 已不可用，请重新选择频道。
+          </div>
+        </el-form-item>
+
+        <el-form-item label="发送频率（北京时间）" prop="repeat">
+          <el-radio-group v-model="draft.repeat">
+            <el-radio-button value="once">仅一次</el-radio-button>
+            <el-radio-button value="daily">每天循环</el-radio-button>
+            <el-radio-button value="interval">固定间隔</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+      </div>
+      <div v-if="draft.clone" class="clone-source">
+        <el-form-item label="分发 Bot（可选）" prop="clone.bot_id">
+          <el-select v-model="draft.clone.bot_id" filterable clearable placeholder="使用各频道绑定的 Bot">
+            <el-option v-for="bot in options.bots" :key="bot.id" :label="bot.name" :value="bot.id" />
+          </el-select>
+          <div v-if="draft.clone.bot_id" class="hint">请确保该 Bot 在所有目标频道都有发帖权限。</div>
+        </el-form-item>
+        <el-form-item v-if="draft.channelIds.length > 1" label="目标间隔（秒）" prop="clone.target_delay">
+          <el-input-number v-model="draft.clone.target_delay" :min="1" :precision="0" />
+        </el-form-item>
+      </div>
+      <div class="timing" :class="{ recurring: isInterval }">
+        <el-form-item :label="draft.repeat === 'once' ? '发送日期' : '开始日期'" prop="schedule_date">
+          <el-input v-model="draft.schedule_date" type="date" />
+        </el-form-item>
+        <el-form-item :label="isInterval ? '首次发送时间' : '发送时间'" prop="send_time">
+          <el-input v-model="draft.send_time" type="time" />
+        </el-form-item>
+        <el-form-item v-if="isInterval" label="发送间隔" prop="intervalValue" class="interval-field">
+          <div class="interval-input">
+            <el-input v-model="draft.intervalValue" aria-label="间隔数值" placeholder="正整数" inputmode="numeric" />
+            <el-select v-model="draft.intervalUnit" aria-label="间隔单位">
+              <el-option v-for="unit in intervalUnits" :key="unit.minutes" :label="unit.label" :value="unit.minutes" />
+            </el-select>
+          </div>
+        </el-form-item>
+        <el-form-item v-else label="补发截止（可选）" prop="end_time">
+          <el-input v-model="draft.end_time" type="time" clearable />
+        </el-form-item>
+      </div>
+      <p v-if="isInterval" class="hint">
+        <template v-if="minutes">从首次发送起，{{ intervalLabel(minutes) }}发送一次，跨天继续。</template>
+        服务恢复时只补发最近 10 分钟内的最后一期。
+      </p>
+      <p v-else class="hint">到点发送一次。服务中断时可在截止前补发，留空默认允许延后 10 分钟。</p>
+
+      <el-collapse v-if="draft.clone" class="processing">
+        <el-collapse-item title="内容处理、AI 改写与模板" name="settings">
+          <div class="clone-fields">
+            <CloneContentFields :local-form="draft.clone" :templates="options.templates" :ai-prompts="options.prompts" />
+          </div>
+        </el-collapse-item>
+      </el-collapse>
+      <el-form-item v-else label="消息内容" prop="content">
+        <el-input v-model="draft.content" type="textarea" :rows="4" maxlength="4096" show-word-limit
+          placeholder="输入要发送到频道的文字" resize="vertical" />
+      </el-form-item>
+      <div v-if="draft.clone" class="enabled-row">
+        <el-switch v-model="draft.enabled" active-text="启用任务" />
+      </div>
+      <div class="button-header">
+        <strong>底部按钮 <small>{{ draft.buttons.length }} / 8</small></strong>
+        <request-button link type="primary" :icon="Plus" :disabled="saving || draft.buttons.length >= 8"
+          @click="addButton">添加按钮</request-button>
+      </div>
+      <p v-if="!draft.buttons.length" class="hint">可添加链接按钮，读者点击后打开你填写的网址。</p>
+      <div v-for="(button, i) in draft.buttons" :key="i" class="button-row">
+        <el-form-item label="按钮文字" :prop="'buttons.' + i + '.text'" :rules="textRule">
+          <el-input v-model="button.text" placeholder="例如 查看详情" />
+        </el-form-item>
+        <el-form-item label="跳转链接" :prop="'buttons.' + i + '.url'" :rules="urlRule">
+          <el-input v-model="button.url" placeholder="https://t.me/…" inputmode="url" autocapitalize="off" />
+        </el-form-item>
+        <request-button link type="danger" :icon="Delete" :aria-label="'移除按钮 ' + (i + 1)"
+          :disabled="saving" @click="removeButton(i)">移除</request-button>
+      </div>
+      <section v-if="draft.buttons.length" class="preview" aria-label="消息预览">
+        <div class="hint">按钮预览 · 点击按钮可打开链接</div>
+        <div class="preview-content">{{ draft.clone?.source_url || draft.content || '消息内容' }}</div>
+        <a v-for="(button, i) in draft.buttons" :key="i" :title="button.url.trim()"
+          :href="buttonUrlValid(button.url) ? button.url.trim() : undefined" target="_blank" rel="noopener noreferrer">
+          <span>{{ button.text.trim() || '按钮文字' }}</span><el-icon><TopRight /></el-icon>
+        </a>
+      </section>
+    </el-form>
+    <template #footer>
+      <el-alert v-if="error" type="error" show-icon :closable="false" :title="error" />
+      <div class="editor-actions">
+        <span class="next-time" role="status">
+          <template v-if="!draft.enabled">保存后仍为暂停状态</template>
+          <template v-else-if="isInterval && !minutes">请填写有效的发送间隔</template>
+          <template v-else-if="nextTime">下次发送 <b>{{ nextTime }}</b></template>
+          <template v-else>请选择未来的发送时间</template>
+        </span>
+        <request-button :disabled="saving" @click="visible = false">取消</request-button>
+        <request-button type="primary" :disabled="saving || (draft.clone && !options.accounts.length)" :loading="saving" @click="save">
+          {{ rearm ? '重新安排' : '保存' }}
+        </request-button>
+      </div>
+    </template>
+  </component>
+</template>
+
+<script setup>
+import { computed, nextTick, ref, watch } from "vue"
+import { ElDialog, ElDrawer } from "element-plus"
+import { Delete, Plus, TopRight } from "@element-plus/icons-vue"
+import ChannelSelect from "./ChannelSelect.vue"
+import CloneContentFields from "./CloneContentFields.vue"
+import ScheduledChannelSelect from "./ScheduledChannelSelect.vue"
+import {
+  buttonUrlValid, cloneDraft, validSource, deadlineError, nextSchedule, scheduleDraft, schedulePayload, scheduleError,
+  intervalLabel, intervalMinutes, intervalUnits,
+} from "./scheduledTasks.mjs"
+
+const props = defineProps({
+  api: { type: Object, required: true },
+  channels: { type: Array, required: true },
+  refresh: { type: Function, required: true },
+  mobile: Boolean,
+})
+const emit = defineEmits(["saved"])
+const form = ref()
+const task = ref(null)
+const draft = ref(scheduleDraft())
+const visible = ref(false)
+const saving = ref(false)
+const error = ref("")
+const rearm = computed(() => ["completed", "missed", "failed"].includes(task.value?.status))
+const options = ref(null)
+const chosenBot = computed(() => options.value?.bots.find(bot => bot.id === draft.value.clone?.bot_id))
+const title = computed(() => (!task.value ? "新增" : rearm.value ? "重新安排" : "编辑") + (draft.value.clone ? "单条克隆" : "定时任务"))
+const selectedNames = computed(() => draft.value.channelIds.map(id => {
+  const c = props.channels.find(c => c.id === id)
+  return c?.title || c?.username || c?.chat_id || "频道不可用"
+}).join("、"))
+const channel = computed(() => props.channels.find(row => row.id === draft.value.my_channel_id))
+const isInterval = computed(() => draft.value.repeat === "interval")
+const minutes = computed(() => intervalMinutes(draft.value))
+const nextTime = computed(() => nextSchedule(draft.value))
+
+function fieldRule(validate, required = true) {
+  return {
+    required, trigger: "blur",
+    validator(_, value, callback) {
+      const message = validate(value)
+      callback(message ? new Error(message) : undefined)
+    },
+  }
+}
+const rules = {
+  "clone.source_url": fieldRule(value => !validSource(value || "") && "请输入带有消息编号的 Telegram 帖子链接"),
+  "clone.account_id": fieldRule(value => !options.value.accounts.some(a => a.id === value) && "请选择可用的采集账号"),
+  "clone.bot_id": fieldRule(value => value && !chosenBot.value && "请重新选择分发 Bot", false),
+  "clone.target_delay": fieldRule(value => (!value || value < 1) && "请填写目标间隔"),
+  channelIds: fieldRule(ids => (!ids?.length || ids.some(id => !props.channels.some(c => c.id === id))) && "请选择可用的目标频道"),
+  my_channel_id: fieldRule(() => !channel.value && "请选择可用频道"),
+  repeat: { required: true, message: "请选择发送频率", trigger: "change" },
+  schedule_date: { required: true, message: "请选择日期", trigger: "blur" },
+  intervalValue: fieldRule(() => !minutes.value && "请输入有效的正整数，最短 1 分钟"),
+  send_time: fieldRule(value => !value ? "请选择时间" :
+    draft.value.repeat === "once" && draft.value.schedule_date && !nextSchedule(draft.value) && "请选择未来的时间"),
+  end_time: fieldRule(() => deadlineError(draft.value), false),
+  content: { type: "string", required: true, whitespace: true, max: 4096, message: "请填写消息内容，最多 4096 字符", trigger: "blur" },
+}
+const textRule = fieldRule(value => !value.trim() ? "请输入按钮文字" :
+  ([...value.trim()].length > 64 || /[\u0000-\u001f\u007f]/.test(value.trim())) && "最多 64 个字符，不能换行")
+const urlRule = fieldRule(value => !buttonUrlValid(value) && "请输入有效的 http://、https:// 或 tg:// 链接")
+
+watch(minutes, () => form.value?.clearValidate("intervalValue"))
+watch(() => [draft.value.repeat, draft.value.schedule_date, draft.value.send_time], () => {
+  form.value?.clearValidate(["send_time", "end_time"])
+})
+
+function open(row = null, data = null) {
+  options.value = data
+  task.value = row
+  draft.value = data ? cloneDraft(row, data.accounts) : scheduleDraft(row)
+  error.value = ""
+  visible.value = true
+}
+
+async function addButton() {
+  draft.value.buttons.push({ text: "", url: "" })
+  await nextTick()
+  form.value.$el.querySelector(".button-row:last-of-type input")?.focus()
+}
+
+function removeButton(index) {
+  form.value.clearValidate(draft.value.buttons.flatMap((_, i) => [`buttons.${i}.text`, `buttons.${i}.url`]))
+  draft.value.buttons.splice(index, 1)
+}
+
+async function save() {
+  if (saving.value) return
+  saving.value = true
+  error.value = ""
+  try {
+    if (!await form.value.validate().catch(() => false)) return
+    const payload = schedulePayload(draft.value)
+    if (task.value) await props.api.update(task.value.id, payload)
+    else await props.api.create(payload)
+    visible.value = false
+    emit("saved", payload.enabled ? "定时任务已安排" : "任务已保存，仍为暂停状态")
+    await props.refresh()
+  } catch (e) {
+    error.value = scheduleError(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+defineExpose({ open, visible })
+</script>
+
+<style scoped>
+:global(.schedule-editor .el-drawer__header) { margin-bottom: 0; color: var(--el-text-color-primary); }
+:global(.schedule-editor .el-drawer__footer) {
+  border-top: 1px solid var(--el-border-color-lighter);
+  padding-block: 14px calc(14px + env(safe-area-inset-bottom));
+}
+.enabled-row, .processing { margin-bottom: 16px; }
+.processing :deep(.el-collapse-item__header) { color: var(--el-color-primary-dark-2); font-weight: 600; }
+.clone-fields { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 720px) {
+  .clone-source { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+}
+.schedule-form { min-width: 0; overflow-wrap: anywhere; }
+.schedule-destination { display: grid; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 720px) {
+  .schedule-destination { grid-template-columns: minmax(0, 1fr) auto; gap: 20px; }
+}
+.schedule-form > .el-alert { margin-bottom: 16px; }
+.schedule-form :deep(.el-form-item__error) { position: static; line-height: 1.35; }
+.schedule-form .el-form-item { min-width: 0; }
+.hint, .button-header small {
+  font-size: var(--el-font-size-small);
+  font-weight: 400;
+  color: var(--el-text-color-regular);
+  line-height: 1.5;
+}
+.interval-input { display: grid; grid-template-columns: minmax(0, 1fr) 100px; gap: 8px; width: 100%; }
+.timing.recurring { grid-template-columns: 1.2fr 1fr 1.35fr; }
+.hint { margin: 6px 0 0; }
+p.hint { margin: 0 0 16px; }
+.timing, .button-row { display: grid; grid-template-columns: 1.2fr 1fr 1.08fr; gap: 12px; }
+.timing .el-form-item { margin-bottom: 8px; }
+.button-row { grid-template-columns: 1fr 1.65fr auto; }
+.button-row .el-button { margin-top: 29px; height: 32px; }
+.button-header, .editor-actions { display: flex; align-items: center; gap: 10px; }
+.button-header { justify-content: space-between; margin-bottom: 8px; }
+.button-header small { margin-left: 6px; }
+.preview { padding: 12px; background: var(--el-fill-color-light); border-radius: var(--el-border-radius-base); }
+.preview .hint { margin-top: 0; }
+.preview-content { white-space: pre-wrap; line-height: 1.5; max-height: 140px; overflow: auto; margin-block: 8px; }
+.preview a {
+  position: relative; display: block; text-align: center; padding: 10px 32px; margin-top: 4px;
+  color: var(--el-text-color-secondary); border-radius: var(--el-border-radius-base);
+  background: var(--el-bg-color); text-decoration: none;
+}
+.preview a[href] { color: var(--el-color-primary-dark-2); }
+.preview a[href]:hover { text-decoration: underline; }
+.preview a .el-icon { position: absolute; top: 10px; right: 10px; }
+.editor-actions .el-button { margin: 0; }
+.el-alert + .editor-actions { margin-top: 10px; }
+.next-time { margin-right: auto; font-size: var(--el-font-size-small); text-align: left; }
+.next-time b { display: inline-block; color: var(--el-text-color-primary); }
+@media (max-width: 540px) {
+  :global(.schedule-editor) { --el-drawer-padding-primary: 14px; }
+  .schedule-form :deep(.el-input__inner), .schedule-form :deep(.el-textarea__inner) { font-size: 16px; }
+  .schedule-form :deep(.el-input__wrapper), .schedule-form :deep(.el-select__wrapper),
+  .schedule-form :deep(.el-radio-button__inner), .schedule-form .el-button, .editor-actions .el-button { min-height: 40px; }
+  .schedule-form :deep(.el-radio-button__inner) { display: flex; align-items: center; }
+  .timing, .timing.recurring { grid-template-columns: 1fr 1fr; row-gap: 4px; }
+  .timing:not(.recurring) > :first-child, .interval-field { grid-column: 1 / -1; }
+  .schedule-form :deep(.el-radio-button__inner) { padding-inline: 10px; }
+  .button-row { grid-template-columns: 1fr auto; row-gap: 0; }
+  .button-row > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .button-row > :first-child { margin-bottom: 10px; }
+  .editor-actions { gap: 6px; }
+}
+</style>

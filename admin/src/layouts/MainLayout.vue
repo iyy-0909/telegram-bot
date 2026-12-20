@@ -1,14 +1,14 @@
 ﻿<template>
   <el-container class="layout">
     <el-aside width="220px" class="aside">
-      <div class="logo">校长克隆机器人</div>
+      <div class="logo">{{ PRODUCT_NAME }}</div>
       <AppMenu :active-menu="activeMenu" :items="visibleMenuItems" :request-actions="{ 'select': handleSelect }" />
     </el-aside>
 
     <el-container class="content-shell">
       <el-header class="header">
         <div class="header-title">
-          <span>Telegram Clone System</span>
+          <span>{{ PRODUCT_NAME }}</span>
           <small>运营管理后台</small>
         </div>
 
@@ -39,12 +39,14 @@
 </template>
 
 <script setup>
+import { PRODUCT_NAME } from "../../../frontend-shared/branding.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, defineComponent, h, onMounted, onUnmounted, ref, resolveComponent, watch } from "vue"
 import {
   Bell,
   ChatDotRound,
+  Clock,
   Collection,
   CreditCard,
   Connection,
@@ -92,6 +94,7 @@ const menuItems = [
   ["home", "首页", House],
   ["rules", "监听任务", Switch],
   ["clone", "克隆任务", Collection],
+  ["scheduled-tasks", "定时任务", Clock],
   ["bots", "Bot 管理", Connection],
   ["my-channels", "频道管理", Grid],
   ["bulk-replace", "批量替换", Operation],
@@ -285,11 +288,9 @@ const AppMenu = defineComponent({
   font-size: 11px;
 }
 
-.header-title small {
-  margin-top: 2px;
-  font-size: 12px;
-  font-weight: 400;
-  color: #909399;
+/* The sidebar carries the product name until it collapses. */
+.header-title span {
+  display: none;
 }
 
 .mobile-menu {
@@ -327,6 +328,17 @@ const AppMenu = defineComponent({
   .header {
     height: 56px;
     padding: 0 14px;
+  }
+
+  .header-title span {
+    display: block;
+  }
+
+  .header-title small {
+    margin-top: 2px;
+    font-size: 12px;
+    font-weight: 400;
+    color: #909399;
   }
 
   .header-actions {

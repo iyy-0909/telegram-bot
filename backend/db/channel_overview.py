@@ -15,6 +15,7 @@ from db.models import (
     ListenerSentMessage,
     ListenerTask,
     MyChannel,
+    ScheduledTask,
     SearchBot,
     SearchBotChannelSubmission,
     SentMessage,
@@ -153,6 +154,12 @@ def channel_task_references(db, channel):
             links[(link.task_type, link.task_id)].add(channel_identifier_key(link.channel_value))
     keys = set(_channel_index([channel]))
     references = []
+    if inspector.has_table(ScheduledTask.__tablename__):
+        scheduled = db.query(ScheduledTask.id, ScheduledTask.my_channel_id, ScheduledTask.clone_config)
+        for task in scheduled.filter_by(owner_user_id=owner):
+            settings = (task.clone_config or {}).get("settings", {})
+            if task.my_channel_id == channel.id or channel.id in settings.get("additional_channel_ids", []):
+                references.append(f"定时 #{task.id}")
     for kind, model in TASK_MODELS.items():
         if not inspector.has_table(model.__tablename__):
             continue

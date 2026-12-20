@@ -11,6 +11,7 @@ from bot.support_bot import start_support_polling
 from bot.control_bot import start_control_polling
 from bot.listener_health import start_listener_health_worker
 from bot.free_plan_ads import start_free_plan_advertisement_worker
+from bot.scheduled_tasks import scheduled_task_worker
 from bot.runtime_access_guard import (
     enforce_runtime_access_state,
     start_runtime_access_guard,
@@ -64,7 +65,12 @@ async def main():
     start_free_plan_advertisement_worker()
     start_runtime_access_guard()
 
-    await start_api()
+    scheduler = asyncio.create_task(scheduled_task_worker())
+    try:
+        await start_api()
+    finally:
+        scheduler.cancel()
+        await asyncio.gather(scheduler, return_exceptions=True)
 
 
 if __name__ == "__main__":

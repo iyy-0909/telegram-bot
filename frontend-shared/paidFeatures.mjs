@@ -8,6 +8,13 @@ export const paidFeatures = [
     example: "运营多个城市时，选中上海分组，就能分清哪些频道已收录、哪些还在审核。",
   },
   {
+    key: "scheduled_tasks",
+    title: "定时任务",
+    headline: "支持单次、每天或按固定间隔发送",
+    detail: "选择目标频道，按北京时间安排发送日期和时间。消息下方可以添加自定义链接按钮。",
+    example: "例如每天 18:00 发布营业提醒，客户点击消息下方的「预约」即可打开预约页面。",
+  },
+  {
     key: "ai_settings",
     title: "AI 配置",
     headline: "同一份素材，改成适合频道的文案",

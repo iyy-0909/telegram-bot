@@ -593,6 +593,8 @@ async def bot_send_text(
     text: str,
     parse_mode: str = None,
     entities=None,
+    *,
+    reply_markup=None,
 ):
     chat_id = normalize_chat_id(chat_id)
     logger.info(f"Bot text send start | chat_id={chat_id}")
@@ -608,6 +610,9 @@ async def bot_send_text(
     elif entities:
         data["entities"] = encode_entities(entities)
 
+    if reply_markup:
+        data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+
     result = await asyncio.to_thread(request_post, token, "sendMessage", data, None)
     logger.info(f"Bot text send ok | chat_id={chat_id}")
     return result
@@ -620,6 +625,7 @@ async def bot_send_single_file(
     caption: str = "",
     parse_mode: str = None,
     entities=None,
+    reply_markup=None,
 ):
     chat_id = normalize_chat_id(chat_id)
     media_type = guess_media_type(file_path)
@@ -645,6 +651,8 @@ async def bot_send_single_file(
         "caption": caption or "",
     }
 
+    if reply_markup:
+        data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
     if parse_mode and caption:
         data["parse_mode"] = parse_mode
     elif entities and caption:
@@ -786,6 +794,7 @@ async def bot_send_prepared_once(
     message_type: str,
     parse_mode: str = None,
     entities=None,
+    reply_markup=None,
 ):
     if files:
         if message_type == "album":
@@ -795,6 +804,7 @@ async def bot_send_prepared_once(
                     f"chat_id={chat_id} | files={len(files)}"
                 )
                 return await bot_send_single_file(
+                    reply_markup=reply_markup,
                     token=token,
                     chat_id=chat_id,
                     file_path=files[0],
@@ -813,6 +823,7 @@ async def bot_send_prepared_once(
             )
 
         return await bot_send_single_file(
+            reply_markup=reply_markup,
             token=token,
             chat_id=chat_id,
             file_path=files[0],
@@ -823,6 +834,7 @@ async def bot_send_prepared_once(
 
     if text.strip():
         return await bot_send_text(
+            reply_markup=reply_markup,
             token=token,
             chat_id=chat_id,
             text=text,
@@ -853,6 +865,7 @@ async def bot_send_prepared(token: str, chat_id: str, prepared: dict):
 
     try:
         return await bot_send_prepared_once(
+            reply_markup=prepared.get("reply_markup"),
             token=token,
             chat_id=chat_id,
             text=text,
@@ -878,6 +891,7 @@ async def bot_send_prepared(token: str, chat_id: str, prepared: dict):
                     f"Bot entities failed, retry with HTML | chat_id={chat_id}"
                 )
                 return await bot_send_prepared_once(
+                    reply_markup=prepared.get("reply_markup"),
                     token=token,
                     chat_id=chat_id,
                     text=html_text,
@@ -896,6 +910,7 @@ async def bot_send_prepared(token: str, chat_id: str, prepared: dict):
                 )
 
         return await bot_send_prepared_once(
+            reply_markup=prepared.get("reply_markup"),
             token=token,
             chat_id=chat_id,
             text=plain_text,

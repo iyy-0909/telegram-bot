@@ -212,4 +212,9 @@ watch(
 .compact .rule-match, .compact .rule-value { grid-column: 1 / -1; }
 .compact .remove-rule { grid-column: 3; grid-row: 1; }
 .compact .el-button { min-height: 44px; }
+@media (max-width: 720px) {
+  .rule-row { grid-template-columns: 44px minmax(0, 1fr) 56px; }
+  .rule-match, .rule-value { grid-column: 1 / -1; }
+  .remove-rule { grid-column: 3; grid-row: 1; }
+}
 </style>

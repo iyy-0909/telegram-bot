@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+from db.scheduled_clone_config import CloneContentOptions
 from sqlalchemy.exc import IntegrityError
 from telethon import errors, functions, types
 
@@ -133,7 +134,9 @@ from db.crud_users import (
 )
 from db.models import Account, AiPromptTemplate, BotAccount, ContentTemplate, MyChannel, UserAccount
 from accounts.manager import account_manager
+from branding import PRODUCT_NAME
 from api.telegram_admin import router as telegram_admin_router
+from api.scheduled_tasks import router as scheduled_tasks_router
 from account_inbox import account_inbox_service
 from account_inbox.preferences import MAX_PHRASE_MEDIA, get_preferences, save_preferences, phrase_file, store_phrase_file
 from auto_reply.greetings import account_greetings, validate_greetings
@@ -307,8 +310,9 @@ from db.crud_templates import (
     update_template,
 )
 
-app = FastAPI(title="CloneBot API")
+app = FastAPI(title=f"{PRODUCT_NAME} API")
 app.include_router(telegram_admin_router)
+app.include_router(scheduled_tasks_router)
 
 
 ADMIN_PASSWORD = (os.getenv("ADMIN_PASSWORD") or "").strip()
@@ -445,6 +449,11 @@ _API_FEATURE_RULES = (
         _READ_METHODS | _WRITE_METHODS,
         re.compile(r"^/api/clone-tasks(?:/.*)?$"),
         frozenset({"clone_tasks"}),
+    ),
+    (
+        _READ_METHODS | _WRITE_METHODS,
+        re.compile(r"^/api/scheduled-tasks(?:/.*)?$"),
+        frozenset({"scheduled_tasks"}),
     ),
     (
         _READ_METHODS | _WRITE_METHODS,
@@ -1196,7 +1205,7 @@ class InboxPreferencesUpdate(BaseModel):
     prompt: Optional[str] = Field(default=None, max_length=8000)
 
 
-class CloneTaskCreate(BaseModel):
+class CloneTaskCreate(CloneContentOptions):
     name: str
     source_channel: str
     target_channels: str = "[]"
@@ -1211,36 +1220,7 @@ class CloneTaskCreate(BaseModel):
     album_delay: int = 8
     target_delay: int = 2
 
-    blocked_keywords: str = "[]"
-    replace_words: str = "{}"
-    footer: str = ""
-
-    remove_contact_lines: bool = True
-    filter_qr_code: bool = True
-    ai_rewrite_enabled: bool = False
-    ai_rewrite_provider: str = "grok"
-    ai_rewrite_model: str = ""
-    ai_rewrite_prompt: str = ""
-    ai_prompt_template_id: Optional[int] = None
-    ai_prompt_mode: Literal["fixed", "auto", "routed"] = "auto"
-    ai_rewrite_max_chars: int = 800
-    ai_rewrite_ratio: int = 70
-    ai_rewrite_failure_mode: str = "fallback"
     enable_listener: bool = False
-
-    use_random_head: bool = False
-    use_random_body: bool = False
-    use_random_footer: bool = False
-    footer_leading_blank_line: bool = True
-    selected_head_template_group_id: Optional[int] = None
-    selected_body_template_group_id: Optional[int] = None
-    selected_footer_template_group_id: Optional[int] = None
-    selected_filter_template_group_id: Optional[int] = None
-    selected_link_template_group_id: Optional[int] = None
-    selected_contact_template_group_id: Optional[int] = None
-    selected_head_template_id: Optional[int] = None
-    selected_body_template_id: Optional[int] = None
-    selected_footer_template_id: Optional[int] = None
 
 
 class CloneTaskUpdate(BaseModel):
