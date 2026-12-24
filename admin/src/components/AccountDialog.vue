@@ -73,9 +73,8 @@
         </div>
         <template v-if="localForm.away_enabled">
           <el-form-item label="离线内容" prop="away_message">
-            <el-input
-              v-model="localForm.away_message"
-              type="textarea"
+            <TelegramEditor v-model="localForm.away_message" target="account"
+              switchable v-model:rich="localForm.away_is_html" :disabled="saving"
               :rows="3"
               maxlength="4096"
               show-word-limit
@@ -111,6 +110,7 @@
 </template>
 
 <script setup>
+import TelegramEditor from "../../../frontend-shared/TelegramEditor.vue"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, reactive, ref, watch } from "vue"
@@ -128,7 +128,7 @@ const formRef = ref(null)
 const localForm = reactive({
   id: null, name: "", username: "",
   proxy: "", has_proxy: false, clear_proxy: false, enabled: true, remark: "",
-  greeting_enabled: false, greeting_messages: [], away_enabled: false, away_message: "",
+  greeting_enabled: false, greeting_messages: [], away_enabled: false, away_message: "", away_is_html: false,
   business_start_time: "09:00", business_end_time: "18:00", away_repeat_hours: 12,
 })
 const uploading = computed(() => localForm.greeting_messages.some(item => item.uploading))
@@ -155,7 +155,8 @@ watch(() => [props.visible, props.form?.id], () => {
     proxy: "", has_proxy: Boolean(val.has_proxy), clear_proxy: false, enabled: val.enabled !== false,
     remark: val.remark || "", greeting_enabled: Boolean(val.greeting_enabled),
     greeting_messages: greetingDrafts(val), away_enabled: Boolean(val.away_enabled),
-    away_message: val.away_message || "", business_start_time: val.business_start_time || "09:00",
+    away_message: val.away_message || "", away_is_html: !!val.away_is_html,
+    business_start_time: val.business_start_time || "09:00",
     business_end_time: val.business_end_time || "18:00", away_repeat_hours: Number(val.away_repeat_hours || 12),
   })
 }, { immediate: true })

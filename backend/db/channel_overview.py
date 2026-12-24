@@ -86,6 +86,10 @@ def reconcile_task_links(db, task_type, task):
         TaskChannelLink.task_type == task_type,
         TaskChannelLink.task_id == task.id,
     ).all()
+    _sync_links(db, task_type, task, channel_ids, existing)
+
+
+def _sync_links(db, task_type, task, channel_ids, existing):
     previous = defaultdict(set)
     for link in existing:
         previous[(link.role, channel_identifier_key(link.channel_value))].add(link.my_channel_id)
@@ -101,7 +105,8 @@ def reconcile_task_links(db, task_type, task):
     for link in existing:
         identity = (link.role, link.my_channel_id)
         if identity in desired:
-            link.channel_value = desired[identity]
+            if link.channel_value != desired[identity]:
+                link.channel_value = desired[identity]
             retained.add(identity)
         else:
             db.delete(link)
@@ -118,21 +123,32 @@ def reconcile_task_links(db, task_type, task):
 
 
 def backfill_task_links(db):
-    for task_type, model in TASK_MODELS.items():
-        for task in db.query(model).all():
-            reconcile_task_links(db, task_type, task)
+    owners = {owner for model in TASK_MODELS.values()
+              for owner, in db.query(model.owner_user_id).distinct() if owner}
+    for owner in owners:
+        reconcile_owner_tasks(db, owner)
     db.commit()
 
 
 def reconcile_owner_tasks(db, owner_user_id):
+    if not owner_user_id:
+        return
     inspector = inspect(db.connection())
     if not inspector.has_table(TaskChannelLink.__tablename__):
         return
+    # Keep pending renames visible even with SessionLocal(autoflush=False).
+    channels = db.query(MyChannel).filter_by(owner_user_id=owner_user_id).all()
+    channel_ids = _channel_index(channels)
+    existing = defaultdict(list)
+    for link in db.query(TaskChannelLink).filter_by(owner_user_id=owner_user_id):
+        existing[link.task_type, link.task_id].append(link)
     for task_type, model in TASK_MODELS.items():
         if not inspector.has_table(model.__tablename__):
             continue
-        for task in db.query(model).filter(model.owner_user_id == owner_user_id).all():
-            reconcile_task_links(db, task_type, task)
+        tasks = db.query(model.id, model.owner_user_id, model.source_channel, model.target_channels).filter(
+            model.owner_user_id == owner_user_id)
+        for task in tasks:
+            _sync_links(db, task_type, task, channel_ids, existing[task_type, task.id])
 
 
 def delete_task_links(db, task_type, task_id, owner_user_id):
@@ -258,34 +274,44 @@ def _task_counts(db, model, column, owner_user_id, ids):
     }
 
 
+def _legacy_runtime_rows(db, kind, channel_ids):
+    link = TaskChannelLink
+    model = TASK_MODELS[kind]
+    query = db.query(
+        link.my_channel_id, link.role, MyChannel.status.label("channel_status"),
+        model.id, model.enabled, model.status,
+    ).select_from(link).join(MyChannel, and_(
+        MyChannel.id == link.my_channel_id, MyChannel.owner_user_id == link.owner_user_id,
+    )).join(model, and_(
+        model.id == link.task_id, model.owner_user_id == link.owner_user_id,
+    )).filter(link.task_type == kind, link.my_channel_id.in_(channel_ids))
+    if kind == "listener":
+        query = query.add_columns(
+            model.account_id, model.source_channel, model.last_received_at,
+            Account.enabled.label("account_enabled"),
+        ).outerjoin(Account, and_(
+            Account.id == model.account_id, Account.owner_user_id == model.owner_user_id,
+        ))
+    return query.all()
+
+
 def channel_task_activity(channel_ids, *, include_listener, include_clone, registrations,
-                          client_for_account, workers):
+                          client_for_account, workers, use_runtime_view=False):
     """Use the same live state for list counts and the channel detail filter."""
     activity = defaultdict(dict)
     if not channel_ids:
         return activity
-    link = TaskChannelLink
     with SessionLocal() as db:
-        for kind, allowed in (("listener", include_listener), ("clone", include_clone)):
-            if not allowed:
-                continue
-            model = TASK_MODELS[kind]
-            query = db.query(
-                link.my_channel_id, link.role, MyChannel.status.label("channel_status"),
-                model.id, model.enabled, model.status,
-            ).select_from(link).join(MyChannel, and_(
-                MyChannel.id == link.my_channel_id, MyChannel.owner_user_id == link.owner_user_id,
-            )).join(model, and_(
-                model.id == link.task_id, model.owner_user_id == link.owner_user_id,
-            )).filter(link.task_type == kind, link.my_channel_id.in_(channel_ids))
-            if kind == "listener":
-                query = query.add_columns(
-                    model.account_id, model.source_channel, model.last_received_at,
-                    Account.enabled.label("account_enabled"),
-                ).outerjoin(Account, and_(
-                    Account.id == model.account_id, Account.owner_user_id == model.owner_user_id,
-                ))
-            rows = query.all()
+        kinds = [k for k, allowed in (("listener", include_listener), ("clone", include_clone)) if allowed]
+        if not kinds:
+            return activity
+        grouped = defaultdict(list)
+        if use_runtime_view:
+            from db.channel_reads import runtime_rows
+            for row in runtime_rows(db, channel_ids, kinds):
+                grouped[row.kind].append(row)
+        for kind in kinds:
+            rows = grouped[kind] if use_runtime_view else _legacy_runtime_rows(db, kind, channel_ids)
             if kind == "listener":
                 listeners = {row.id: row for row in rows}
                 accounts = {row.account_id: row.account_enabled for row in rows if row.account_enabled is not None}

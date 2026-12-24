@@ -128,6 +128,7 @@ def support_bot_settings(config):
         "welcome_media_type": config.get("welcome_media_type") or "text",
         "welcome_media_file_id": config.get("welcome_media_file_id") or "",
         "off_hours_message": config.get("off_hours_message") or "",
+        "off_hours_is_html": bool(config.get("off_hours_is_html")),
         "business_hours_enabled": "1" if config.get("business_hours_enabled") else "0",
         "business_start_hour": str(config.get("business_start_hour") or 9),
         "business_end_hour": str(config.get("business_end_hour") or 22),
@@ -366,7 +367,7 @@ async def maybe_send_group_chat_id_notice(token, message):
     if not chat_id:
         return
 
-    dedupe_key = f"{bot_id}:{chat_id}"
+    dedupe_key = (current_tenant_user_id(), bot_id, chat_id)
     if dedupe_key in _group_join_notice_sent:
         return
 
@@ -1168,7 +1169,10 @@ async def handle_private_customer_message(message, settings, token):
         return
 
     if is_outside_business_hours(settings):
-        await maybe_send_auto_message(customer, conversation, settings.get("off_hours_message") or "", token, settings)
+        await maybe_send_auto_message(
+            customer, conversation, settings.get("off_hours_message") or "", token, settings,
+            text_type="html" if settings.get("off_hours_is_html") else "plain",
+        )
 
 
 def get_replied_customer_context(reply_to_message, support_bot_id=None):
@@ -1439,8 +1443,18 @@ async def handle_support_update(update, token=None, settings=None):
 
 
 async def support_polling_worker(config):
+    owner = config.get("_owner_user_id")
+    if not owner:
+        logger.warning("客服机器人缺少所属用户，跳过轮询")
+        return
+    with tenant_scope(owner):
+        await _poll_owned_bot(config)
+
+
+async def _poll_owned_bot(config):
     global _last_polling_conflict_log_at
     support_bot_id = config.get("id")
+    offset_key = (current_tenant_user_id(), support_bot_id)
     settings = support_bot_settings(config)
     token = get_token_for_support_bot(config)
     logger.info(f"Support Bot polling worker started | support_bot_id={support_bot_id}")
@@ -1492,8 +1506,8 @@ async def support_polling_worker(config):
                 "timeout": 30,
                 "allowed_updates": '["message"]',
             }
-            if _offsets.get(support_bot_id) is not None:
-                data["offset"] = _offsets[support_bot_id]
+            if _offsets.get(offset_key) is not None:
+                data["offset"] = _offsets[offset_key]
 
             result = await request_post_with_retry(
                 token,
@@ -1508,7 +1522,7 @@ async def support_polling_worker(config):
             )
             updates = result.get("result") or []
             for update in updates:
-                _offsets[support_bot_id] = int(update.get("update_id", 0)) + 1
+                _offsets[offset_key] = int(update.get("update_id", 0)) + 1
                 try:
                     await handle_support_update(update, token=token, settings=settings)
                 except Exception as e:

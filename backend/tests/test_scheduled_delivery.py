@@ -59,6 +59,46 @@ class ScheduleFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class ScheduledDeliveryTests(ScheduleFixture):
+    async def test_html_opt_in_survives_reload_and_dispatch(self):
+        message = '<b>活动</b> <tg-emoji emoji-id="5368324170671202286">⭐</tg-emoji>'
+        task_id = self.create(content=message, content_is_html=True)
+        self.assertTrue(self.item()["content_is_html"])
+        await worker.dispatch_task(1, task_id, now=self.due)
+        self.post.assert_called_once()
+        data = self.post.call_args.args[2]
+        self.assertEqual((data["text"], data["parse_mode"]), (message, "HTML"))
+
+    def test_existing_message_formats_are_preserved_on_upgrade_and_restore(self):
+        Base.metadata.create_all(self.engine)
+        self.create()
+        columns = {
+            "accounts": ("away_message", "away_is_html"),
+            "support_bots": ("off_hours_message", "off_hours_is_html"),
+            "user_accounts": ("advertisement_text", "advertisement_is_html"),
+            "scheduled_tasks": ("content", "content_is_html"),
+        }
+        message = "<b>原样</b> & 1 < 2"
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql("INSERT INTO accounts(id,owner_user_id,name,session_path) VALUES(1,1,'demo','a')")
+            conn.exec_driver_sql("INSERT INTO support_bots(id,owner_user_id,name) VALUES(1,1,'demo')")
+            for table, (field, flag) in columns.items():
+                conn.exec_driver_sql(f"UPDATE {table} SET {field}=? WHERE id=1", (message,))
+                conn.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN {flag}")
+        with patch.object(init_db, "engine", self.engine), patch.object(init_db, "ensure_defaults"):
+            init_db.init_db()
+            init_db.init_db()
+        backup, = self.path.parent.glob("alarms.db.bak_init_db_*")
+        source = sqlite3.connect(backup)
+        restored = sqlite3.connect(":memory:")
+        self.addCleanup(source.close)
+        self.addCleanup(restored.close)
+        source.backup(restored)
+        self.assertEqual(restored.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+        with self.engine.connect() as conn:
+            for table, (field, flag) in columns.items():
+                self.assertEqual(restored.execute(f"SELECT {field} FROM {table} WHERE id=1").fetchone(), (message,))
+                self.assertEqual(conn.exec_driver_sql(f"SELECT {field},{flag} FROM {table} WHERE id=1").one(), (message, 0))
+
     async def test_once_parallel_workers_send_one_keyboard_and_keep_receipt(self):
         buttons = [
             {"text": "查看详情", "url": "https://example.org/?a=1&b=2"},
@@ -268,6 +308,31 @@ class ScheduledCloneTests(ScheduleFixture):
         return self.create(content="", clone=options.model_dump(), buttons=[self.button],
                            repeat=repeat, interval_minutes=interval_minutes)
 
+    async def test_immediate_clone_due_now_once_even_with_concurrent_workers(self):
+        from db.scheduled_clone_config import SingleClone
+        opts = SingleClone(source_url="https://t.me/sample/51", account_id=9)
+        now = datetime(2027, 1, 1, 16, 0, 12, 123456)
+        payload = dict(my_channel_id=3, clone=opts.model_dump(), content="", repeat="once",
+                       enabled=True, send_now=True, buttons=[], end_time=None)
+        with tenant_scope(1):
+            item = store.save_task(1, payload, now=now)
+        task_id = item["id"]
+        self.assertEqual(item["next_run_at"], "2027-01-02 00:00:12")
+        self.assertFalse(worker.due_tasks(now - timedelta(microseconds=1)))
+        self.assertEqual(worker.due_tasks(now), [(1, task_id)])
+        store.set_enabled(1, task_id, False)
+        await worker.dispatch_task(1, task_id, now=now)
+        self.post.assert_not_called()
+        now += self.day
+        resumed = store.set_enabled(1, task_id, True, now=now)
+        self.assertEqual(resumed["next_run_at"], "2027-01-03 00:00:12")
+        await asyncio.gather(*(worker.dispatch_task(1, task_id, now=now) for _ in range(3)))
+        await worker.dispatch_task(1, task_id, now=now + self.day)
+        self.client.get_messages.assert_awaited_once()
+        self.post.assert_called_once()
+        self.assertEqual(self.item()["status"], "completed")
+        self.assertIsNone(self.item()["next_run_at"])
+
     async def test_interval_clone_fetches_same_link_each_time_and_keeps_filter_schedule(self):
         task = self.clone(repeat="interval", interval_minutes=90, blocked_keywords='["原文"]')
         await worker.dispatch_task(1, task, now=self.due)
@@ -278,6 +343,135 @@ class ScheduledCloneTests(ScheduleFixture):
         self.assertEqual(self.item()["next_run_at"], "2027-01-01 12:30:00")
         self.assertEqual([c.kwargs["ids"] for c in self.client.get_messages.await_args_list], [51, 51])
         self.post.assert_called_once()
+
+    async def test_single_clone_transforms_video_and_cleans_up(self):
+        from bot import cloner, scheduled_clone
+        task = self.clone(video_watermark={"enabled": True, "method": "blur"})
+        self.message.media = True
+        payload = {"ok": True, "type": "single", "files": ["demo.mp4"], "text": "原文"}
+        with (patch.object(cloner, "prepare_single_message", return_value=payload),
+              patch.object(cloner, "cleanup_prepared") as cleanup,
+              patch("bot.video_policy.transform", return_value=1) as process,
+              patch.object(scheduled_clone, "bot_send_prepared",
+                           return_value={"message_id": 35}) as send):
+            await worker.dispatch_task(1, task, now=self.due)
+        process.assert_awaited_once()
+        send.assert_awaited_once()
+        self.assertEqual(send.call_args.args[2]["files"], [str(process.call_args.args[1])])
+        cleanup.assert_called_once_with(payload)
+        self.assertEqual(self.item()["last_status"], "sent", self.item())
+        self.assertIn("视频已处理 1 处水印", self.item()["last_media_result"])
+
+    async def test_long_clone_keeps_its_claim_then_recovers_once_if_worker_dies(self):
+        task_id = self.clone(video_watermark={"enabled": True, "method": "text"})
+        renewed = self.due + timedelta(minutes=8)
+        with tenant_scope(1):
+            worker._claim(1, task_id, self.due)
+            self.assertFalse(worker._renew_claim(2, task_id, self.due, renewed))
+            self.assertFalse(worker._renew_claim(1, task_id, self.due - self.day, renewed))
+            self.assertTrue(worker._renew_claim(1, task_id, self.due, renewed))
+        later = self.due + worker.STALE_AFTER
+        self.assertNotIn((1, task_id), worker.due_tasks(later))
+        await worker.dispatch_task(1, task_id, now=later)
+        self.assertEqual(self.item()["status"], "sending")
+        expired = renewed + worker.STALE_AFTER
+        self.assertIn((1, task_id), worker.due_tasks(expired))
+        await worker.dispatch_task(1, task_id, now=expired)
+        self.assertEqual(self.item()["status"], "failed")
+        self.assertFalse(worker._renew_claim(1, task_id, self.due, expired))
+        self.assertNotIn((1, task_id), worker.due_tasks(expired))
+        self.post.assert_not_called()
+
+    async def test_live_video_renewal_keeps_original_receipt_identity(self):
+        from bot import cloner, scheduled_clone
+        from bot.media_timeouts import MAX_POST_PROCESSING
+
+        task_id = self.clone(video_watermark={"enabled": True, "method": "repair"})
+        self.message.media = True
+        payload = {"ok": True, "type": "single", "files": ["demo.mp4"], "text": "原文"}
+        renewed = asyncio.Event()
+        seen = []
+
+        async def heartbeat(owner, task, claimed):
+            worker._renew_claim(owner, task, claimed, self.due + timedelta(minutes=8))
+            renewed.set()
+
+        async def scan(prepared, task):
+            await renewed.wait()
+            seen.append(round(task.video_deadline - asyncio.get_running_loop().time()))
+            await worker.dispatch_task(1, task_id, now=self.due + worker.STALE_AFTER)
+
+        with (patch.object(worker, "_heartbeat", side_effect=heartbeat),
+              patch.object(cloner, "prepare_single_message", return_value=payload),
+              patch.object(cloner, "cleanup_prepared"),
+              patch.object(scheduled_clone, "scan_task_media", side_effect=scan),
+              patch.object(scheduled_clone, "bot_send_prepared", return_value={"message_id": 53}) as send):
+            await asyncio.wait_for(worker.dispatch_task(1, task_id, now=self.due), 5)
+        self.assertEqual(seen, [MAX_POST_PROCESSING])
+        send.assert_awaited_once()
+        self.assertEqual(self.item()["last_message_id"], 53)
+
+    async def test_album_timeout_only_skips_failed_video_and_does_not_resend(self):
+        from bot import cloner, scheduled_clone
+        from bot.watermark_video import VideoError
+        task = self.clone(video_watermark={"enabled": True, "method": "text", "failure": "skip"},
+                          filter_qr_code=False)
+        self.message.media = True
+        prepared = {"ok": True, "type": "album", "files": ["demo.mp4", "still.jpg"], "text": "原文"}
+        with (patch.object(scheduled_clone, "read_post", return_value=[self.message, self.message]),
+              patch.object(cloner, "prepare_album", return_value=prepared),
+              patch.object(cloner, "cleanup_prepared") as cleanup,
+              patch("bot.video_policy.transform", side_effect=VideoError("逐帧修复超时")) as process,
+              patch.object(scheduled_clone, "bot_send_prepared", return_value={"message_id": 35}) as send):
+            await worker.dispatch_task(1, task, now=self.due)
+            await worker.dispatch_task(1, task, now=self.due + timedelta(minutes=1))
+        send.assert_awaited_once()
+        process.assert_awaited_once()
+        cleanup.assert_called_once_with(prepared)
+        self.assertEqual(send.call_args.args[2]["files"], ["still.jpg"])
+        self.assertEqual(self.item()["last_status"], "sent")
+        self.assertIn("逐帧修复超时", self.item()["last_media_result"])
+        self.assertIn("已跳过视频", self.item()["last_media_result"])
+
+    async def test_single_clone_reports_unmatched_video_separately_from_delivery(self):
+        from bot import cloner, scheduled_clone
+        task = self.clone(repeat="daily", video_watermark={
+            "enabled": True, "method": "text", "target_text": "demo_link",
+        })
+        self.message.media = True
+        payload = {"ok": True, "type": "single", "files": ["demo.mp4"], "text": "原文"}
+        with (patch.object(cloner, "prepare_single_message", return_value=payload),
+              patch.object(cloner, "cleanup_prepared") as cleanup,
+              patch("bot.video_policy.transform", return_value=0) as process,
+              patch.object(scheduled_clone, "bot_send_prepared",
+                           return_value={"message_id": 35}) as send):
+            await worker.dispatch_task(1, task, now=self.due)
+        process.assert_awaited_once()
+        send.assert_awaited_once()
+        self.assertEqual(send.call_args.args[2]["files"], ["demo.mp4"])
+        cleanup.assert_called_once_with(payload)
+        self.assertEqual(self.item()["last_status"], "sent", self.item())
+        self.assertFalse(self.item()["last_error"])
+        self.assertEqual(self.item()["last_media_result"], "未匹配指定文字，保留原片")
+        self.assertNotIn("last_media_result", self.item()["clone"])
+        self.client.get_messages.return_value = None
+        await worker.dispatch_task(1, task, now=self.due + self.day)
+        self.assertEqual(self.item()["last_status"], "failed")
+        self.assertEqual(self.item()["last_media_result"], "")
+
+    async def test_chat_filter_sends_caption_and_preserves_schedule(self):
+        from bot import cloner, media_policy
+        task = self.clone(filter_chat_screenshot=True, filter_qr_code=False)
+        self.message.media = True
+        payload = {"ok": True, "type": "single", "files": ["chat.jpg"], "text": "原文"}
+        with (patch.object(cloner, "prepare_single_message", return_value=payload),
+              patch.object(cloner, "cleanup_prepared"),
+              patch.object(media_policy, "find_chat_screenshot_files", return_value=["chat.jpg"]) as scan):
+            await worker.dispatch_task(1, task, now=self.due)
+        scan.assert_called_once()
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[1], "sendMessage")
+        self.assertEqual(self.item()["last_status"], "sent")
 
     async def test_exact_post_replacement_concurrent_claim(self):
         task = self.clone(replace_words='{"原文":"修改后"}')
@@ -360,7 +554,11 @@ class ScheduledCloneTests(ScheduleFixture):
         from bot import cloner
         with self.Session.begin() as db:
             db.add(BotAccount(id=3, owner_user_id=1, name="chosen", token="chosen"))
-        task = self.clone(bot_id=3, additional_channel_ids=[4], target_delay=1)
+        task = self.clone(additional_channel_ids=[4], target_delay=1)
+        # Reproduce a task saved before new tasks required channel-bound delivery.
+        with self.Session.begin() as db:
+            row = db.get(ScheduledTask, task)
+            row.clone_config = {**row.clone_config, "settings": {**row.clone_config["settings"], "bot_id": 3}}
         file = self.path.parent / "photo.jpg"
         file.write_bytes(b"test")
         self.message.media = True

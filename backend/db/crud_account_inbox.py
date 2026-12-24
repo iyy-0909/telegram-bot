@@ -83,7 +83,7 @@ def _merge_private_messages(db, account, telegram_user_id, rows, *, profile=None
     """Merge one Telegram dialog in message order, in a single transaction."""
     telegram_user_id = str(telegram_user_id)
     peer = db.query(AccountPrivatePeer).filter_by(
-        account_id=account.id, telegram_user_id=telegram_user_id,
+        owner_user_id=account.owner_user_id, account_id=account.id, telegram_user_id=telegram_user_id,
     ).first()
     if peer is None:
         peer = AccountPrivatePeer(owner_user_id=account.owner_user_id, account_id=account.id,
@@ -98,10 +98,11 @@ def _merge_private_messages(db, account, telegram_user_id, rows, *, profile=None
 
     model = AccountPrivateMessage
     latest = db.query(func.max(model.telegram_message_id)).filter_by(
-        account_id=account.id, peer_id=peer.id,
+        owner_user_id=account.owner_user_id, account_id=account.id, peer_id=peer.id,
     ).scalar() or 0
     ids = [row["telegram_message_id"] for row in rows]
     existing = {m.telegram_message_id: m for m in db.query(model).filter(
+        model.owner_user_id == account.owner_user_id,
         model.account_id == account.id, model.telegram_message_id.in_(ids)
     ).all()}
     results = []
@@ -164,7 +165,7 @@ def get_private_chat_list(account_id, owner_user_id=None):
             return None
         peers = (
             db.query(AccountPrivatePeer)
-            .filter(AccountPrivatePeer.account_id == int(account_id))
+            .filter_by(owner_user_id=account.owner_user_id, account_id=account.id)
             .order_by(AccountPrivatePeer.last_message_at.desc(), AccountPrivatePeer.id.desc())
             .all()
         )
@@ -200,6 +201,7 @@ def sync_unread_counts(account, counts):
             )
             if top_id is not None:
                 newer = db.query(AccountPrivateMessage.id).filter(
+                    AccountPrivateMessage.owner_user_id == account.owner_user_id,
                     AccountPrivateMessage.account_id == account.id,
                     AccountPrivateMessage.telegram_user_id == str(telegram_user_id),
                     AccountPrivateMessage.telegram_message_id > top_id,
@@ -221,6 +223,7 @@ def list_private_messages(account_id, peer_id, owner_user_id=None, limit=PRIVATE
             db.query(AccountPrivatePeer)
             .filter(
                 AccountPrivatePeer.id == int(peer_id),
+                AccountPrivatePeer.owner_user_id == account.owner_user_id,
                 AccountPrivatePeer.account_id == int(account_id),
             )
             .first()
@@ -230,6 +233,7 @@ def list_private_messages(account_id, peer_id, owner_user_id=None, limit=PRIVATE
         rows = (
             db.query(AccountPrivateMessage)
             .filter(
+                AccountPrivateMessage.owner_user_id == account.owner_user_id,
                 AccountPrivateMessage.account_id == int(account_id),
                 AccountPrivateMessage.peer_id == int(peer_id),
             )
@@ -253,6 +257,7 @@ def get_private_peer(account_id, peer_id, owner_user_id=None):
             db.query(AccountPrivatePeer)
             .filter(
                 AccountPrivatePeer.id == int(peer_id),
+                AccountPrivatePeer.owner_user_id == account.owner_user_id,
                 AccountPrivatePeer.account_id == int(account_id),
             )
             .first()
@@ -281,6 +286,7 @@ def get_private_message(account_id, peer_id, message_id, owner_user_id=None):
             db.query(AccountPrivateMessage)
             .filter(
                 AccountPrivateMessage.id == int(message_id),
+                AccountPrivateMessage.owner_user_id == account.owner_user_id,
                 AccountPrivateMessage.account_id == int(account_id),
                 AccountPrivateMessage.peer_id == int(peer_id),
             )

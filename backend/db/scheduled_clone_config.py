@@ -3,6 +3,7 @@ import json
 import re
 from typing import Literal, Optional
 
+from bot.watermark_config import WatermarkSettings
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from auth.runtime_access import get_owner_runtime_access
@@ -17,6 +18,8 @@ class CloneContentOptions(BaseModel):
 
     remove_contact_lines: bool = True
     filter_qr_code: bool = True
+    filter_chat_screenshot: bool = False
+    video_watermark: Optional[WatermarkSettings] = None
     ai_rewrite_enabled: bool = False
     ai_rewrite_provider: str = "grok"
     ai_rewrite_model: str = ""
@@ -51,7 +54,7 @@ class SingleClone(CloneContentOptions):
     additional_channel_ids: list[PositiveInt] = Field(default_factory=list)
     target_delay: int = Field(default=2, ge=1)
     filter_dates_holidays: bool = False
-    # An album stays intact unless the customer explicitly requests QR removal.
+    # An album stays intact unless the customer explicitly enables an image filter.
     filter_qr_code: bool = False
 
 

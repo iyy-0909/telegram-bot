@@ -4,10 +4,14 @@ import hashlib
 import json
 from datetime import datetime
 
+from auth.tenant import current_tenant_user_id
 from bot.channel_utils import channel_identifier_key
 from db.database import SessionLocal
 from db.models import (
+    Account,
     BotAccount,
+    CloneTask,
+    ListenerTask,
     BulkReplaceJob,
     BulkReplaceJobItem,
     CloneSendEvent,
@@ -89,7 +93,12 @@ def get_selected_channels(db, channel_ids):
     if not ids:
         return []
 
-    return db.query(MyChannel).filter(MyChannel.id.in_(ids)).all()
+    owner = current_tenant_user_id()
+    if owner is None:
+        raise PermissionError("缺少批量操作所属用户")
+    return db.query(MyChannel).filter(
+        MyChannel.id.in_(ids), MyChannel.owner_user_id == owner,
+    ).all()
 
 
 def record_matches_channels(record, channel_key_set):
@@ -133,7 +142,7 @@ def build_preview_item(record, source_type, channel, old_text, new_text, action_
         reason = "缺少发送 Bot"
 
     snapshot = [
-        source_type, record.id, getattr(channel, "id", None), target_chat_id,
+        record.owner_user_id, source_type, record.id, getattr(channel, "id", None), target_chat_id,
         target_message_id, bot_id, content_type, original_text, action_type, old_text, new_text,
     ]
     return {
@@ -218,7 +227,7 @@ def preview_bulk_replace(
 
         for current_source_type in source_types_for_filter(source_type):
             model = SOURCE_MODELS[current_source_type]
-            query = db.query(model).order_by(model.id.desc())
+            query = db.query(model).filter_by(owner_user_id=current_tenant_user_id()).order_by(model.id.desc())
 
             if start_time:
                 query = query.filter(model.created_at >= start_time)
@@ -288,14 +297,26 @@ def get_record(db, source_type, record_id):
     model = SOURCE_MODELS.get(source_type)
     if not model:
         return None
-    return db.query(model).filter(model.id == int(record_id)).first()
+    try:
+        record_id = int(record_id)
+    except (TypeError, ValueError):
+        return None
+    return db.query(model).filter_by(id=record_id, owner_user_id=current_tenant_user_id()).first()
 
 
 def get_bot_for_record(db, record, channel):
-    bot_id = getattr(record, "bot_id", None) or getattr(channel, "bot_id", None)
+    owner = current_tenant_user_id()
+    if not owner or record.owner_user_id != owner or channel.owner_user_id != owner:
+        return None
+    # A stale reference would otherwise fail at flush, after a Telegram edit.
+    task_model = ListenerTask if isinstance(record, ListenerSendEvent) else CloneTask
+    for model, value in ((task_model, record.task_id), (Account, getattr(record, "account_id", None))):
+        if value and not db.query(model.id).filter_by(id=value, owner_user_id=owner).first():
+            return None
+    bot_id = record.bot_id or channel.bot_id
     if not bot_id:
         return None
-    return db.query(BotAccount).filter(BotAccount.id == bot_id).first()
+    return db.query(BotAccount).filter_by(id=bot_id, owner_user_id=owner, enabled=True).first()
 
 
 async def check_edit_permission(bot, chat_id):
@@ -379,6 +400,8 @@ async def execute_bulk_replace(
     db = SessionLocal()
 
     try:
+        if not current_tenant_user_id():
+            raise PermissionError("缺少批量操作所属用户")
         job = BulkReplaceJob(
             old_text=old_text,
             new_text=new_text or "",

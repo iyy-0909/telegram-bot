@@ -2,7 +2,9 @@ import asyncio
 import json
 import uuid
 from datetime import datetime, timedelta
-from pathlib import Path
+
+from auth.tenant import current_tenant_user_id, tenant_scope
+from db.business_logs import recent_activity
 
 from bot.bot_sender import BotApiError, request_post
 from bot.clone_manager import clone_manager
@@ -11,6 +13,7 @@ from bot.handlers import reload_handlers
 from bot.logger import logger
 from bot.notifier import ack_alert
 from db.crud import get_all_accounts
+from db.crud_bot import validate_new_task_bindings
 from db.crud_clone import (
     create_clone_task,
     get_all_clone_tasks,
@@ -100,7 +103,7 @@ def audit_log(update, command, status="received", result="", error="", parsed_ar
     message = get_text_message(update)
     user = update_user(update)
     admin = get_single_active_admin()
-    if not admin:
+    if not admin or current_tenant_user_id() not in (None, admin["id"]):
         logger.warning("写入云台命令审计失败 | 未找到唯一启用的管理员")
         return
     db = SessionLocal()
@@ -250,17 +253,7 @@ def normalize_targets(value):
 
 
 def get_recent_errors(limit=10):
-    log_file = Path("logs/clonebot.log")
-    if not log_file.exists():
-        return []
-
-    lines = log_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-    errors = [
-        line
-        for line in lines
-        if "ERROR" in line or "WARNING" in line or "异常" in line or "失败" in line
-    ]
-    return [redact_sensitive_text(line) for line in errors[-limit:]]
+    return recent_activity(limit, errors_only=True)
 
 
 def cleanup_drafts():
@@ -281,6 +274,7 @@ def make_draft(kind, data, user_id):
         "kind": kind,
         "data": data,
         "user_id": str(user_id or ""),
+        "owner_user_id": current_tenant_user_id(),
         "expires_at": datetime.utcnow() + timedelta(minutes=10),
     }
     return draft_id
@@ -363,14 +357,14 @@ async def handle_status():
     listeners = get_all_listener_tasks()
     clones = get_all_clone_tasks()
     errors = get_recent_errors(20)
-    snapshot = clone_manager.snapshot()
+    running = set(clone_manager.snapshot().get("running_task_ids", ()))
     return "\n".join([
         "系统状态：运行中",
         f"账号数量：{len(accounts)}",
         f"启用账号：{len([item for item in accounts if item.enabled])}",
         f"监听任务：{len(listeners)}",
         f"克隆任务：{len(clones)}",
-        f"克隆运行中：{snapshot.get('total_running')}",
+        f"克隆运行中：{sum(task.id in running for task in clones)}",
         f"最近错误：{len(errors)}",
         "云台 polling：运行中",
     ])
@@ -530,7 +524,7 @@ def preview_draft(kind, draft_id, data):
         f"account_id={data.get('account_id') or '-'}",
         f"source={data.get('source')}",
         f"targets={data.get('targets')}",
-        f"bot_id={data.get('bot_id') or '-'}",
+        "发送方式：使用各目标频道绑定的 Bot",
         f"enabled={data.get('enabled', 'false')}",
         "",
         f"请回复：/confirm {draft_id}",
@@ -541,6 +535,8 @@ def preview_draft(kind, draft_id, data):
 
 async def handle_create_draft(kind, text, user_id):
     data = parse_key_values(text)
+    if data.get("bot_id"):
+        return "新建任务使用各目标频道绑定的 Bot，请移除 bot_id"
     validator = validate_listener_payload if kind == "listener" else validate_clone_payload
     ok, error = validator(data)
     if not ok:
@@ -555,7 +551,7 @@ def handle_cancel(args, user_id):
     draft = _drafts.get(draft_id)
     if not draft:
         return "草稿不存在或已过期。"
-    if draft["user_id"] != str(user_id or ""):
+    if draft["user_id"] != str(user_id or "") or draft["owner_user_id"] != current_tenant_user_id():
         return "只能取消自己创建的草稿。"
     _drafts.pop(draft_id, None)
     return f"已取消草稿：{draft_id}"
@@ -566,11 +562,15 @@ def handle_confirm(args, user_id):
     draft = _drafts.get(draft_id)
     if not draft:
         return "草稿不存在或已过期。"
-    if draft["user_id"] != str(user_id or ""):
+    if draft["user_id"] != str(user_id or "") or draft["owner_user_id"] != current_tenant_user_id():
         return "只能确认自己创建的草稿。"
 
     data = draft["data"]
     targets = normalize_targets(data.get("targets"))
+    try:
+        validate_new_task_bindings(targets, data.get("bot_id") or None)
+    except ValueError as exc:
+        return str(exc)
     enabled = parse_bool(data.get("enabled"), False)
 
     if draft["kind"] == "listener":
@@ -581,7 +581,6 @@ def handle_confirm(args, user_id):
             "target_channels": targets,
             "enabled": enabled,
             "status": "running" if enabled else "stopped",
-            "bot_id": int(data["bot_id"]) if str(data.get("bot_id") or "").isdigit() else None,
         })
         if enabled:
             reload_handlers()
@@ -595,7 +594,6 @@ def handle_confirm(args, user_id):
         "target_channels": json.dumps(targets, ensure_ascii=False),
         "enabled": enabled,
         "status": "idle",
-        "bot_id": int(data["bot_id"]) if str(data.get("bot_id") or "").isdigit() else None,
     })
     _drafts.pop(draft_id, None)
     return f"克隆任务已创建：#{task.id} {task.name}"
@@ -699,6 +697,15 @@ async def handle_command(update):
 
 
 async def process_update(update):
+    admin = get_single_active_admin()
+    if not admin or not admin.get("id"):
+        logger.warning("控制机器人未绑定唯一启用的管理员，跳过处理")
+        return
+    with tenant_scope(admin["id"], is_admin=True):
+        await _process_owned_update(update)
+
+
+async def _process_owned_update(update):
     config = control_config()
     callback = get_callback_query(update)
     if callback:

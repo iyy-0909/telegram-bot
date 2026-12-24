@@ -1,0 +1,35 @@
+name: tg-task-api
+services:
+  local-api:
+    image: aiogram/telegram-bot-api@sha256:9ddf7ae4b0858c73d838571a922d53f012aa6fe58e10100348d6c8780f4ed2a0
+    container_name: tg-task-api
+    restart: unless-stopped
+    user: "101:101"
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    logging:
+      driver: none
+    mem_limit: 768m
+    pids_limit: 128
+    stop_grace_period: 90s
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export TELEGRAM_API_ID="$$(cat /run/keys/id)"
+        export TELEGRAM_API_HASH="$$(cat /run/keys/hash)"
+        exec /usr/local/bin/telegram-bot-api --local --dir=/state --files-dir=/bot-files --temp-dir=/state/tmp --http-port=8081 --verbosity=0
+    volumes:
+      - ./keys:/run/keys:ro
+      - ./state:/state
+      - /opt/telegram-bot/data/local-api/outbox:/dispatch:ro
+      - /opt/telegram-bot/data/local-api/cache:/bot-files
+    healthcheck:
+      test: ["CMD-SHELL", "wget -T 4 -O /dev/null http://127.0.0.1:8081/ 2>&1 | grep -q '404'"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+    networks: [tasks]
+networks:
+  tasks:
+    name: tg-dispatch-private

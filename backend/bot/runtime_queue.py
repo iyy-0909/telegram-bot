@@ -3,6 +3,8 @@ import uuid
 from collections import OrderedDict, deque
 from datetime import datetime, timedelta
 
+from auth.tenant import current_tenant_user_id
+
 
 def now_text():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -19,7 +21,7 @@ class RuntimeQueueState:
         self.current = None
         self.recent = deque(maxlen=max_recent)
 
-    def add_waiting(self, meta=None):
+    def add_waiting(self, meta=None, *, owner_user_id=None):
         item_id = uuid.uuid4().hex
         item = {
             "id": item_id,
@@ -43,6 +45,9 @@ class RuntimeQueueState:
             "_estimated_send_monotonic": None,
         }
         item.update(meta or {})
+        # An ID may be reused after a task is deleted. Retain the owner from
+        # enqueue time, including for completed and cancelled entries.
+        item["_owner_user_id"] = current_tenant_user_id() or owner_user_id
         item["id"] = item_id
         item["status"] = "waiting"
         self._apply_estimated_send(item)
@@ -153,19 +158,27 @@ class RuntimeQueueState:
         item["estimated_send_remaining_seconds"] = seconds
 
     def snapshot(self):
+        owner = current_tenant_user_id()
+
+        def visible(item):
+            return owner is None or item.get("_owner_user_id") == owner
+
         waiting = sorted(
-            self.waiting.values(),
+            (item for item in self.waiting.values() if visible(item)),
             key=self._waiting_sort_key,
         )
-        recent = list(self.recent)
+        recent = [item for item in self.recent if visible(item)]
+        current = self.current
+        if current and not visible(current):
+            current = None
 
         return {
-            "current": self._public_item(self.current) if self.current else None,
+            "current": self._public_item(current) if current else None,
             "waiting": [self._public_item(item) for item in waiting],
             "recent": [self._public_item(item) for item in recent],
             "stats": {
                 "waiting_count": len(waiting),
-                "sending_count": 1 if self.current else 0,
+                "sending_count": 1 if current else 0,
                 "recent_count": len(recent),
                 "failed_count": len([
                     item for item in recent
@@ -185,6 +198,7 @@ class RuntimeQueueState:
 
     def _public_item(self, item):
         payload = dict(item)
+        payload.pop("_owner_user_id", None)
         payload.pop("_queued_monotonic", None)
         estimated_monotonic = payload.pop("_estimated_send_monotonic", None)
         if estimated_monotonic is not None:

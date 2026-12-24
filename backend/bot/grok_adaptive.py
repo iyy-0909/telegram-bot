@@ -1,5 +1,8 @@
 """Grok edits the entire post in one pass, choosing intensity per passage."""
 import json
+import re
+from collections import Counter
+from html import unescape
 
 from bot import grok_contacts
 from bot.ai_rewrite_depth import grok_fragments, required_terms
@@ -32,16 +35,24 @@ _PROMPT = """你是 Telegram 中文频道的主编。读完用户提供的整篇
 
 四、说得再大胆一点，带点幽默
 
-娱乐、夜生活、朋友聚会和轻松的经验帖，语气比原文放开一点，像熟人之间有分寸地打趣。保留原有行业用语和暧昧语气，把话说得更直白、有画面。原文已有反差时，优先把它写成一句俏皮话，别让整篇只换了标题和标点。
+娱乐、夜生活、朋友聚会和轻松的经验帖，在原有大胆、幽默的口吻上，调侃尺度再放开约 10%。像熟人之间有分寸地打趣。选一个最有反差的细节，在开头或转折处用一句更直白的俏皮话点破，别只清理表情、换标点。保留原有行业用语和暧昧语气，把话说得更直白、有画面。原文已有反差时，优先把它写成一句俏皮话，别让整篇只换了标题和标点。
 从原文里的尴尬、嘴硬、意外反差或自嘲找笑点，适合时在开头或转折处点一下，接着说正事。短文一句就够，长文有第二个自然笑点再接一句。比如原文说“平时最内向的朋友，音乐响了可能玩得最开心”，可以写成“音乐一响，玩得最欢的说不定就是平时最安静那位。原来他只是还没等到前奏。”示例只说明语感，不要照搬。
-调侃情境，不嘲讽长相、收入或身份。原文已经够辣或笑点够足就收住，不新增露骨细节、服务暗示、虚构对白或经历。严肃通知、投诉、风险提醒和纯资料保持直接克制，金额、条件、引语和联系方式里不插段子。没有合适的笑点就自然地写。
+调侃情境，不嘲讽长相、收入或身份。原文已经够辣或笑点够足时，打磨节奏就收住，不新增露骨细节、服务暗示、虚构对白或经历。严肃通知、投诉、风险提醒和纯资料保持直接克制，金额、条件、引语和联系方式里不插段子。没有合适的笑点就自然地写。
 
 五、让正文兑现开头
 
 第一屏就给读者一个有用的细节。前两行已经说清主题时，省掉重复标题，但把标题独有的场次、主题和卖点保留在正文。长文每一段推进一个新信息，读者能从小标题看懂段落差别。短文可以直接说完。用自然口语、具体动词和有变化的长短句。少用“天花板”“体验拉满”“懂的都懂”这类空话，不给每篇套上“兄弟们”或“你知道吗”。只有原文确实有这个语气且用得好时才保留。
-长文必须保留全部有效内容、不同观点、例子、步骤、限制和结尾。可以去掉重复口号，不能改成摘要。结尾沿用原有行动要求或自然收住，不额外催单。用空行分段，表情按需使用，不设数量目标。
+长文必须保留全部有效内容、不同观点、例子、步骤、限制和结尾。可以去掉重复口号，不能改成摘要。结尾沿用原有行动要求或自然收住，不额外催单。篇幅紧张时先减装饰和重复修饰，保住事实和完整正文。
 
-六、交稿前逐项比对原文
+六、按文章类型排版
+
+• 场所介绍可做成信息卡，按实际内容分介绍、费用、地点。消费说明把并列费用逐项列出，项目、金额、单位和条件放在一起，不自行合计。多城市、多门店和混合长文分别组织，不能串价或共用条件。
+• 娱乐故事用自然段，突出反差。个人观点突出关键句，保留主观语气。经验分享用短段或清单，避坑攻略突出风险和例外，保持步骤和因果顺序。活动通知先交代时间、适用范围和限制。视频配文短而有趣，不猜画面，不为凑栏目扩写。
+• 有主标题时用 <b> 加粗，突出文章核心。栏目名和少数重点词句或关键价格可加粗，不整段加粗。栏目只从已有信息中提炼。区块之间空一行，清单内部每项一行，统一用 ▫️ 或 •，不加数字序号或装饰分隔线。使用真实换行和闭合的 Telegram HTML 标签，不用 Markdown、<br>、<p> 或转义成文字的标签。
+• 根据内容和情绪选普通 Unicode 表情，通常一个区块用一个。夜生活可选 🥂 🎤 🌙，调侃或反差可选 😏 🤭 😂，精彩处可选 🔥，消费可选 💰，地点可选 📍，时间可选 🕐，提醒可选 ⚠️，亮点可选 ✨。这些只是备选，不固定套用。笑点或暧昧的句尾可点到为止，不每句都加，同一行最多一个装饰表情。原文堆叠的装饰表情只选一个，不照抄表情串，不单独用一行表情作分隔。可更换装饰表情、清理无意义重复，装饰性勾号列表可改为项目符号。
+• 区分装饰和事实。评分、数量、状态、条件符号及其对应对象必须原样保留，不把 ✅ 改成 ❌，不改星数。事实符号、受保护行和列表符号不计入装饰数量。纯资料、链接和标签行不添加装饰。事实保护、任务清理要求和正文完整性优先于样式。
+
+七、交稿前逐项比对原文
 
 • 逐字保留人名、店名、行业原词、项目名、地名、完整地址、数字、价格、单位、时间、评分和标签。保留每个项目与金额、时段、地点、适用条件、联系人的对应关系。禁止计算或猜测未写明的费用。
 • 保留否定、例外、风险、不确定性和承诺边界。“可按人数安排”不能变成“人数可安排”，“提前确认”不能变成“不加价”，“可能”不能变成“一定”。
@@ -59,14 +70,122 @@ CLEAN_PROMPT = (_PROMPT.format(contact_rule=grok_contacts.CLEANUP_RULE)
                 .replace("结尾沿用原有行动要求", "结尾去掉旧联系引导"))
 
 
+def _visible(text):
+    return unescape(re.sub(r"<[^>]+>", "", text))
+
+
+# Only unambiguous factual symbols are mandatory. A decorative checkmark
+# before a list item is free to become a bullet.
+_FACT_SYMBOLS = re.compile(
+    r"(?:推荐指数|评分|星级|推荐等级|状态|营业状态|预约状态|数量)[ \t:：]*"
+    r"(?:[⭐🌟★☆💎🔥❤✅☑✔❌❎✖🟢🔴🟡🈵🈳][\ufe0f \t]*)+"
+    r"|[0-9]\ufe0f?\u20e3"
+)
+
+
+def _fact_symbols(text):
+    return Counter(re.sub(r"[ \t:：\ufe0f]", "", item)
+                   for item in _FACT_SYMBOLS.findall(_visible(text)))
+
+
+# Match one complete decorative icon, including modifiers and joined variants.
+# Keep regional flags, numbered keycaps, operators and status signs out of it.
+_ICON_BASE = (
+    r"[\U0001F300-\U0001F3FA\U0001F400-\U0001F64F\U0001F680-\U0001F6FF"
+    r"\U0001F7E0-\U0001F7EB\U0001F900-\U0001FAFF"
+    r"⏰⌚⏳⚡☀☁☂☃☕☎☘☹☺♨⚽⚾⛳⛲⛱⛵✈✋✌✨✍✊✂❤❣❄⭐]"
+    r"[\ufe0e\ufe0f]?[\U0001F3FB-\U0001F3FF]?"
+)
+_ICON = re.compile(_ICON_BASE + r"(?:\u200d(?:[⚕⚖♀♂✈☠⚧]\ufe0f?|" + _ICON_BASE + r"))*")
+_TAG = re.compile(r"(<[^>]+>)")
+_KEEP_LINE = re.compile(
+    r"https?://|tg://|t\.me/|telegram\.me/|www\.|@[a-z0-9_]+|"
+    r"<(?:a|pre|code)\b|[\U000e0020-\U000e007f]",
+    re.I,
+)
+_FACT_LABEL = re.compile(r"(?:评分|星级|指数|评级|推荐等级|数量|状态|热度|人气值)[ \t:：]*")
+_KEEP_GLYPHS = "⭐🌟🔞🟢🔴🟡🟠🔵🟣🟤"
+_GAP = " \t\u00a0\u200b\ufeff"
+
+
+def _emoji_limits(text):
+    prose = _ICON.sub("", _visible(text))
+    length = len(re.sub(r"\s+", "", prose))
+    for limit, low, high in ((20, 0, 1), (100, 1, 2), (300, 2, 4), (600, 3, 6)):
+        if length <= limit:
+            return low, high
+    return 4, 8
+
+
+def _remove_icons(line, matches):
+    # Match across formatting boundaries, but remove only visible characters.
+    parts = _TAG.split(line)
+    drop = {i for m in matches for i in range(*m.span())}
+    result = []
+    last_visible = ""
+    index = 0
+    for pos, part in enumerate(parts):
+        if pos % 2:
+            result.append(part)
+            continue
+        for char in part:
+            if index not in drop:
+                if index - 1 in drop and char.isalnum() and last_visible.isalnum():
+                    result.append(" ")
+                result.append(char)
+                last_visible = char
+            index += 1
+    cleaned = "".join(result).strip(_GAP)
+    return re.sub(r"<(b|i|em|strong|u|s)>[ \t]*</\1>", "", cleaned, flags=re.I)
+
+
+def tidy_decorations(text):
+    """Keep at most one decorative icon per line. Never reject a post for style."""
+    lines = text.split("\n")
+    choices = []
+    previous_label = False
+    in_literal = False
+    for i, line in enumerate(lines):
+        visible = _TAG.sub("", line)
+        literal = in_literal
+        for tag in re.finditer(r"<(/?)(?:code|pre|a)\b[^>]*>", line, re.I):
+            in_literal = not tag[1]
+        protected = previous_label or literal or _KEEP_LINE.search(line)
+        if visible.strip():
+            previous_label = any(m.end() == len(visible) for m in _FACT_LABEL.finditer(visible))
+        icons = list(_ICON.finditer(visible))
+        if not icons or protected or any(_ICON.match(visible, m.end()) for m in _FACT_LABEL.finditer(visible)):
+            continue
+        decorations = [m for m in icons if m[0][0] not in _KEEP_GLYPHS]
+        if not decorations:
+            continue
+        if len(icons) != len(decorations) or not _ICON.sub("", visible).strip(_GAP):
+            lines[i] = _remove_icons(line, decorations)
+            continue
+        # Prefer section starts and headings over trailing reactions.
+        priority = 0 if re.search(r"<(?:b|strong)>", line, re.I) or not i or not lines[i-1].strip() else 1
+        choices.append((priority, i, decorations))
+
+    # Use the prose length, so a wall of icons cannot raise its own allowance.
+    _, limit = _emoji_limits(text)
+    for n, (_, i, icons) in enumerate(sorted(choices)):
+        excess = icons[1:] if n < limit else icons
+        if excess:
+            lines[i] = _remove_icons(lines[i], excess)
+    result = "\n".join(lines)
+    return text if result == text else re.sub(r"\n{3,}", "\n\n", result).strip()
+
+
 def build_adaptive_prompt(text, max_chars, terms, *, cleanup=False):
+    low, high = _emoji_limits(text)
     instructions = (
         f"\n\n全文最多 {max_chars} 字符。不要截断、删掉分项或用省略号代替正文。"
         "用真实换行，沿用 Telegram 支持的 HTML，禁止 Markdown。"
         "原有的限制用语、否定词及项目归属必须保留，不要新增限制。"
+        f"\n根据本篇长度，装饰表情建议 {low}—{high} 个。按语境灵活取舍，可以不用，不为凑数改动事实或增加内容。"
     )
     if not cleanup:
-        instructions += "资料与联系方式行保留原有符号、空格和顺序，不要改动行内内容。"
+        instructions += "纯联系方式行保留原有符号、空格和顺序，不要改动行内内容。"
     locks = grok_fragments(text, terms)
     if locks:
         counts = {token: text.count(token) for token in locks if token in text}
@@ -77,7 +196,7 @@ def build_adaptive_prompt(text, max_chars, terms, *, cleanup=False):
 
 
 async def rewrite_adaptively(task, text, model, request, details=None):
-    from bot.ai_prompt_routing import _REQUEST_FAILURES, _expression_fingerprint
+    from bot.ai_prompt_routing import _REQUEST_FAILURES, _expression_fingerprint, _presentation_fingerprint
     from bot.grok_rewriter import _checked_output
     from db.crud_settings import get_ai_common_rewrite_rules
 
@@ -91,10 +210,15 @@ async def rewrite_adaptively(task, text, model, request, details=None):
     if len(text) > 16000:
         return fail("源文案超过自动改写上限（16000 字符）")
     max_chars = max(100, min(int(getattr(task, "ai_rewrite_max_chars", 800) or 800), 4000))
+    original = text
+    text = tidy_decorations(text)
+    if not text.strip():
+        return fail("清理装饰表情后没有可改写的正文")
     # Keep only literal locks. Saved style, ratio and layout instructions are for manual modes.
     terms = required_terms(get_ai_common_rewrite_rules(owner_user_id=getattr(task, "owner_user_id", None)))
     cleanup = getattr(task, "remove_contact_lines", False)
     system = build_adaptive_prompt(text, max_chars, terms, cleanup=cleanup)
+    symbols = _fact_symbols(text)
     correction = ""
     for attempt in range(2):
         prompt = system + correction
@@ -116,7 +240,10 @@ async def rewrite_adaptively(task, text, model, request, details=None):
                 raise ValueError("请直接返回中文成稿，不要返回分析、JSON 或代码块")
             if cleanup and isinstance(raw, str):
                 grok_contacts.validate_clean_output(raw)
-            output = _checked_output(text, raw, max_chars, None, grok=True, terms=terms)
+            output = _checked_output(text, raw, max_chars, None, grok=True, terms=terms,
+                                     prepare=tidy_decorations)
+            if _fact_symbols(output) != symbols:
+                raise ValueError("请原样保留评分、状态和数量符号，不要增删或替换")
         except ValueError as exc:
             reason = str(exc)
             if attempt:
@@ -124,11 +251,14 @@ async def rewrite_adaptively(task, text, model, request, details=None):
             report["retry_reason"] = reason
             correction = ("\n上一次未通过检查，原因是" + reason +
                           "。重新对照完整原文，逐字保留资料和受保护片段。"
-                          "继续让适合的叙述更直接、风趣，不要退回照抄原文。")
+                          "保持同样的调侃尺度，让合适的叙述更直接、风趣，只改写未受保护的部分。原词重复也保留，逐项核对次数、大小写和数字写法，不要退回照抄原文。")
             continue
 
-        if output == text or (not cleanup and _expression_fingerprint(text) == _expression_fingerprint(output)):
+        if _presentation_fingerprint(original) == _presentation_fingerprint(output):
             report.update(rewrite_status="preserved", rewrite_reason="Grok 保留原有措辞，已沿用原文")
-            return text, None
-        report.update(rewrite_status="changed", rewrite_reason="Grok 已按原文自动调整改写力度")
+            return original, None
+        reason = ("Grok 已调整排版、标点或表情，保留原文措辞"
+                  if _expression_fingerprint(text) == _expression_fingerprint(output)
+                  else "Grok 已按原文自动调整改写力度")
+        report.update(rewrite_status="changed", rewrite_reason=reason)
         return output, None

@@ -35,12 +35,18 @@ export function scheduleDraft(task, now = Date.now()) {
     send_time: task?.send_time ?? time,
     end_time: task?.end_time ?? "",
     content: task?.content ?? "",
+    content_is_html: !!task?.content_is_html,
     buttons: task?.buttons?.map(({ text, url }) => ({ text, url })) ?? [],
     enabled: task?.status !== "paused",
   }
 }
 
+export function sendsImmediately(draft) {
+  return !!draft.clone && draft.repeat === "once" && draft.send_now === true
+}
+
 export function nextSchedule(draft, now = Date.now()) {
+  if (sendsImmediately(draft)) return ""
   const { schedule_date, send_time, repeat } = draft
   const minutes = repeat === "interval" ? intervalMinutes(draft) : 1440
   if (!minutes) return ""
@@ -69,7 +75,15 @@ export function buttonUrlValid(value) {
 }
 
 export function schedulePayload(draft) {
-  const { channelIds, intervalValue, intervalUnit, ...payload } = draft
+  const { channelIds, intervalValue, intervalUnit, send_now, ...payload } = draft
+  if (!payload.content_is_html || payload.clone) delete payload.content_is_html
+  if (sendsImmediately(draft)) {
+    payload.send_now = true
+    payload.enabled = true
+    delete payload.schedule_date
+    delete payload.send_time
+    payload.end_time = null
+  }
   if (draft.repeat === "interval") {
     payload.interval_minutes = intervalMinutes({ intervalValue, intervalUnit })
     payload.end_time = null
@@ -103,12 +117,14 @@ export function scheduleError(error) {
 export function cloneDraft(row, accounts) {
   const clone = row?.clone
   return {
-    ...scheduleDraft(row),
+    // Reopening an immediate task must never opt the user into sending again.
+    ...scheduleDraft(row?.send_now ? { ...row, schedule_date: null, send_time: null } : row),
+    send_now: false,
     channelIds: row ? [row.my_channel_id, ...clone.additional_channel_ids] : [],
     clone: {
-      source_url: "", name: "", bot_id: null, account_id: accounts.find(a => a.is_default)?.id ?? accounts[0]?.id,
+      source_url: "", name: "", account_id: accounts.find(a => a.is_default)?.id ?? accounts[0]?.id,
       target_delay: 2, filter_dates_holidays: false, blocked_keywords: "[]", replace_words: "{}",
-      remove_contact_lines: true, filter_qr_code: false,
+      remove_contact_lines: true, filter_qr_code: false, filter_chat_screenshot: false, video_watermark: null,
       ai_rewrite_enabled: false, ai_rewrite_provider: "grok", ai_rewrite_model: "", ai_rewrite_prompt: "",
       ai_prompt_mode: "auto", ai_prompt_template_id: null, ai_rewrite_ratio: 70,
       ai_rewrite_failure_mode: "fallback", ai_rewrite_max_chars: 800,

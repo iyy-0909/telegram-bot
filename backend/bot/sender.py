@@ -8,14 +8,15 @@ from typing import List, Dict, Any
 from telethon.tl.types import Message
 
 from bot.logger import logger
+from bot.local_api import CLOUD_LIMIT, FILE_LIMIT, RESERVE
+from bot.media_timeouts import CONNECT_TIMEOUT, DEFAULT_TRANSFER, download_seconds, files_upload_seconds
 
 
 DOWNLOAD_DIR = Path("data/downloads")
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-DOWNLOAD_TIMEOUT = 180
-SEND_TIMEOUT = 180
-MAX_MEDIA_SIZE = 50 * 1024 * 1024
+SEND_TIMEOUT = DEFAULT_TRANSFER
+MAX_MEDIA_SIZE = FILE_LIMIT
 
 
 class MediaTooLargeError(Exception):
@@ -67,24 +68,34 @@ def format_size(size) -> str:
 
 async def download_media_with_timeout(message: Message, download_dir=None):
     """下载单个媒体，带超时。每个任务使用独立目录，避免文件名冲突。"""
+    timeout = download_seconds(get_media_size(message))
     try:
         client = getattr(message, "_client", None)
         if client and hasattr(client, "is_connected") and not client.is_connected():
             logger.warning(
                 f"媒体下载前检测到 Telethon 已断开，尝试重连 | message_id={message.id}"
             )
-            await client.connect()
+            try:
+                await asyncio.wait_for(client.connect(), timeout=CONNECT_TIMEOUT)
+            except asyncio.TimeoutError:
+                logger.error(f"媒体下载前重连超时 | message_id={message.id} | timeout={CONNECT_TIMEOUT}s")
+                return None
 
         target_dir = Path(download_dir) if download_dir else DOWNLOAD_DIR
         target_dir.mkdir(parents=True, exist_ok=True)
 
+        size = get_media_size(message)
+        if size and size > CLOUD_LIMIT and shutil.disk_usage(target_dir).free < size + RESERVE:
+            logger.warning("下载空间不足，已停止下载 | message_id=%s", message.id)
+            return None
+
         logger.info(
-            f"开始下载媒体 | message_id={message.id} | dir={target_dir}"
+            f"开始下载媒体 | message_id={message.id} | dir={target_dir} | timeout={timeout}s"
         )
 
         file_path = await asyncio.wait_for(
             message.download_media(file=str(target_dir)),
-            timeout=DOWNLOAD_TIMEOUT,
+            timeout=timeout,
         )
 
         if not file_path:
@@ -102,6 +113,9 @@ async def download_media_with_timeout(message: Message, download_dir=None):
             )
             raise MediaTooLargeError(file_path)
 
+        if size and size > CLOUD_LIMIT and file_size != size:
+            logger.warning("媒体下载不完整 | message_id=%s", message.id)
+            return None
         logger.info(
             f"媒体下载完成 | message_id={message.id} | file={file_path}"
         )
@@ -111,7 +125,7 @@ async def download_media_with_timeout(message: Message, download_dir=None):
     except asyncio.TimeoutError:
         logger.error(
             f"媒体下载超时，跳过 | "
-            f"message_id={message.id} | timeout={DOWNLOAD_TIMEOUT}s"
+            f"message_id={message.id} | timeout={timeout}s"
         )
         return None
 
@@ -284,6 +298,10 @@ async def prepare_album(messages: List[Message], text: str = "") -> Dict[str, An
 
         if file_path:
             files.append(file_path)
+        else:
+            # A partial album must not be published as a successful clone.
+            return {"ok": False, "type": "album", "text": text or "", "files": files,
+                    "error": "media_download_failed", "message_ids": message_ids, "temp_dir": str(batch_dir)}
 
     if len(files) >= 2:
         logger.info(
@@ -334,12 +352,14 @@ async def send_prepared(client, target: str, prepared: Dict[str, Any]) -> bool:
 
     不下载媒体，只复用 prepared.files。
     """
+    timeout = SEND_TIMEOUT
     try:
         text = prepared.get("text") or ""
         files = prepared.get("files") or []
         message_type = prepared.get("type")
 
         if files:
+            timeout = files_upload_seconds(files)
             logger.info(
                 f"开始发送已准备媒体 | target={target} | "
                 f"type={message_type} | files={len(files)}"
@@ -352,7 +372,7 @@ async def send_prepared(client, target: str, prepared: Dict[str, Any]) -> bool:
                         files,
                         caption=text if text else None,
                     ),
-                    timeout=SEND_TIMEOUT,
+                    timeout=timeout,
                 )
             else:
                 await asyncio.wait_for(
@@ -361,7 +381,7 @@ async def send_prepared(client, target: str, prepared: Dict[str, Any]) -> bool:
                         files[0],
                         caption=text if text else None,
                     ),
-                    timeout=SEND_TIMEOUT,
+                    timeout=timeout,
                 )
 
             logger.info(
@@ -388,7 +408,7 @@ async def send_prepared(client, target: str, prepared: Dict[str, Any]) -> bool:
     except asyncio.TimeoutError:
         logger.error(
             f"发送已准备消息超时 | target={target} | "
-            f"timeout={SEND_TIMEOUT}s"
+            f"timeout={timeout}s"
         )
         return False
 
@@ -405,6 +425,9 @@ def cleanup_prepared(prepared: Dict[str, Any]):
 
     for file_path in files:
         safe_remove(file_path)
+
+    for path in prepared.get("_watermark_outputs", []):
+        safe_remove(path)
 
     temp_dir = prepared.get("temp_dir")
 

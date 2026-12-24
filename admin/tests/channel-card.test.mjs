@@ -26,3 +26,37 @@ test("没有用户名时区分未登记和仅有数字 ID 的账号", () => {
   }
   assert.equal(missingSubmitterLabel({}), "未登记")
 })
+
+test("分页在当前会话合并请求，超时、刷新和切换用户后重新加载", async () => {
+  const { channelCache } = await import("../../frontend-shared/channelCache.mjs")
+  let now = 0
+  let count = 0
+  const cache = channelCache(() => now)
+  const read = (scope = "1:1", params = { page: 1 }) =>
+    cache.read(scope, params, async () => ({ data: ++count }))
+  assert.deepEqual(await Promise.all([read(), read()]), [1, 1])
+  assert.equal(await read("1:1", { page: 2 }), 2)
+  assert.equal(await read(), 1)
+  now = 30001
+  assert.equal(await read(), 3)
+  assert.equal(await read("1:2"), 4)
+  assert.equal(await read("2:2"), 5)
+  cache.clear()
+  assert.equal(await read("2:2"), 6)
+  cache.clear()
+  await assert.rejects(cache.read("1:1", { page: 1 }, async () => { throw new Error("offline") }))
+  assert.equal(await read(), 7)
+})
+
+test("失效前的慢响应不能覆盖刷新后的频道列表", async () => {
+  const { channelCache } = await import("../../frontend-shared/channelCache.mjs")
+  const cache = channelCache()
+  let release
+  const old = cache.read("a", {}, () => new Promise(resolve => { release = resolve }))
+  cache.clear()
+  const current = () => cache.read("a", {}, async () => ({ data: "new" }))
+  await current()
+  release({ data: "old" })
+  await old
+  assert.equal(await current(), "new")
+})

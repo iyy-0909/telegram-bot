@@ -28,7 +28,7 @@ PROVIDERS = {
         "base_url_env": "XAI_BASE_URL",
         "default_url": "https://api.x.ai/v1/chat/completions",
         "model_env": "XAI_MODEL",
-        "default_model": "grok-4.6",
+        "default_model": "grok-4.3",
     },
     "deepseek": {
         "api_key_env": "DEEPSEEK_API_KEY",
@@ -700,7 +700,7 @@ def resolve_chat_target(provider_name, api_key, model):
         if model.startswith("grok-"):
             model = f"x-ai/{model}"
         if not model.startswith("x-ai/grok-"):
-            raise ValueError("OpenRouter 需要 Grok 模型名称，例如 x-ai/grok-4.6")
+            raise ValueError("OpenRouter 需要 Grok 模型名称，例如 x-ai/grok-4.3")
         return OPENROUTER_CHAT_URL, model
     provider = PROVIDERS[provider_name]
     return os.getenv(provider["base_url_env"], provider["default_url"]), model
@@ -710,6 +710,12 @@ async def _request_completion(api_url, api_key, payload):
     routed = api_key.startswith("sk-or-")
     if routed and api_url != OPENROUTER_CHAT_URL:
         return "", "OpenRouter 密钥与当前接口不匹配，已取消请求"
+    # Only 4.3 supports disabling reasoning. Keep overrides on other models intact.
+    if routed and payload.get("model") == "x-ai/grok-4.3":
+        payload = {**payload, "reasoning": {"effort": "none"},
+                   "provider": {**payload.get("provider", {}), "require_parameters": True}}
+    elif not routed and payload.get("model") == "grok-4.3":
+        payload = {**payload, "reasoning_effort": "none"}
     timeout = aiohttp.ClientTimeout(total=AI_REQUEST_TIMEOUT_SECONDS)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(
@@ -764,12 +770,14 @@ class _OutputTooLong(ValueError):
     pass
 
 
-def _checked_output(source, raw, max_chars, ratio, *, grok, terms):
+def _checked_output(source, raw, max_chars, ratio, *, grok, terms, prepare=None):
     from bot.ai_prompt_routing import _expression_fingerprint, validate_rewrite
 
     if not isinstance(raw, str):
         raise ValueError("模型未返回可用正文")
     output = normalize_ai_output(raw)
+    if prepare is not None:
+        output = prepare(output)
     if grok:
         # Never append missing contacts to an unrelated section to make validation pass.
         if not output or is_ai_skip_response(output):

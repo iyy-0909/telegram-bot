@@ -393,6 +393,7 @@ def create_account(
     away_repeat_hours: int = 12,
     owner_user_id: int | None = None,
     greeting_messages: list | None = None,
+    away_is_html: bool = False,
 ):
     owner_id = owner_user_id or current_tenant_user_id()
     if owner_id in (None, "", 0, "0"):
@@ -425,6 +426,7 @@ def create_account(
             greeting_messages=greeting_messages,
             away_enabled=bool(away_enabled),
             away_message=away_message or "",
+            away_is_html=bool(away_is_html),
             business_start_time=business_start_time or "09:00",
             business_end_time=business_end_time or "18:00",
             away_repeat_hours=max(1, int(away_repeat_hours or 12)),
@@ -455,6 +457,8 @@ def update_account(account_id: int, data: dict):
         data = dict(data or {})
         clear_proxy = bool(data.pop("clear_proxy", False))
         data.pop("session_path", None)
+        data.pop("owner_user_id", None)
+        data.pop("id", None)
         for write_only_field in ("proxy",):
             value = data.get(write_only_field)
             if value is None or (isinstance(value, str) and not value.strip()):
@@ -515,12 +519,15 @@ def update_account(account_id: int, data: dict):
 
 
 def delete_account(account_id: int):
+    owner_id = current_tenant_user_id()
+    if owner_id is None:
+        raise PermissionError("删除 Telegram 账号时缺少归属人")
     db = SessionLocal()
 
     try:
         account = (
             db.query(Account)
-            .filter(Account.id == account_id)
+            .filter(Account.id == account_id, Account.owner_user_id == owner_id)
             .first()
         )
 

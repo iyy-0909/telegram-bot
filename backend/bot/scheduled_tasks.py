@@ -26,11 +26,12 @@ def due_tasks(now=None, limit=MAX_IN_FLIGHT):
     with SessionLocal() as db:
         return db.query(ScheduledTask.owner_user_id, ScheduledTask.id).filter(or_(
             and_(ScheduledTask.status == "pending", ScheduledTask.next_run_at <= now),
-            and_(ScheduledTask.status == "sending", ScheduledTask.claimed_at <= now - STALE_AFTER),
+            and_(ScheduledTask.status == "sending", ScheduledTask.claimed_at <= now - STALE_AFTER,
+                 ScheduledTask.updated_at <= now - STALE_AFTER),
         )).order_by(ScheduledTask.next_run_at, ScheduledTask.id).limit(limit).all()
 
 
-def _record(db, task, now, status, error="", message_id=None, *, pause=False):
+def _record(db, task, now, status, error="", message_id=None, *, pause=False, media_result=""):
     period = repeat_period(task.repeat, task.interval_minutes)
     following = None
     state = "completed" if status in {"sent", "filtered"} else status
@@ -45,6 +46,14 @@ def _record(db, task, now, status, error="", message_id=None, *, pause=False):
         else:
             state = "pending"
             following = latest + period
+    # Keep the per-run diagnostic out of the user-editable clone settings.
+    extra = {}
+    if task.clone_config and (media_result or "last_media_result" in task.clone_config):
+        config = dict(task.clone_config)
+        config.pop("last_media_result", None)
+        if media_result:
+            config["last_media_result"] = redact_sensitive_text(media_result)[:500]
+        extra["clone_config"] = config
     # A disappeared/foreign channel must not prevent marking the task failed.
     db.query(ScheduledTask).filter_by(
         id=task.id, owner_user_id=task.owner_user_id, status=task.status,
@@ -53,7 +62,7 @@ def _record(db, task, now, status, error="", message_id=None, *, pause=False):
         "status": state, "claimed_at": None, "last_run_at": now,
         "last_status": status, "last_error": redact_sensitive_text(error)[:500],
         "last_message_id": message_id,
-        "next_run_at": following,
+        "next_run_at": following, **extra,
     }, synchronize_session=False)
 
 
@@ -66,7 +75,8 @@ def _claim(owner, task_id, now):
         task = db.query(ScheduledTask).filter_by(id=task_id, owner_user_id=owner).with_for_update().first()
         if not task or not task.next_run_at or task.next_run_at > now:
             return None
-        if task.status == "sending" and task.claimed_at and task.claimed_at <= now - STALE_AFTER:
+        if (task.status == "sending" and task.claimed_at and
+                max(task.claimed_at, task.updated_at) <= now - STALE_AFTER):
             _record(db, task, now, "failed", UNCERTAIN)
             return None
         if task.status != "pending":
@@ -94,19 +104,39 @@ def _claim(owner, task_id, now):
             return None
         task.status = "sending"
         task.claimed_at = now
+        task.updated_at = now
         task.next_run_at = slot
         markup = {"inline_keyboard": [[button] for button in task.buttons]} if task.buttons else None
-        return now, bot.token, target, task.content, markup, task.my_channel_id, task.clone_config
+        return now, bot.token, target, task.content, task.content_is_html, markup, task.my_channel_id, task.clone_config
 
 
-def _finish(owner, task_id, claimed_at, now, message_id, error, filtered=False):
+def _renew_claim(owner, task_id, claimed_at, now=None):
+    # Keep the original occurrence ID stable for current_bot and _finish.
+    with SessionLocal.begin() as db:
+        return db.query(ScheduledTask).filter_by(
+            id=task_id, owner_user_id=owner, status="sending", claimed_at=claimed_at,
+        ).update({"updated_at": now or datetime.utcnow()}, synchronize_session=False)
+
+
+async def _heartbeat(owner, task_id, claimed_at):
+    while True:
+        await asyncio.sleep(STALE_AFTER.total_seconds() / 3)
+        try:
+            if not await asyncio.to_thread(_renew_claim, owner, task_id, claimed_at):
+                return
+        except Exception as exc:
+            logger.warning(f"单条克隆续期失败 | task_id={task_id} | error={redact_sensitive_text(exc)}")
+
+
+def _finish(owner, task_id, claimed_at, now, message_id, error, filtered=False, media_result=""):
     with SessionLocal.begin() as db:
         task = db.query(ScheduledTask).filter_by(
             id=task_id, owner_user_id=owner, status="sending", claimed_at=claimed_at,
         ).first()
         if task:
             status = "failed" if error else "filtered" if filtered else "sent"
-            _record(db, task, now or datetime.utcnow(), status, error, message_id)
+            _record(db, task, now or datetime.utcnow(), status, error, message_id,
+                    media_result=media_result)
 
 
 async def dispatch_task(owner, task_id, *, now=None):
@@ -114,27 +144,35 @@ async def dispatch_task(owner, task_id, *, now=None):
         delivery = await asyncio.to_thread(_claim, owner, task_id, now)
         if not delivery:
             return
-        claimed_at, token, target, content, markup, channel_id, clone = delivery
+        claimed_at, token, target, content, content_is_html, markup, channel_id, clone = delivery
         if clone:
             from bot.scheduled_clone import CloneError, deliver
 
-            filtered, message_id, error = False, None, ""
+            filtered, message_id, error, media_result = False, None, "", ""
+            heartbeat = asyncio.create_task(_heartbeat(owner, task_id, claimed_at))
             try:
-                message_id, error, filtered = await asyncio.wait_for(
-                    deliver(owner, task_id, claimed_at, channel_id, clone, markup),
-                    timeout=STALE_AFTER.total_seconds() - 5,
-                )
+                async with asyncio.timeout(STALE_AFTER.total_seconds() - 5) as watchdog:
+                    message_id, error, filtered, media_result = await deliver(
+                        owner, task_id, claimed_at, channel_id, clone, markup, watchdog=watchdog,
+                    )
             except CloneError as exc:
                 error = str(exc)
             except asyncio.TimeoutError:
                 error = UNCERTAIN
             except Exception:
                 error = "克隆处理异常，请核对频道，本次不会自动重发"
-            await asyncio.to_thread(_finish, owner, task_id, claimed_at, now, message_id, error, filtered)
+            finally:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
+            await asyncio.to_thread(_finish, owner, task_id, claimed_at, now, message_id, error,
+                                    filtered, media_result)
             return
         error, message_id = "", None
         try:
-            response = await bot_send_text(token, target, content, reply_markup=markup)
+            response = await bot_send_text(
+                token, target, content, reply_markup=markup,
+                parse_mode="HTML" if content_is_html else None,
+            )
             result = response.get("result") if isinstance(response, dict) else None
             if isinstance(result, dict):
                 message_id = result.get("message_id")

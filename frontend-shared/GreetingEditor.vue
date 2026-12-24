@@ -25,7 +25,7 @@
         <span>{{ item.media.name }}</span>
         <request-button text :icon="Close" aria-label="移除附件" title="移除附件" :disabled="locked" @click="remove(item, i, true)" />
       </div>
-      <el-input v-model="item.text" type="textarea" :disabled="saving" :rows="2"
+      <TelegramEditor v-model="item.text" target="account" :disabled="saving" :rows="2"
                 :aria-label="'消息 ' + (i + 1) + ' 文字'" maxlength="4096"
                 :show-word-limit="!item.media" @blur="item.touched = true"
                 :placeholder="item.media ? '附件说明（选填，最多 1024 个字符）' : '填写问候文字，例如：您好，很高兴为您服务！'" />
@@ -44,6 +44,7 @@
 </template>
 
 <script setup>
+import TelegramEditor from "./TelegramEditor.vue"
 import { computed, ref } from "vue"
 import { ElMessageBox } from "element-plus"
 import { ArrowDown, ArrowUp, Close, Delete, Document, Paperclip, Plus } from "@element-plus/icons-vue"

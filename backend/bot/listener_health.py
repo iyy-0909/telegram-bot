@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timedelta
 
 from accounts.manager import account_manager
+from auth.tenant import current_tenant_user_id, tenant_scope
 from bot.listener_catchup import get_recent_source_content_items
 from bot.channel_utils import channel_identifier_key
 from bot.listener_delivery import HANDLED, delivery_evidence, delivery_state
@@ -58,6 +59,7 @@ def target_lookup_keys(target):
 
 def should_alert(key):
     now = time.time()
+    key = (current_tenant_user_id(), key)
     last = _alert_last_sent.get(key, 0)
     if now - last < ALERT_COOLDOWN_SECONDS:
         return False
@@ -81,9 +83,12 @@ def resolve_health_alerts(task_id, reason, alert_key_prefixes=None, *, stopped=F
         reason,
         alert_key_prefixes=prefixes,
     )
-    for key in list(_alert_last_sent):
+    for cache_key in list(_alert_last_sent):
+        owner, key = cache_key
+        if owner != current_tenant_user_id():
+            continue
         if any(key == prefix or key.startswith(prefix if prefix.endswith(":") else f"{prefix}:") for prefix in prefixes):
-            _alert_last_sent.pop(key, None)
+            _alert_last_sent.pop(cache_key, None)
     return resolved
 
 
@@ -337,20 +342,23 @@ async def listener_health_worker():
         try:
             tasks = get_enabled_listener_tasks()
             for task in tasks:
-                if not is_running_listener_task(task):
-                    resolve_health_alerts(
-                        task.id,
-                        "监听任务已停止",
-                        stopped=True,
-                    )
+                if not task.owner_user_id:
                     continue
-                if is_stale(task):
-                    await inspect_stale_task(task)
-                else:
-                    resolve_health_alerts(
-                        task.id,
-                        "监听任务已恢复到正常更新状态",
-                    )
+                with tenant_scope(task.owner_user_id):
+                    if not is_running_listener_task(task):
+                        resolve_health_alerts(
+                            task.id,
+                            "监听任务已停止",
+                            stopped=True,
+                        )
+                        continue
+                    if is_stale(task):
+                        await inspect_stale_task(task)
+                    else:
+                        resolve_health_alerts(
+                            task.id,
+                            "监听任务已恢复到正常更新状态",
+                        )
         except Exception as e:
             logger.warning(f"监听任务健康检查失败，已忽略 | {e}")
 

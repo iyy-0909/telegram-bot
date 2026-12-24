@@ -12,7 +12,7 @@ DEFAULT_SEND_SETTINGS = {
 }
 
 AI_PROVIDERS = {
-    "grok": {"default_model": "grok-4.6"},
+    "grok": {"default_model": "grok-4.3"},
     "deepseek": {"default_model": "deepseek-v4-flash"},
 }
 DEFAULT_AI_PROVIDER = "grok"

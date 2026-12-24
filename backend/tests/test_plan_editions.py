@@ -117,6 +117,8 @@ class PlanEditionTests(unittest.TestCase):
                 "footer": "尾注",
                 "remove_contact_lines": True,
                 "filter_qr_code": True,
+                "filter_chat_screenshot": True,
+                "video_watermark": {"enabled": True},
                 "filter_dates_holidays": True,
                 "ai_rewrite_enabled": True,
                 "use_random_head": True,
@@ -128,6 +130,8 @@ class PlanEditionTests(unittest.TestCase):
         self.assertEqual(constrained["footer"], "")
         self.assertFalse(constrained["remove_contact_lines"])
         self.assertFalse(constrained["filter_qr_code"])
+        self.assertFalse(constrained["filter_chat_screenshot"])
+        self.assertIsNone(constrained["video_watermark"])
         self.assertFalse(constrained["filter_dates_holidays"])
         self.assertNotIn("listen_required_keywords", constrained)
         self.assertFalse(constrained["ai_rewrite_enabled"])
@@ -149,6 +153,8 @@ class PlanEditionTests(unittest.TestCase):
                     footer="footer",
                     remove_contact_lines=True,
                     filter_qr_code=True,
+                    filter_chat_screenshot=True,
+                    video_watermark={"enabled": True},
                     ai_rewrite_enabled=True,
                 ),
                 CloneTask(
@@ -163,6 +169,8 @@ class PlanEditionTests(unittest.TestCase):
                     footer="footer",
                     remove_contact_lines=True,
                     filter_qr_code=True,
+                    filter_chat_screenshot=True,
+                    video_watermark={"enabled": True},
                     ai_rewrite_enabled=True,
                 ),
                 ListenerTask(
@@ -191,6 +199,8 @@ class PlanEditionTests(unittest.TestCase):
                 self.assertEqual(task.footer, "")
                 self.assertFalse(task.remove_contact_lines)
                 self.assertFalse(task.filter_qr_code)
+                self.assertFalse(task.filter_chat_screenshot)
+                self.assertIsNone(task.video_watermark)
                 self.assertFalse(task.ai_rewrite_enabled)
             self.assertEqual(other.blocked_keywords, '["keep"]')
         finally:
@@ -230,6 +240,9 @@ class PlanEditionTests(unittest.TestCase):
         self.assertEqual(due[0]["user_id"], free_user_id)
         self.assertEqual(due[0]["target_channel"], "@target")
 
+        self.assertFalse(due[0]["advertisement_is_html"])
+        stale = {**due[0], "advertisement_is_html": True}
+        self.assertIsNone(crud_advertisements.reserve_advertisement_delivery(stale))
         delivery_id = crud_advertisements.reserve_advertisement_delivery(due[0])
         self.assertTrue(delivery_id)
         crud_advertisements.finish_advertisement_delivery(delivery_id, sent=True)
@@ -331,6 +344,18 @@ class PlanEditionTests(unittest.TestCase):
         self.assertEqual(result, {"sent": 1, "failed": 0})
         send.assert_awaited_once_with("123456:TEST", "@target", "广告")
         finish.assert_called_once_with(9, sent=True)
+
+    def test_advertisement_html_dispatch(self):
+        item = dict(user_id=1, bot_token="dummy", target_channel="@target",
+                    advertisement_text="<b>广告</b>", advertisement_is_html=True)
+        with (
+            patch.object(free_plan_ads, "list_due_advertisement_targets", return_value=[item]),
+            patch.object(free_plan_ads, "reserve_advertisement_delivery", return_value=9),
+            patch.object(free_plan_ads, "finish_advertisement_delivery"),
+            patch.object(free_plan_ads, "bot_send_text", new=AsyncMock()) as send,
+        ):
+            asyncio.run(free_plan_ads.dispatch_due_free_plan_advertisements())
+        send.assert_awaited_once_with("dummy", "@target", "<b>广告</b>", parse_mode="HTML")
 
     def test_free_plan_content_apis_are_blocked(self):
         request = SimpleNamespace(

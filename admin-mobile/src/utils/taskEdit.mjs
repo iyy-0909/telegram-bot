@@ -1,3 +1,4 @@
+import { watermarkError } from "../../../frontend-shared/videoWatermark.mjs"
 import { normalizeChannelInput, taskChannels, taskFieldErrors } from "../../../frontend-shared/taskSetup.mjs"
 
 function bounded(value, fallback, min, max) {
@@ -71,6 +72,8 @@ export function validateTaskFields(type, form, hasDefault, canProcess) {
     if (!(form.single_delay >= 1)) errors.single_delay = "内容间隔至少为 1 分钟"
   }
   if (!canProcess) return errors
+  const issue = watermarkError(form.video_watermark)
+  if (issue) errors.video_watermark = issue
   if (form.ai_rewrite_enabled && !(form.ai_rewrite_max_chars >= 100 && form.ai_rewrite_max_chars <= 4000)) {
     errors.ai_rewrite_max_chars = "请填写 100 至 4000 之间的字数"
   }

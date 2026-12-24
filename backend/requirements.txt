@@ -11,3 +11,8 @@ sqlalchemy
 aiohttp
 pywebpush>=2.2,<3
 opencv-python-headless
+rapidocr==3.10.1
+onnxruntime>=1.20,<2
+av>=18,<19
+faster-whisper==1.2.1
+Pillow>=10

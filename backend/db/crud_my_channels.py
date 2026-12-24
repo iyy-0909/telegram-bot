@@ -60,21 +60,38 @@ def channel_to_target(channel):
     return channel.username or channel.chat_id or ""
 
 
-def my_channel_to_dict(channel, collection_status_override=None):
-    bot_name = ""
-    bot_username = ""
-    bot_link = ""
+def channel_bots(channels):
+    ids = {channel.bot_id for channel in channels if channel.bot_id}
+    if not ids:
+        return {}
+    with SessionLocal() as db:
+        rows = db.query(
+            BotAccount.owner_user_id, BotAccount.id, BotAccount.name, BotAccount.username, BotAccount.bot_link,
+        ).filter(BotAccount.id.in_(ids)).all()
+        return {(row.owner_user_id, row.id): row for row in rows}
 
-    if channel.bot_id:
-        db = SessionLocal()
-        try:
-            bot = db.query(BotAccount).filter(BotAccount.id == channel.bot_id).first()
-            if bot:
-                bot_name = bot.name or ""
-                bot_username = bot.username or ""
-                bot_link = bot.bot_link or ""
-        finally:
-            db.close()
+
+def list_channel_options(bot_id=None):
+    with SessionLocal() as db:
+        query = db.query(
+            MyChannel.id, MyChannel.title, MyChannel.username, MyChannel.chat_id,
+            MyChannel.group_name, MyChannel.status, MyChannel.bot_id, BotAccount.name.label("bot_name"),
+        ).select_from(MyChannel).outerjoin(
+            BotAccount, (MyChannel.bot_id == BotAccount.id) &
+            (MyChannel.owner_user_id == BotAccount.owner_user_id),
+        )
+        if bot_id is not None:
+            query = query.filter(MyChannel.bot_id == bot_id)
+        return [
+            {**row._asdict(), "bot_name": row.bot_name or "", "target_value": channel_to_target(row)}
+            for row in query.order_by(MyChannel.id.desc())
+        ]
+
+
+def my_channel_to_dict(channel, collection_status_override=None, *, bots=None):
+    if bots is None:
+        bots = channel_bots([channel])
+    bot = bots.get((channel.owner_user_id, channel.bot_id))
 
     return {
         "id": channel.id,
@@ -85,9 +102,9 @@ def my_channel_to_dict(channel, collection_status_override=None):
         "group_name": channel.group_name or "",
         "tags": channel.tags or "[]",
         "bot_id": channel.bot_id,
-        "bot_name": bot_name,
-        "bot_username": bot_username,
-        "bot_link": bot_link,
+        "bot_name": (bot.name or "") if bot else "",
+        "bot_username": (bot.username or "") if bot else "",
+        "bot_link": (bot.bot_link or "") if bot else "",
         "status": channel.status or "enabled",
         "clone_status": getattr(channel, "clone_status", "") or "",
         "delivery_status": getattr(channel, "delivery_status", "") or "",
@@ -243,6 +260,7 @@ def update_my_channel(channel_id, data):
         if not channel:
             return None
 
+        identity = channel.chat_id, channel.username
         merged = my_channel_to_dict(channel)
         merged.update(data or {})
         normalized = normalize_channel_data(merged)
@@ -260,7 +278,8 @@ def update_my_channel(channel_id, data):
             setattr(channel, key, value)
 
         channel.updated_at = datetime.utcnow()
-        reconcile_owner_tasks(db, channel.owner_user_id)
+        if identity != (channel.chat_id, channel.username):
+            reconcile_owner_tasks(db, channel.owner_user_id)
         db.commit()
         db.refresh(channel)
         return channel

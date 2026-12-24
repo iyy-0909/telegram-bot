@@ -19,9 +19,8 @@
       </div>
     </div>
 
-    <el-tabs v-model="activeView" class="task-view-tabs">
-      <el-tab-pane label="监听任务" name="tasks">
-    <el-card class="listener-card">
+    <TaskListToolbar v-model="activeView" label="监听任务" :create="() => emit('add')" @change="clearTaskSelection" />
+    <el-card v-if="activeView === 'tasks'" class="listener-card">
       <template #header>
         <div class="card-header">
           <div>
@@ -36,9 +35,6 @@
               class="task-search"
               placeholder="搜索任务名 / 源频道 / 目标频道"
             />
-            <request-button type="primary" @click="emit('add')">
-              新增任务
-            </request-button>
           </div>
         </div>
       </template>
@@ -50,7 +46,7 @@
         stripe
         height="492"
         class="listener-table"
-        :empty-text="keyword.trim() ? '没有匹配的任务，请调整或清空搜索。' : '暂无监听任务，请点击“新增任务”创建实时监听任务。'"
+        :empty-text="keyword.trim() ? '没有匹配的任务，请调整或清空搜索。' : '暂无监听任务，点击“新增监听任务”开始创建。'"
       >
         <el-table-column label="监听任务" min-width="150">
           <template #default="{ row }">
@@ -158,53 +154,17 @@
         </el-table-column>
       </el-table>
     </el-card>
-      </el-tab-pane>
 
-      <el-tab-pane label="执行任务" name="execution">
-    <el-card class="listener-log-card">
-      <template #header>
-        <div class="card-header">
-          <div>
-            <div class="card-title">监听执行记录</div>
-            <div class="card-subtitle">展示最近 50 条监听执行结果；建议需要时手动刷新。</div>
-          </div>
-
-          <div class="log-actions">
-            <el-tag v-if="eventTaskId" closable type="info" @close="clearTaskFilter">任务 #{{ eventTaskId }}</el-tag>
-            <el-input
-              v-model="eventKeyword"
-              clearable
-              class="event-search"
-              placeholder="搜索任务 / 频道 / 消息 / 错误"
-            />
-            <el-select v-model="eventFilter" clearable placeholder="事件筛选" class="event-filter">
-              <el-option label="收到" value="received" />
-              <el-option label="准备完成" value="prepared" />
-              <el-option label="发送中" value="sending" />
-              <el-option label="成功" value="success" />
-              <el-option label="过滤" value="filtered" />
-              <el-option label="空内容" value="empty" />
-              <el-option label="去重" value="deduped" />
-              <el-option label="失败" value="failed" />
-              <el-option label="账号异常" value="account_error" />
-            </el-select>
-            <request-button :loading="logsLoading" @click="refreshLogs">
-              刷新
-            </request-button>
-          </div>
-        </div>
-      </template>
-
-      <el-table
-        :data="runtimeEvents"
-        v-loading="logsLoading"
-        border
-        stripe
-        height="492"
-        class="listener-log-table"
-        :empty-text="eventKeyword.trim() || eventFilter ? '当前筛选条件下没有执行记录。' : '暂无监听执行记录，监听收到消息后会在这里显示处理过程。'"
-      >
-        <el-table-column prop="time" label="时间" width="160" />
+    <TaskHistoryQuery
+      v-else
+      type="listener"
+      :tasks="tasks"
+      :initial-task-id="eventTaskId"
+      :fetch-events="getListenerSendEvents"
+      v-slot="{ rows: visibleEvents }"
+    >
+      <el-table :data="visibleEvents" border stripe height="492" class="listener-log-table">
+        <el-table-column prop="time" label="时间" width="184" />
         <el-table-column label="事件" width="100" align="center">
           <template #default="{ row }">
             <StatusTag :status="row.event_type || row.status" />
@@ -248,13 +208,14 @@
         <el-table-column prop="message" label="详情" min-width="220" show-overflow-tooltip />
         <el-table-column prop="error" label="错误" min-width="220" show-overflow-tooltip />
       </el-table>
-    </el-card>
-      </el-tab-pane>
-    </el-tabs>
+    </TaskHistoryQuery>
   </div>
 </template>
 
 <script setup>
+import TaskListToolbar from "../../../frontend-shared/TaskListToolbar.vue"
+import TaskHistoryQuery from "../../../frontend-shared/TaskHistoryQuery.vue"
+import { getListenerSendEvents } from "../api/listenerTasks"
 import { taskOverview } from "../utils/taskOverview"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
@@ -272,41 +233,31 @@ const props = defineProps({
     type: Array,
     required: true,
   },
-  events: {
-    type: Array,
-    default: () => [],
-  },
   loading: {
-    type: Boolean,
-    default: false,
-  },
-  logsLoading: {
     type: Boolean,
     default: false,
   },
 })
 
-const rawEmit = defineEmits(["add", "edit", "delete", "start", "stop", "catchup", "refresh-logs", "view-events"])
+const rawEmit = defineEmits(["add", "edit", "delete", "start", "stop", "catchup"])
 const emit = useRequestEmit(rawEmit, props)
-const eventFilter = ref("")
-const eventKeyword = ref("")
 const keyword = ref("")
 const activeView = ref("tasks")
 const eventTaskId = ref(null)
 
+function clearTaskSelection(view) {
+  if (view === "tasks") eventTaskId.value = null
+}
+
+function showList() {
+  activeView.value = "tasks"
+  eventTaskId.value = null
+}
+defineExpose({ showList })
+
 function openTaskEvents(taskId) {
   eventTaskId.value = Number(taskId)
   activeView.value = "execution"
-  return emit("view-events", eventTaskId.value)
-}
-
-function refreshLogs() {
-  return emit("refresh-logs", eventTaskId.value)
-}
-
-function clearTaskFilter() {
-  eventTaskId.value = null
-  return emit("refresh-logs", null)
 }
 
 const filteredTasks = computed(() => {
@@ -332,39 +283,6 @@ const filteredTasks = computed(() => {
   })
 })
 
-const runtimeEvents = computed(() => {
-  let list = props.events || []
-
-  if (eventFilter.value) {
-    list = list.filter((event) => (event.event_type || event.status) === eventFilter.value)
-  }
-
-  if (!eventKeyword.value.trim()) return list
-
-  return list.filter((event) => {
-    const values = [
-      event.time,
-      event.event_type,
-      event.status,
-      event.task_id,
-      event.task_name,
-      event.source_channel,
-      event.target,
-      event.source_message_id,
-      event.target_message_id,
-      event.grouped_id,
-      event.source_message_url,
-      event.target_message_url,
-      event.message_type,
-      event.message,
-      event.error,
-      event.bot_name,
-    ]
-
-    return matchesRow(event, eventKeyword.value, "events", values)
-  })
-})
-
 const overview = computed(() => taskOverview(filteredTasks.value, (task) =>
   task.runtime_status ? ["running", "waiting"].includes(task.runtime_status) : task.enabled,
 ))
@@ -373,12 +291,6 @@ const latestEventMap = computed(() => {
   const map = new Map()
   for (const task of props.tasks) {
     if ("latest_event" in task) map.set(task.id, task.latest_event)
-  }
-
-  for (const event of props.events || []) {
-    if (!map.has(event.task_id)) {
-      map.set(event.task_id, event)
-    }
   }
 
   return map
@@ -473,31 +385,12 @@ function formatTargets(value) {
   color: #f56c6c;
 }
 
-.listener-card,
-.listener-log-card {
+.listener-card {
   border-radius: 8px;
 }
 
-.listener-log-card {
-  margin-top: 0;
-}
-
-.task-view-tabs {
-  width: 100%;
-}
-
-.task-view-tabs :deep(.el-tabs__header) {
-  margin-bottom: 12px;
-}
-
-.task-view-tabs :deep(.el-tabs__item) {
-  min-width: 112px;
-  font-weight: 600;
-}
-
 .card-header,
-.header-actions,
-.log-actions {
+.header-actions {
   display: flex;
   align-items: center;
   gap: 16px;
@@ -517,14 +410,6 @@ function formatTargets(value) {
   margin-top: 4px;
   font-size: 12px;
   color: #909399;
-}
-
-.event-filter {
-  width: 160px;
-}
-
-.event-search {
-  width: 240px;
 }
 
 .task-search {
@@ -573,16 +458,13 @@ function formatTargets(value) {
   }
 
   .card-header,
-  .header-actions,
-  .log-actions {
+  .header-actions {
     align-items: stretch;
     flex-direction: column;
     width: 100%;
   }
 
-  .task-search,
-  .event-search,
-  .event-filter {
+  .task-search {
     width: 100%;
   }
 }

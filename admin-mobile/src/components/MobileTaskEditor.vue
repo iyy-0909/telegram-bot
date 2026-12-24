@@ -42,7 +42,7 @@
           </el-form-item>
           <el-form-item label="模型名称（可选）">
             <el-input v-model="form.ai_rewrite_model" clearable
-              :placeholder="form.ai_rewrite_provider === 'deepseek' ? '默认 deepseek-v4-flash' : '默认 grok-4.6'" />
+              :placeholder="form.ai_rewrite_provider === 'deepseek' ? '默认 deepseek-v4-flash' : '默认 grok-4.3'" />
           </el-form-item>
           <el-form-item label="最大输出字数" :error="attempted ? errors.ai_rewrite_max_chars : ''">
             <el-input-number v-model="form.ai_rewrite_max_chars" :min="100" :max="4000" :precision="0" controls-position="right" />
@@ -57,7 +57,10 @@
       </template>
       <template v-else>
         <template v-for="field in current.fields" :key="field.key">
-          <div v-if="field.input === 'switch'" class="switch-row">
+          <VideoWatermark v-if="field.input === 'watermark'" v-model="form.video_watermark"
+            :source-form="type === 'clone' ? form : null"
+            :class="{ 'is-error': attempted && errors.video_watermark }" />
+          <div v-else-if="field.input === 'switch'" class="switch-row">
             <span>{{ field.label }}</span><slot :field="field" />
           </div>
           <el-form-item v-else :label="field.label" :required="isRequired(field.key)"
@@ -67,11 +70,15 @@
             <div v-if="field.key === 'target_channels'" class="field-note">
               {{ targetCount ? '已选 ' + targetCount + ' 个目标频道' : '可粘贴多个频道，每行一个' }}
               <request-button v-if="canPickChannels" text type="primary" @click="openChannels">从我的频道选择</request-button>
+              <div v-if="!form.id" class="binding-note">
+                请先在「{{ canPickChannels ? '我的频道' : '更多 → 目标频道绑定' }}」为每个目标频道绑定 Bot
+              </div>
             </div>
             <small v-if="field.key === 'single_delay' && originalSeconds != null && originalSeconds % 60 !== 0 && initial.single_delay === form.single_delay" class="hint">
               原间隔为 {{ originalSeconds }} 秒，未调整时保留原值。
             </small>
           </el-form-item>
+          <p v-if="field.help" class="hint">{{ field.help }}</p>
         </template>
         <p v-if="active === 'basic' && !canProcess" class="hint">免费版按原文发送，内容处理与 AI 改写需付费版。</p>
       </template>
@@ -108,17 +115,19 @@
 
 <script setup>
 import { usesAdaptiveGrok } from "../../../frontend-shared/aiContentTypes.mjs"
-import { computed, nextTick, onMounted, ref } from "vue"
+import { computed, nextTick, onMounted, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
 import AiRewriteRatioField from "../../../frontend-shared/AiRewriteRatioField.vue"
 import AiPromptSelect from "../../../frontend-shared/AiPromptSelect.vue"
+import VideoWatermark from "../../../frontend-shared/VideoWatermark.vue"
 import ReplaceRulesEditor from "../../../frontend-shared/ReplaceRulesEditor.vue"
 import { taskChannels } from "../../../frontend-shared/taskSetup.mjs"
 import { targetChannelOptions, validateTaskFields } from "../utils/taskEdit.mjs"
-import { getAiPrompts, getMyChannels } from "../api"
+import { getAiPrompts, getChannelOptions } from "../api"
 import { getErrorMessage, isCanceledRequest } from "../api/client"
 
 const props = defineProps({
+  preloaded: Object,
   form: Object, initial: Object, type: String, sections: Array, hasDefault: Boolean, canPickChannels: Boolean,
   saving: Boolean, dirty: Boolean, saveError: String, originalSeconds: Number, save: Function, cancel: Function,
 })
@@ -151,6 +160,13 @@ const current = computed(() => pages.value.find(page => page.key === active.valu
 const isRequired = key => ["source_channel", "target_channels"].includes(key)
   || (key === "account_id" && (props.type === "listener" || !props.hasDefault))
 
+// Keep the last control above the sticky footer when a save error expands it.
+watch(() => props.saveError, (error) => {
+  const body = root.value?.closest(".el-drawer__body")
+  if (!error || !body || body.scrollHeight - body.clientHeight - body.scrollTop > 2) return
+  nextTick(() => body.scrollTo(0, body.scrollHeight))
+})
+
 function switchPage(key) {
   active.value = key
   nextTick(() => root.value?.closest(".el-drawer__body")?.scrollTo(0, 0))
@@ -177,11 +193,11 @@ function submit() {
   if (!props.form.id && !review.value) return showReview(true)
   return props.save()
 }
-async function loadPrompts() {
+async function loadPrompts(initial = false) {
   if (loading.value) return
   loading.value = true
   try {
-    prompts.value = (await getAiPrompts()).data || []
+    prompts.value = (initial === true && props.preloaded?.prompts ? await props.preloaded.prompts() : (await getAiPrompts()).data) || []
     promptError.value = ""
   } catch (error) {
     if (!isCanceledRequest(error)) promptError.value = getErrorMessage(error, "提示词加载失败，已保留原选择")
@@ -189,7 +205,7 @@ async function loadPrompts() {
     loading.value = false
   }
 }
-onMounted(() => { if (canProcess.value) loadPrompts() })
+onMounted(() => { if (canProcess.value) loadPrompts(true) })
 
 const picker = ref(false)
 function closePicker() {
@@ -208,11 +224,14 @@ const options = computed(() => {
   const search = query.value.trim().toLowerCase()
   return availableChannels.value.filter(item => item.title.toLowerCase().includes(search) || item.id?.includes(search))
 })
+let firstOpen = true
 async function loadChannels() {
   if (channelLoading.value) return
   channelLoading.value = true
   try {
-    const { data } = await getMyChannels()
+    const usePreload = firstOpen && props.preloaded?.channels && performance.now() - props.preloaded.loadedAt < 30000
+    firstOpen = false
+    const data = usePreload ? await props.preloaded.channels() : (await getChannelOptions()).data
     channels.value = Array.isArray(data) ? data : data?.items || []
     channelError.value = ""
   } catch (error) {
@@ -252,7 +271,8 @@ function applyChannels() {
 .switch-row + .el-form-item { margin-top: 12px; }
 .hint, .field-note { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .hint { margin: 8px 0 16px; }
-.field-note { min-height: 24px; flex-wrap: wrap; margin-top: 4px; }
+.field-note { min-height: 24px; flex-wrap: wrap; margin-top: 4px; row-gap: 2px; }
+.binding-note { width: 100%; }
 .field-note :deep(.el-button) { padding: 0 4px; min-height: 40px; font-size: 13px; }
 .task-editor :deep(.el-form-item__error) { position: static; width: 100%; line-height: 1.4; }
 .task-editor :deep(.el-form-item__content) { min-width: 0; }

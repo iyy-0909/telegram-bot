@@ -36,3 +36,16 @@ test("continuous entry never carries a previous bot's permissions or review resu
   assert.equal(collectionCell({ is_current: true, block_status: "blocked" }).text, "已拉黑")
   assert.equal(collectionCell({ review_status: "reviewing" }).text, "审核中")
 })
+
+test("task options start before the editor mounts, remain independent and surface failed loads", async () => {
+  const { preloadOptions } = await import("../../frontend-shared/taskSetup.mjs")
+  let requests = 0
+  const first = preloadOptions(async () => ({ data: [++requests] }))
+  const next = preloadOptions(async () => ({ data: [++requests] }))
+  const failed = preloadOptions(async () => { throw new Error("forbidden") })
+  assert.equal(requests, 2)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(await next(), [2])
+  assert.deepEqual(await first(), [1])
+  await assert.rejects(failed(), /forbidden/)
+})

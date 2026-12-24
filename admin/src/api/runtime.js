@@ -10,5 +10,5 @@ export function checkTaskDelivery({ kind, id, target, bot_id }) {
 }
 
 export function getRuntimeDashboard() {
-  return axios.get(`${API}/api/runtime/dashboard`)
+  return axios.get(`${API}/api/runtime/dashboard`, { params: { summary: true } })
 }

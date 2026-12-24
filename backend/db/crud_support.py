@@ -230,6 +230,7 @@ def support_bot_to_dict(bot, include_secret=False, include_internal=False):
         "welcome_media_type": bot.welcome_media_type or "text",
         "welcome_media_file_id": bot.welcome_media_file_id or "",
         "off_hours_message": bot.off_hours_message or "",
+        "off_hours_is_html": bool(getattr(bot, "off_hours_is_html", False)),
         "business_hours_enabled": bool(bot.business_hours_enabled),
         "business_start_hour": bot.business_start_hour or 9,
         "business_end_hour": bot.business_end_hour or 22,
@@ -383,6 +384,7 @@ def create_support_bot(data):
                 owner_user_id,
             ),
             off_hours_message=data.get("off_hours_message") or "",
+            off_hours_is_html=bool(data.get("off_hours_is_html")),
             business_hours_enabled=bool(data.get("business_hours_enabled", False)),
             business_start_hour=int(data.get("business_start_hour") or 9),
             business_end_hour=int(data.get("business_end_hour") or 22),
@@ -408,7 +410,7 @@ def update_support_bot(support_bot_id, data):
 
         owner_user_id = getattr(bot, "owner_user_id", None) or _support_owner_id()
 
-        bool_fields = {"polling_enabled", "business_hours_enabled"}
+        bool_fields = {"polling_enabled", "business_hours_enabled", "off_hours_is_html"}
         int_fields = {"bot_id", "business_start_hour", "business_end_hour"}
         for key, value in (data or {}).items():
             if not hasattr(bot, key) or value is None:

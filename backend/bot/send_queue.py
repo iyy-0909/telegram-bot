@@ -1,8 +1,9 @@
 import asyncio
 import time
 
-from auth.tenant import tenant_scope
+from auth.tenant import current_tenant_user_id, tenant_scope
 from bot.logger import logger
+from bot.local_api import LocalApiError
 from bot.runtime_queue import runtime_queue_state
 from db.crud_settings import get_send_settings
 from utils.redaction import redact_sensitive_text
@@ -109,6 +110,10 @@ class SendQueue:
         owner_user_id=None,
         **kwargs,
     ):
+        caller = current_tenant_user_id()
+        if caller is not None and owner_user_id is not None and caller != owner_user_id:
+            raise PermissionError("不能为其他用户分发消息")
+        owner_user_id = caller or owner_user_id
         settings = get_send_settings(owner_user_id=owner_user_id)
         global_delay = settings["global_send_delay"]
         retry_count = settings["send_retry_count"]
@@ -121,7 +126,8 @@ class SendQueue:
                 target,
                 send_delay,
                 skip_initial_delay,
-            )
+            ),
+            owner_user_id=owner_user_id,
         )
 
         try:
@@ -220,9 +226,9 @@ class SendQueue:
                         self.last_sent_at = time.monotonic()
                         safe_error = redact_sensitive_text(e)
 
-                        if attempt >= attempts:
+                        if isinstance(e, LocalApiError) or attempt >= attempts:
                             logger.exception(
-                                f"全局发送队列发送异常，已达最大重试次数 | "
+                                f"全局发送队列发送异常，停止重试 | "
                                 f"task_id={task_id} | target={target} | "
                                 f"attempt={attempt}/{attempts} | {safe_error}"
                             )

@@ -97,6 +97,7 @@ import { Delete, Edit, Plus } from "@element-plus/icons-vue"
 import { searchRows } from "../utils/search"
 
 const props = defineProps({
+  initialPanel: { type: String, default: "send" },
   requestActions: { type: Object, default: () => ({}) },
   settings: { type: Object, required: true },
   aiSettings: { type: Object, default: () => ({ providers: {} }) },
@@ -121,7 +122,7 @@ const sendForm = reactive({
   send_retry_count: 2,
   send_retry_delay: 5,
 })
-const panel = ref("send")
+const panel = ref(props.initialPanel)
 const aiOpened = ref(false)
 watch(() => props.showAi && (!props.showSystem || panel.value === "ai"), active => {
   if (active) aiOpened.value = true

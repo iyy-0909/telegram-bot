@@ -1,3 +1,5 @@
+import { API } from "./api/base"
+import { sourceVideoApi, videoPreviewApi } from "../../frontend-shared/videoWatermark.mjs"
 import { createApp, defineComponent, h, ref } from 'vue'
 import ElementPlus, { ElButton, ElSwitch, ElMessage, ElInput } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
@@ -21,6 +23,8 @@ installAuthStorageListener()
 
 if (!redirectToMobileSite()) {
   createApp(App).use(ElementPlus)
+    .provide("videoPreview", videoPreviewApi(axios, API))
+    .provide("sourceVideo", sourceVideoApi(axios, API))
     .component('TableSearch', createTableSearch({ defineComponent, h }, ElInput, Search))
     .component('RequestButton', createRequestButton({ defineComponent, h, ref }, ElButton, ElMessage.error))
     .component('RequestSwitch', createRequestSwitch({ defineComponent, h, ref }, ElSwitch, ElMessage.error))

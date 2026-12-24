@@ -25,6 +25,7 @@ async def dispatch_due_free_plan_advertisements(now=None):
                 item["bot_token"],
                 item["target_channel"],
                 item["advertisement_text"],
+                **({"parse_mode": "HTML"} if item.get("advertisement_is_html") else {}),
             )
             finish_advertisement_delivery(delivery_id, sent=True)
             sent_count += 1

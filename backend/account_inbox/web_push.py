@@ -85,8 +85,11 @@ def preference(account, session_id, endpoint, keys=None, *, change=False):
             values = dict(account_id=account.id, owner_user_id=account.owner_user_id, session_id=session_id,
                           endpoint_hash=endpoint_hash(endpoint), endpoint=endpoint,
                           p256dh=keys["p256dh"], auth=keys["auth"])
-            db.execute(insert(table).values(**values).on_conflict_do_update(
-                index_elements=["account_id", "endpoint_hash"], set_=values))
+            result = db.execute(insert(table).values(**values).on_conflict_do_update(
+                index_elements=["account_id", "endpoint_hash"], set_=values,
+                where=table.owner_user_id == account.owner_user_id))
+            if not result.rowcount:
+                raise ValueError("浏览器订阅归属不符")
         db.commit()
     return {"enabled": keys is not None}
 

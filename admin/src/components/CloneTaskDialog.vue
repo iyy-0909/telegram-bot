@@ -1,13 +1,15 @@
 ﻿<template>
   <el-dialog
+    destroy-on-close
     :model-value="visible"
     @update:model-value="emit('update:visible', $event)"
-    :title="isEdit ? '编辑克隆任务' : '新增克隆任务'"
+    :title="isEdit ? '编辑多条克隆' : '新增多条克隆'"
     width="980px"
     class="task-dialog"
   >
     <el-form class="task-form" label-position="top">
       <TaskDeliveryFields
+        :is-edit="isEdit"
         ref="delivery"
         kind="clone"
         v-model:name="localForm.name"
@@ -18,6 +20,7 @@
         :accounts="accounts"
         :bots="bots"
         :channel-options-enabled="channelOptionsEnabled"
+        :initial-channels="initialChannels"
       >
         <el-input
           v-model="localForm.source_channel"
@@ -58,7 +61,7 @@
         show-icon
         :closable="false"
         title="免费版按原文直接克隆"
-        description="内容过滤、替换、联系方式处理、二维码过滤、AI 改写和内容模板均不可配置。"
+        description="内容过滤、替换、联系方式处理、二维码和聊天截图过滤、AI 改写和内容模板均不可配置。"
       />
 
       <CloneContentFields v-if="contentProcessingEnabled" :local-form="localForm"
@@ -88,6 +91,8 @@
 </template>
 
 <script setup>
+import { watermarkError } from "../../../frontend-shared/videoWatermark.mjs"
+import { ElMessage } from "element-plus"
 import { normalizePromptMode } from "../../../frontend-shared/aiContentTypes.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
@@ -122,6 +127,7 @@ const props = defineProps({
     type: Boolean,
     default: true,
   },
+  initialChannels: Function,
   channelOptionsEnabled: {
     type: Boolean,
     default: true,
@@ -149,6 +155,8 @@ const localForm = reactive({
   enabled: true,
   enable_listener: false,
   filter_qr_code: true,
+  filter_chat_screenshot: false,
+  video_watermark: null,
   filter_dates_holidays: false,
   use_random_head: false,
   use_random_body: false,
@@ -209,6 +217,8 @@ watch(
       selected_footer_template_id: normalizeTemplateId(val.selected_footer_template_id),
       selected_filter_template_group_id: normalizeTemplateId(val.selected_filter_template_group_id),
       filter_qr_code: val.filter_qr_code ?? true,
+      filter_chat_screenshot: val.filter_chat_screenshot ?? false,
+      video_watermark: val.video_watermark ?? null,
       filter_dates_holidays: val.filter_dates_holidays ?? false,
       ai_rewrite_enabled: val.ai_rewrite_enabled ?? false,
       ai_rewrite_provider: val.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
@@ -226,6 +236,8 @@ watch(
 
 function submit(startAfterSave) {
   if (!delivery.value?.validate()) return
+  const issue = props.contentProcessingEnabled && watermarkError(localForm.video_watermark)
+  if (issue) return ElMessage.warning(issue)
   const payload = {
     ...localForm,
     source_channel: normalizeChannelInput(localForm.source_channel),
@@ -239,6 +251,8 @@ function submit(startAfterSave) {
     blocked_keywords: normalizeJsonArrayString(localForm.blocked_keywords),
     footer: "",
     filter_qr_code: localForm.filter_qr_code,
+    filter_chat_screenshot: localForm.filter_chat_screenshot,
+    video_watermark: localForm.video_watermark,
     ai_rewrite_enabled: Boolean(localForm.ai_rewrite_enabled),
     ai_rewrite_provider: localForm.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
     ai_rewrite_model: (localForm.ai_rewrite_model || "").trim(),
@@ -278,6 +292,8 @@ function submit(startAfterSave) {
       footer: "",
       remove_contact_lines: false,
       filter_qr_code: false,
+      filter_chat_screenshot: false,
+      video_watermark: null,
       filter_dates_holidays: false,
       ai_rewrite_enabled: false,
       ai_rewrite_model: "",

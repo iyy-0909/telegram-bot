@@ -1,18 +1,18 @@
 <template>
-  <el-card class="accounts">
+  <el-card shadow="never" class="accounts">
     <template #header>
-      <div class="card-header">
-        <span>账号管理</span>
-
-        <div class="header-actions">
-          <request-button type="primary" @click="emit('login')">
-            登录账号
-          </request-button>
-        </div>
+      <div class="account-heading">
+        <strong>账号管理</strong>
+        <request-button type="primary" @click="emit('login')">登录账号</request-button>
       </div>
     </template>
 
-    <TableSearch v-model="keyword" label="搜索采集账号" placeholder="搜索账号名称 / 用户名 / 手机号 / ID / 备注" :count="filteredAccounts.length" :total="accounts.length" />
+    <TableSearch v-model="keyword" label="搜索采集账号"
+      :placeholder="canNotify ? '搜索账号、手机号、备注、渠道或主题' : '搜索账号、用户名、手机号或备注'"
+      :count="filteredAccounts.length" :total="accounts.length" />
+    <NotificationPanel v-if="canNotify && accounts.length" ref="panel" :api="notifications"
+      :accounts="accounts" :accounts-loading="loading" />
+
     <div v-if="compact" v-loading="loading" class="compact-list">
       <el-empty v-if="!loading && !filteredAccounts.length" :description="emptyText" :image-size="72" />
       <article v-for="row in filteredAccounts" :key="row.id">
@@ -30,64 +30,36 @@
         <div class="meta">{{ phone(row) }} · Session {{ row.has_session_path ? '已配置' : '未配置' }}</div>
         <div class="meta">自动回复 · {{ replies(row) }}</div>
         <div v-if="row.remark" class="meta">{{ row.remark }}</div>
+        <div v-if="canNotify" class="account-notification">
+          <strong>消息通知</strong>
+          <NotificationSettings :row="panel?.byId.get(row.id)" :panel="panel" compact />
+        </div>
         <AccountActions :row="row" :action="emit" :phrases-loading="phraseAccountId === row.id && !!phraseDrawer?.busy" @phrases="phraseAccountId = row.id" />
       </article>
     </div>
-    <el-table v-else
-      :data="filteredAccounts"
-      v-loading="loading"
-      border
-      height="492"
-      :empty-text="emptyText"
-    >
-      <el-table-column prop="id" label="ID" width="54" show-overflow-tooltip />
-      <el-table-column prop="name" label="账号名称" min-width="94" show-overflow-tooltip />
-
-      <el-table-column label="用户名" min-width="118">
+    <el-table v-else :data="filteredAccounts" v-loading="loading" row-key="id" border height="560" :empty-text="emptyText">
+      <el-table-column label="Telegram 账号" min-width="150">
         <template #default="{ row }">
-          <CopyText
-            v-if="row.username"
-            :value="formatUsername(row.username)"
-            :text="formatAccountUsername(row)"
-            tone="primary"
-          />
-          <span v-else>-</span>
+          <div class="account-name" :title="row.name"><strong>{{ row.name }}</strong> · #{{ row.id }}</div>
+          <CopyText v-if="row.username" :value="formatUsername(row.username)" tone="primary" />
+          <span v-else class="meta">无用户名</span>
         </template>
       </el-table-column>
-
-      <el-table-column prop="phone_masked" label="手机号" min-width="100" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.phone_masked || (row.has_phone ? "已配置" : "-") }}</template>
-      </el-table-column>
-      <el-table-column label="Session" width="86">
+      <el-table-column label="手机号 / Session" width="134">
         <template #default="{ row }">
-          <el-tag v-if="row.has_session_path" type="info" size="small">已配置</el-tag>
-          <span v-else>-</span>
+          <div>{{ phone(row) }}</div>
+          <div class="meta">Session {{ row.has_session_path ? '已配置' : '未配置' }}</div>
         </template>
       </el-table-column>
-
-      <el-table-column label="默认账号" width="94" align="center">
+      <el-table-column label="账号状态" width="94" align="center">
         <template #default="{ row }">
+          <div><StatusTag :status="row.enabled ? 'enabled' : 'disabled'" /></div>
           <el-tag v-if="row.is_default" type="success" size="small">全局默认</el-tag>
-          <request-button
-            v-else
-            link
-            type="primary"
-            :disabled="!row.enabled"
-            :loading="defaultSettingId === row.id"
-            @click="emit('set-default', row)"
-          >
-            设为默认
-          </request-button>
+          <request-button v-else link type="primary" :disabled="!row.enabled" :loading="defaultSettingId === row.id"
+            @click="emit('set-default', row)">设为默认</request-button>
         </template>
       </el-table-column>
-
-      <el-table-column label="启用" width="76">
-        <template #default="{ row }">
-          <StatusTag :status="row.enabled ? 'enabled' : 'disabled'" />
-        </template>
-      </el-table-column>
-
-      <el-table-column label="自动回复" min-width="96">
+      <el-table-column label="自动回复" min-width="114">
         <template #default="{ row }">
           <div class="reply-tags">
             <el-tag v-if="row.greeting_enabled" type="success" size="small">问候 {{ row.greeting_messages?.length || 1 }} 条</el-tag>
@@ -96,9 +68,12 @@
           </div>
         </template>
       </el-table-column>
-
+      <el-table-column v-if="canNotify" label="消息通知" width="224">
+        <template #default="{ row }">
+          <NotificationSettings :row="panel?.byId.get(row.id)" :panel="panel" />
+        </template>
+      </el-table-column>
       <el-table-column prop="remark" label="备注" min-width="64" show-overflow-tooltip />
-
       <el-table-column label="账号操作" width="264">
         <template #default="{ row }">
           <AccountActions :row="row" :action="emit" :phrases-loading="phraseAccountId === row.id && !!phraseDrawer?.busy" @phrases="phraseAccountId = row.id" />
@@ -112,17 +87,20 @@
 </template>
 
 <script setup>
-import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
-
+import { useRequestEmit } from "../../../frontend-shared/requestActions.mjs"
+import { searchAccounts } from "../../../frontend-shared/accountNotifications.mjs"
+import NotificationPanel from "../../../frontend-shared/NotificationPanel.vue"
 import ReplyPhraseDrawer from "../../../frontend-shared/ReplyPhraseDrawer.vue"
 import { getInboxPreferences, saveInboxPreferences, uploadPhraseMedia } from "../api/accounts"
+import { notifications } from "../api/notifications"
+import NotificationSettings from "./NotificationSettings.vue"
 import AccountActions from "./AccountActions.vue"
 import CopyText from "./CopyText.vue"
 import StatusTag from "./StatusTag.vue"
 import { computed, ref, onUnmounted } from "vue"
-import { searchRows } from "../utils/search"
 
 const props = defineProps({
+  canNotify: Boolean,
   requestActions: { type: Object, default: () => ({}) },
   accounts: {
     type: Array,
@@ -148,12 +126,12 @@ const rawEmit = defineEmits([
 ])
 const emit = useRequestEmit(rawEmit, props)
 const keyword = ref("")
+const panel = ref(null)
 const phraseDrawer = ref(null)
 const phraseAccountId = ref(null)
 const phraseAccount = computed(() => props.accounts.find(row => row.id === phraseAccountId.value))
 const phraseApi = { getInboxPreferences, saveInboxPreferences, uploadPhraseMedia }
-const filteredAccounts = computed(() => searchRows(props.accounts, keyword.value, "accounts", row => [row.is_default ? '全局默认' : '']))
-
+const filteredAccounts = computed(() => searchAccounts(props.accounts, keyword.value, props.canNotify ? panel.value?.byId : null))
 const emptyText = computed(() => keyword.value.trim()
   ? "没有匹配的账号，请调整或清空搜索。"
   : "暂无采集账号，请点击“登录账号”完成 Telegram 授权。")
@@ -181,38 +159,21 @@ function formatUsername(username) {
 
   return value.startsWith("@") ? value : `@${value}`
 }
-
-function formatAccountUsername(row) {
-  return `${formatUsername(row.username)} (#${row.id})`
-}
 </script>
 
 <style scoped>
-.reply-tags {
+.account-heading, .reply-tags {
   display: flex;
   gap: 6px;
   align-items: center;
-  flex-wrap: wrap;
-  color: var(--el-text-color-secondary);
 }
-</style>
-
-<style scoped>
-.card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.header-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.account-heading { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
+.account-heading { justify-content: space-between; }
+.reply-tags { flex-wrap: wrap; }
 .account-heading > :last-child { flex-shrink: 0; }
 .account-heading strong, .compact-list article { overflow-wrap: anywhere; }
-.meta { color: var(--text-muted); font-size: 13px; }
+.account-name { overflow: hidden; text-overflow: ellipsis; }
+.meta, .reply-tags { color: var(--text-muted); }
+.meta { font-size: 13px; }
 .compact-list { min-height: 150px; }
 .compact-list article { display: flex; flex-direction: column; min-width: 0; border-top: 1px solid var(--el-border-color-light); padding-block: 12px; }
 .compact-list .account-heading { min-height: 40px; }
@@ -220,6 +181,7 @@ function formatAccountUsername(row) {
 .compact-list .account-heading .el-button { min-height: 40px; }
 .compact-list .meta { margin-block: 4px; }
 .compact-list article > :last-child { margin-top: auto; }
+.account-notification { border-block: 1px solid var(--el-border-color-lighter); margin-top: 10px; padding-block: 8px; }
 @media (min-width: 768px) {
   .compact-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
   .compact-list .el-empty { grid-column: 1 / -1; }
@@ -227,14 +189,4 @@ function formatAccountUsername(row) {
 @media (max-width: 600px) {
   .accounts { --el-card-padding: 12px; }
 }
-
-@media (max-width: 900px) {
-  .card-header,
-  .header-actions {
-    align-items: stretch;
-    flex-direction: column;
-    width: 100%;
-  }
-}
-
 </style>

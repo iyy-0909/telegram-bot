@@ -8,7 +8,7 @@ export const FEATURE_DEFINITIONS = [
   { key: "bulk_replace", label: "批量替换", desktopOnly: true },
   { key: "support", label: "客服机器人" },
   { key: "accounts", label: "Telegram 账号" },
-  { key: "notifications", label: "消息通知", desktopOnly: true, requires: ["accounts"] },
+  { key: "notifications", label: "消息通知", requires: ["accounts"] },
   { key: "alerts", label: "系统告警" },
   { key: "ai_settings", label: "AI 配置" },
   { key: "system_settings", label: "系统设置" },

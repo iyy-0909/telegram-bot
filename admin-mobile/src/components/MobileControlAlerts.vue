@@ -96,11 +96,12 @@
 </template>
 
 <script setup>
+import { createVisibleRefresh } from '../../../frontend-shared/visibleRefresh.mjs'
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 const requestProps = defineProps({ requestActions: { type: Object, default: () => ({}) } })
 
-import { computed, onMounted, ref } from "vue"
+import { computed, onMounted, onBeforeUnmount, ref } from "vue"
 import { ArrowDownBold, ArrowUpBold, CircleCheck, Document, Refresh, Search } from "@element-plus/icons-vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import {
@@ -118,7 +119,6 @@ const grouped = ref(true)
 const total = ref(0)
 const page = ref(1)
 const pageSize = 15
-let requestId = 0
 const pendingIds = computed(() => items.value.filter(row => row.status === "pending").flatMap(row => row.alert_ids || [row.id]))
 const stats = ref({})
 const loading = ref(false)
@@ -135,24 +135,37 @@ const statusOptions = [
   { label: "全部", value: "all" },
 ]
 
-async function loadAlerts(keepPage) {
-  const id = ++requestId
+function alertParams() {
+  return {
+    status: status.value, q: keyword.value, grouped: grouped.value, limit: pageSize, offset: (page.value - 1) * pageSize,
+  }
+}
+
+const refresh = createVisibleRefresh({
+  key: () => JSON.stringify(alertParams()),
+  load: fetchAlerts,
+})
+
+function loadAlerts(keepPage, force = false) {
   if (keepPage !== true) page.value = 1
+  return refresh.refresh({ force })
+}
+
+async function fetchAlerts({ signal }) {
   loading.value = true
   try {
-    const response = await getControlAlerts({
-      status: status.value, q: keyword.value, grouped: grouped.value, limit: pageSize, offset: (page.value - 1) * pageSize,
-    })
-    if (id !== requestId) return
+    const response = await getControlAlerts(alertParams(), signal)
+    if (signal.aborted) return
     total.value = response.data?.total || 0
     items.value = response.data?.items || []
     error.value = ""
     stats.value = response.data?.stats || {}
   } catch (requestError) {
-    if (id !== requestId) return
+    if (signal.aborted) return
     error.value = getErrorMessage(requestError, "加载系统告警失败")
+    return "failed"
   } finally {
-    if (id === requestId) loading.value = false
+    if (!signal.aborted) loading.value = false
   }
 }
 
@@ -183,7 +196,7 @@ async function acknowledge(item) {
   try {
     await acknowledgeControlAlert(item.id)
     ElMessage.success("告警已确认")
-    await loadAlerts()
+    await loadAlerts(false, true)
   } catch (requestError) {
     ElMessage.error(getErrorMessage(requestError, "确认告警失败"))
   } finally {
@@ -208,7 +221,7 @@ async function acknowledgeAll(group) {
   try {
     const response = await acknowledgeSelectedControlAlerts(ids)
     ElMessage.success(response.data.message)
-    await loadAlerts()
+    await loadAlerts(false, true)
   } catch (requestError) {
     ElMessage.error(getErrorMessage(requestError, "批量确认失败"))
   } finally {
@@ -232,7 +245,11 @@ function formatTime(value) {
   return value ? String(value).replace("T", " ").slice(0, 16) : "-"
 }
 
-onMounted(loadAlerts)
+onMounted(() => {
+  refresh.start()
+  loadAlerts()
+})
+onBeforeUnmount(refresh.stop)
 </script>
 
 <style scoped>

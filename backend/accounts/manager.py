@@ -5,6 +5,7 @@ from telethon.errors import AuthKeyDuplicatedError
 from telethon.errors.common import TypeNotFoundError
 
 from auth.runtime_access import get_owner_runtime_access
+from auth.tenant import current_tenant_user_id
 from accounts.session_storage import resolve_owner_session_path
 from config import API_ID, API_HASH, PROXY
 from db.crud import get_all_accounts
@@ -22,6 +23,7 @@ class AccountManager:
 
     def __init__(self):
         self.clients = {}
+        self._client_owners = {}
         self._load_locks = {}
 
     def _get_load_lock(self, account_id: int):
@@ -67,6 +69,7 @@ class AccountManager:
             raise
 
     async def _remove_cached_client_locked(self, account_id: int):
+        self._client_owners.pop(account_id, None)
         client = self.clients.pop(account_id, None)
         if client is not None:
             await self._disconnect_completely(client)
@@ -148,7 +151,8 @@ class AccountManager:
             return False
 
         existing_client = self.clients.get(account_id)
-        if not force_reload and self._client_is_healthy(existing_client):
+        if (not force_reload and self._client_owners.get(account_id) == account.owner_user_id
+                and self._client_is_healthy(existing_client)):
             return True
 
         await self._remove_cached_client_locked(account_id)
@@ -194,6 +198,7 @@ class AccountManager:
             )
             return False
 
+        self._client_owners[account_id] = account.owner_user_id
         self.clients[account_id] = client
         from bot.channel_activity import register_channel_activity
         register_channel_activity(client, getattr(account, "owner_user_id", None))
@@ -246,17 +251,24 @@ class AccountManager:
                 db.close()
 
     def get_client(self, account_id: int):
+        owner_id = current_tenant_user_id()
+        if owner_id is not None and self._client_owners.get(account_id) != owner_id:
+            return None
         return self.clients.get(account_id)
+
+    async def disconnect_account(self, account_id: int):
+        async with self._get_load_lock(account_id):
+            if self.get_client(account_id) is not None:
+                await self._remove_cached_client_locked(account_id)
 
     async def disconnect_all(self):
         account_ids = list(self.clients)
         for account_id in account_ids:
             lock = self._get_load_lock(account_id)
             async with lock:
-                client = self.clients.pop(account_id, None)
-                if client is None:
+                if account_id not in self.clients:
                     continue
-                await self._disconnect_completely(client)
+                await self._remove_cached_client_locked(account_id)
                 logger.info(f"账号已断开：id={account_id}")
 
 

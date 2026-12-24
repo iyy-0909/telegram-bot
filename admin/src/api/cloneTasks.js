@@ -6,10 +6,8 @@ export function getCloneTasks() {
   return axios.get(`${API}/api/clone-tasks`)
 }
 
-export function getCloneSendEvents(limit = 20, taskId = null) {
-  const params = { limit }
-  if (taskId) params.task_id = taskId
-  return axios.get(`${API}/api/clone-send-events`, { params })
+export function getCloneSendEvents(params, signal) {
+  return axios.get(`${API}/api/clone-send-events`, { params, signal })
 }
 
 // 创建克隆任务

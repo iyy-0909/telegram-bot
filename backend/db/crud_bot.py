@@ -1,3 +1,4 @@
+from auth.tenant import current_tenant_user_id
 from db.database import SessionLocal
 from db.models import BotAccount, MyChannel, TargetBotBinding
 from bot.channel_utils import channel_identifier_key
@@ -353,7 +354,7 @@ def target_lookup_keys(target_channel):
 def get_bot_for_target(target_channel: str):
     """任务未指定 Bot 时优先使用频道配置，不猜测或绕过失效的绑定。"""
     key = channel_identifier_key(target_channel)
-    if not key:
+    if current_tenant_user_id() is None or not key:
         return None
     with SessionLocal() as db:
         keys = target_lookup_keys(key)
@@ -384,3 +385,18 @@ def get_bot_for_target(target_channel: str):
         if channel:
             bots = bots.filter_by(owner_user_id=channel.owner_user_id)
         return bots.first()
+
+
+def validate_new_task_bindings(targets, bot_id=None):
+    """Use the same tenant-scoped channel bindings as delivery, including legacy aliases."""
+    if bot_id is not None:
+        raise ValueError("新建任务使用各目标频道绑定的 Bot，请勿单独指定分发 Bot")
+    if not targets:
+        raise ValueError("请至少选择一个目标频道")
+    missing = []
+    for target in targets:
+        bot = get_bot_for_target(target)
+        if not bot or not (bot.token or "").strip():
+            missing.append(target)
+    if missing:
+        raise ValueError("以下目标频道未绑定可用的 Bot，请先绑定后再创建任务：" + "、".join(missing))

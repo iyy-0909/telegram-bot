@@ -14,7 +14,7 @@ from utils.redaction import redact_sensitive_text
 
 
 class DeliveryIndex:
-    """Batch the channel and legacy binding lookups, including for multi-owner admin views."""
+    """Batch the channel and legacy binding lookups by owner."""
 
     def __init__(self, db):
         self.bots = {(b.owner_user_id, b.id): b for b in db.query(

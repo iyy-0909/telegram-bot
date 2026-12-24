@@ -2,7 +2,7 @@
   <el-container class="layout">
     <el-aside width="220px" class="aside">
       <div class="logo">{{ PRODUCT_NAME }}</div>
-      <AppMenu :active-menu="activeMenu" :items="visibleMenuItems" :request-actions="{ 'select': handleSelect }" />
+      <AppMenu :active-menu="navigationKey" :items="visibleMenuItems" :request-actions="{ 'select': handleSelect }" />
     </el-aside>
 
     <el-container class="content-shell">
@@ -28,7 +28,7 @@
       </el-header>
 
       <div ref="mobileMenu" class="mobile-menu">
-        <AppMenu :active-menu="activeMenu" :items="visibleMenuItems" :request-actions="{ 'select': handleSelect }" />
+        <AppMenu :active-menu="navigationKey" :items="visibleMenuItems" :request-actions="{ 'select': handleSelect }" />
       </div>
 
       <el-main class="main">
@@ -39,14 +39,13 @@
 </template>
 
 <script setup>
+import { desktopTaskKeys as taskKeys } from "../../../frontend-shared/taskWorkspace.mjs"
 import { PRODUCT_NAME } from "../../../frontend-shared/branding.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, defineComponent, h, onMounted, onUnmounted, ref, resolveComponent, watch } from "vue"
 import {
-  Bell,
   ChatDotRound,
-  Clock,
   Collection,
   CreditCard,
   Connection,
@@ -57,7 +56,6 @@ import {
   Operation,
   Warning,
   Setting,
-  Switch,
   User,
   UserFilled,
 } from "@element-plus/icons-vue"
@@ -90,17 +88,15 @@ const props = defineProps({
 const rawEmit = defineEmits(["change-menu", "logout"])
 const emit = useRequestEmit(rawEmit, props)
 
+const navigationKey = computed(() => taskKeys.includes(props.activeMenu) ? "tasks" : props.activeMenu)
 const menuItems = [
   ["home", "首页", House],
-  ["rules", "监听任务", Switch],
-  ["clone", "克隆任务", Collection],
-  ["scheduled-tasks", "定时任务", Clock],
+  ["tasks", "任务管理", Collection],
   ["bots", "Bot 管理", Connection],
   ["my-channels", "频道管理", Grid],
   ["bulk-replace", "批量替换", Operation],
   ["support", "客服机器人", ChatDotRound],
   ["accounts", "账号管理", User],
-  ["notifications", "消息通知", Bell],
   ["alerts", "系统告警", Warning],
   ["ai-settings", "AI 配置", MagicStick],
   ["settings", "系统设置", Setting],
@@ -109,7 +105,9 @@ const menuItems = [
   ["user-access", "后台管理", UserFilled],
 ]
 const visibleMenuItems = computed(() => menuItems
-  .filter(([key]) => props.allowedMenus.includes(key) || props.previewMenus.includes(key))
+  .filter(([key]) => key === "tasks"
+    ? taskKeys.some(item => props.allowedMenus.includes(item))
+    : props.allowedMenus.includes(key) || props.previewMenus.includes(key))
   .map(([key, label, icon]) => [key, label, icon, props.previewMenus.includes(key)]))
 const mobileMenu = ref(null)
 function revealActiveItem() {
@@ -141,6 +139,9 @@ const accessValidityLabel = computed(() => {
   return days <= 1 ? "不足 1 天" : `剩余 ${days} 天`
 })
 const handleSelect = (menu) => {
+  if (menu === "tasks") {
+    menu = navigationKey.value === "tasks" ? props.activeMenu : taskKeys.find(key => props.allowedMenus.includes(key))
+  }
   return emit("change-menu", menu)
 }
 

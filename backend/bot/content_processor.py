@@ -14,11 +14,15 @@ URL_PATTERN = re.compile(
     r"(?i)\b(?:https?://|www\.|t\.me/|telegram\.me/)[^\s]+"
 )
 ALLOWED_TEMPLATE_TAG_RE = re.compile(
-    r"</?(?:b|strong|i|em|u|s|strike|del|code|pre|tg-spoiler|blockquote|a)(?:\s[^>]*)?>",
+    r"</?(?:b|strong|i|em|u|s|strike|del|code|pre|tg-spoiler|blockquote|tg-emoji|a)(?:\s[^>]*)?>",
     re.IGNORECASE,
 )
 SIMPLE_TEMPLATE_TAG_RE = re.compile(
     r"</?(?:b|strong|i|em|u|s|strike|del|code|pre|tg-spoiler|blockquote)>",
+    re.IGNORECASE,
+)
+EMOJI_TAG_RE = re.compile(
+    r'<tg-emoji\s+emoji-id="([1-9][0-9]{0,18})">([^<>&\s]{1,32})</tg-emoji>',
     re.IGNORECASE,
 )
 LINK_OPEN_TAG_RE = re.compile(
@@ -418,6 +422,13 @@ def sanitize_template_html(text: str) -> str:
         url = escape(match.group("url"), quote=True)
         return stash(f'<a href="{url}">')
 
+    def keep_emoji(match):
+        emoji_id, fallback = match.groups()
+        if int(emoji_id) > 2**63 - 1:
+            return match.group(0)
+        return stash(f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>')
+
+    text = EMOJI_TAG_RE.sub(keep_emoji, text)
     text = LINK_OPEN_TAG_RE.sub(keep_link_open, text)
     text = LINK_CLOSE_TAG_RE.sub(lambda _match: stash("</a>"), text)
     text = SIMPLE_TEMPLATE_TAG_RE.sub(lambda match: stash(match.group(0).lower()), text)
@@ -734,6 +745,10 @@ async def process_content_async(raw_text: str, task):
         getattr(task, "ai_prompt_mode", "fixed") in ("auto", "routed") or grok_contacts.enabled(task)
     ):
         source = result.get("text") or ""
+        if result.get("_protect_caption") and getattr(task, "ai_prompt_mode", None) == "auto":
+            # This is also the fallback for unavailable Grok and overlong captions.
+            from bot.grok_adaptive import tidy_decorations
+            source = tidy_decorations(source)
         if not has_meaningful_rewrite_input(strip_html_tags(source)):
             return {"blocked": True, "text": "", "reason": "empty_after_process",
                     "filter_detail": "源正文没有可分析的内容"}

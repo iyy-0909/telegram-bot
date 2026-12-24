@@ -95,36 +95,40 @@
         :row-class-name="alertRowClass"
         @row-click="handleRowClick"
       >
-        <el-table-column label="时间" width="168">
+        <el-table-column v-if="!compact" label="时间" width="180">
           <template #default="{ row }">{{ formatTime(row.updated_at || row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="级别" width="88" align="center">
+        <el-table-column v-if="!compact" label="级别" width="88" align="center">
           <template #default="{ row }">
             <span class="alert-badge" :class="`alert-badge--${row.level || 'info'}`">
               {{ levelLabel(row.level) }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="告警" min-width="280" show-overflow-tooltip>
+        <el-table-column label="告警" :min-width="compact ? 145 : 242" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="alert-title">{{ row.title || "未命名告警" }}</div>
+            <template v-if="compact">
+              <div>{{ levelLabel(row.level) }} · {{ alertStatusLabel(row.status) }} · {{ row.occurrences || row.repeat_count || 1 }} 次</div>
+              <div class="alert-meta">{{ formatTime(row.updated_at || row.created_at) }}</div>
+            </template>
             <div class="alert-meta">{{ row.module || "系统" }} · #{{ row.id }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="关联对象" min-width="220" show-overflow-tooltip>
+        <el-table-column v-if="!compact" label="关联对象" min-width="190" show-overflow-tooltip>
           <template #default="{ row }">{{ contextSummary(row) }}</template>
         </el-table-column>
-        <el-table-column label="发生次数" width="96" align="center">
+        <el-table-column v-if="!compact" label="发生次数" width="96" align="center">
           <template #default="{ row }">{{ row.occurrences || Math.max(Number(row.repeat_count || 0), 1) }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="100" align="center">
+        <el-table-column v-if="!compact" label="状态" width="100" align="center">
           <template #default="{ row }">
             <span class="alert-badge" :class="`alert-badge--${row.status || 'pending'}`">
               {{ alertStatusLabel(row.status) }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="258" fixed="right">
+        <el-table-column label="操作" :width="compact ? 100 : 236" :fixed="compact ? false : 'right'">
           <template #default="{ row }">
             <request-button
               v-if="taskType(row)"
@@ -193,11 +197,12 @@
 </template>
 
 <script setup>
+import { createVisibleRefresh } from '../../../frontend-shared/visibleRefresh.mjs'
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 const requestProps = defineProps({ requestActions: { type: Object, default: () => ({}) } })
 
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
+import { computed, onMounted, onBeforeUnmount, reactive, ref } from "vue"
 import { CircleCheck, Document, Refresh, Search, View } from "@element-plus/icons-vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import {
@@ -206,9 +211,11 @@ import {
   getControlAlerts,
 } from "../api/controlAlerts"
 
+const media = window.matchMedia("(max-width: 900px)")
+const compact = ref(media.matches)
+const updateLayout = () => { compact.value = media.matches }
 const alerts = ref([])
 const pendingIds = computed(() => alerts.value.filter(row => row.status === "pending").flatMap(row => row.alert_ids || [row.id]))
-let requestId = 0
 const stats = ref({})
 const total = ref(0)
 const page = ref(1)
@@ -219,7 +226,6 @@ const acknowledgingId = ref(null)
 const acknowledgingAll = ref(false)
 const detailVisible = ref(false)
 const selectedAlert = ref(null)
-let refreshTimer = null
 
 const filters = reactive({ q: "", status: "pending", level: "all", module: "", grouped: true })
 const rawEmit = defineEmits(["open-task"])
@@ -229,25 +235,36 @@ function errorText(error, fallback) {
   return error?.response?.data?.detail || error?.response?.data?.message || error?.message || fallback
 }
 
-async function loadAlerts() {
-  const id = ++requestId
+function alertParams() {
+  return { ...filters, limit: pageSize, offset: (page.value - 1) * pageSize }
+}
+
+const refresh = createVisibleRefresh({
+  key: () => JSON.stringify(alertParams()),
+  load: fetchAlerts,
+  delay: (_, failures) => 30000 * 2 ** Math.min(failures, 2),
+})
+
+function loadAlerts() {
+  return refresh.refresh()
+}
+
+async function fetchAlerts({ signal, silent }) {
+  if (silent && (acknowledgingId.value || acknowledgingAll.value)) return
   loading.value = true
   try {
-    const response = await getControlAlerts({
-      ...filters,
-      limit: pageSize,
-      offset: (page.value - 1) * pageSize,
-    })
-    if (id !== requestId) return
+    const response = await getControlAlerts(alertParams(), signal)
+    if (signal.aborted) return
     alerts.value = response.data?.items || []
     loadError.value = ""
     stats.value = response.data?.stats || {}
     total.value = Number(response.data?.total || 0)
   } catch (error) {
-    if (id !== requestId) return
+    if (signal.aborted) return
     loadError.value = errorText(error, "加载系统告警失败")
+    return "failed"
   } finally {
-    if (id === requestId) loading.value = false
+    if (!signal.aborted) loading.value = false
   }
 }
 
@@ -267,7 +284,7 @@ async function acknowledge(row, closeAfter = false) {
     await acknowledgeControlAlert(row.id)
     ElMessage.success("告警已确认")
     if (closeAfter) detailVisible.value = false
-    await loadAlerts()
+    await refresh.refresh({ force: true })
   } catch (error) {
     ElMessage.error(errorText(error, "确认告警失败"))
   } finally {
@@ -294,7 +311,7 @@ async function acknowledgeAll(group) {
     const response = await acknowledgeSelectedControlAlerts(ids)
     ElMessage.success(response.data?.message || "全部告警已确认")
     page.value = 1
-    await loadAlerts()
+    await refresh.refresh({ force: true })
     return true
   } catch (error) {
     ElMessage.error(errorText(error, "批量确认告警失败"))
@@ -358,12 +375,13 @@ function formatTime(value) {
 }
 
 onMounted(() => {
+  media.addEventListener("change", updateLayout)
+  refresh.start()
   loadAlerts()
-  refreshTimer = window.setInterval(loadAlerts, 30000)
 })
-
-onUnmounted(() => {
-  if (refreshTimer) window.clearInterval(refreshTimer)
+onBeforeUnmount(() => {
+  media.removeEventListener("change", updateLayout)
+  refresh.stop()
 })
 </script>
 
@@ -404,6 +422,8 @@ onUnmounted(() => {
   .filters { grid-template-columns: 1fr 1fr; }
   .filters > :first-child, .filters > :nth-child(4) { grid-column: 1 / -1; }
   .table-panel { padding: 12px; overflow: hidden; }
+  .alert-title { white-space: normal; overflow-wrap: anywhere; }
+  .table-panel :deep(.cell .el-button) { margin: 0; min-height: 36px; width: 100%; }
   :deep(.alert-detail-dialog) { width: calc(100% - 24px) !important; margin: 12px auto; }
 }
 </style>

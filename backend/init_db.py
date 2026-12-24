@@ -8,6 +8,7 @@ from urllib.parse import unquote
 from sqlalchemy import inspect, text
 
 from auth.tenant import tenant_scope
+from db.channel_reads import install_channel_reads, needs_channel_reads
 from db.database import Base
 from db.database import SessionLocal
 from db.database import engine
@@ -44,6 +45,8 @@ from db.models import TargetBotBinding
 from db.models import UserAccount
 from db.models import PlanRequest
 from db.models import UserSession
+from migrate_task_event_indexes import missing_indexes, create_indexes
+from migrate_account_ids import needs_account_id_upgrade, upgrade_account_ids
 
 
 # Importing the model classes above registers every table on Base.metadata.
@@ -187,7 +190,7 @@ def schema_needs_migration():
             if current_owner_column and current_owner_column.get("nullable", True):
                 return True
 
-    if has_support_customer_telegram_unique_index():
+    if missing_indexes(engine) or has_support_customer_telegram_unique_index() or needs_channel_reads(engine):
         return True
 
     return False
@@ -485,14 +488,18 @@ def init_db(*, allow_legacy_unowned=False):
         "user_accounts" in existing_tables
         and "plan_tier" not in existing_columns.get("user_accounts", set())
     )
-    needs_migration = schema_needs_migration()
+    upgrade_ids = not allow_legacy_unowned and needs_account_id_upgrade(engine)
+    needs_migration = upgrade_ids or schema_needs_migration()
     backup_path = backup_database_if_needed(
         needs_migration,
         db_existed_before_check,
     )
+    if upgrade_ids and engine.url.database not in (None, "", ":memory:") and not backup_path:
+        raise RuntimeError("缺少可校验的数据库备份，已停止账号编号迁移")
 
     Base.metadata.create_all(bind=engine)
     add_missing_columns()
+    create_indexes(engine)
     if migrate_user_plans:
         migrate_legacy_user_plans()
     drop_support_customer_telegram_unique_index()
@@ -512,7 +519,12 @@ def init_db(*, allow_legacy_unowned=False):
             "请先执行单一管理员归属迁移。涉及表：" + tables
         )
 
+    if upgrade_ids:
+        upgrade_account_ids(engine)
+
     migrate_task_channel_links(engine)
+    if not allow_legacy_unowned:
+        install_channel_reads(engine)
 
     # Validate legacy ownership before querying or creating tenant defaults.
     ensure_defaults()

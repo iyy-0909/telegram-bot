@@ -133,6 +133,73 @@ class OperationSafetyTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException):
                 server.validate_delivery_changes({"target_channels": [target], "bot_id": bot})
 
+    def test_create_requires_usable_binding_for_each_target_and_no_override(self):
+        for targets, override, expected in [
+            (["@city_daily", "@missing"], None, "@missing"),
+            (["@city_daily"], 1, "请勿单独指定"),
+            (["@missing"], 2, "请勿单独指定"),
+            (["@weekend"], None, "@weekend"),
+        ]:
+            with self.subTest(targets=targets, override=override), self.assertRaises(HTTPException) as error:
+                server.validate_delivery_changes({"target_channels": targets, "bot_id": override})
+            self.assertEqual(error.exception.status_code, 400)
+            self.assertIn(expected, error.exception.detail)
+        with self.sessions.begin() as db:
+            db.get(BotAccount, 2).enabled = False
+        with self.assertRaises(HTTPException) as error:
+            server.validate_delivery_changes({"target_channels": ["-10012345"]})
+        self.assertIn("-10012345", error.exception.detail)
+        legacy = SimpleNamespace(bot_id=1, target_channels='["@missing"]')
+        server.validate_delivery_changes({"name": "更名", "bot_id": 1}, legacy)
+
+    def test_channel_binding_rejects_ambiguous_aliases_and_inaccessible_bots(self):
+        for target, bot_id in [("https://t.me/CITY_DAILY", 2), ("@another", 777), (" ", 1)]:
+            with self.assertRaises(HTTPException):
+                server.api_create_bot_binding(server.BotBindingCreate(target_channel=target, bot_id=bot_id))
+        saved = server.api_create_bot_binding(server.BotBindingCreate(target_channel="Another", bot_id=1))
+        self.assertEqual(saved["target_channel"], "@another")
+        server.validate_delivery_changes({"target_channels": ["@another", "-10012345"]})
+        server.api_update_bot_binding(saved["id"], server.BotBindingUpdate(enabled=False))
+        with self.assertRaises(HTTPException):
+            server.validate_delivery_changes({"target_channels": ["@another"]})
+
+    async def test_admin_binding_and_draft_do_not_use_another_owners_bot(self):
+        from bot import control_bot
+        with tenant_scope(2, is_admin=True):
+            self.assertEqual(server.api_get_bot_bindings(), [])
+            with self.assertRaises(HTTPException) as error:
+                server.api_create_bot_binding(server.BotBindingCreate(target_channel="another", bot_id=1))
+            self.assertEqual(error.exception.status_code, 400)
+        config = {"chat_id": "20", "commands_enabled": True, "admin_ids": ["123"]}
+        with (patch.object(control_bot, "_drafts", {}),
+              patch.object(control_bot, "control_config", return_value=config),
+              patch.object(control_bot, "get_single_active_admin", return_value={"id": 2}),
+              patch.object(control_bot, "send_control_text", AsyncMock()) as send,
+              patch.object(control_bot, "audit_log"),
+              patch.object(control_bot, "create_clone_task") as create):
+            values = dict(targets="@city_daily", account_id=8)
+            foreign = control_bot.make_draft("clone", values, "123")
+            with tenant_scope(2, is_admin=True):
+                own = control_bot.make_draft("clone", values, "123")
+            for key, expected in [(foreign, "只能确认自己创建的草稿"), (own, "@city_daily")]:
+                message = {"from": {"id": 123}, "chat": {"id": 20}, "text": "/confirm " + key}
+                await control_bot.process_update({"message": message})
+                self.assertIn(expected, send.await_args.args[0])
+                create.assert_not_called()
+
+    def test_control_draft_checks_all_bindings_again_at_confirmation(self):
+        from bot import control_bot
+        with patch.object(control_bot, "_drafts", {}):
+            for kind in ("clone", "listener"):
+                with patch.object(control_bot, f"create_{kind}_task", return_value=SimpleNamespace(id=1, name="test")) as create:
+                    values = dict(targets="@city_daily,@unbound", name="test", account_id=8, source="@origin")
+                    key = control_bot.make_draft(kind, values, "user")
+                    self.assertIn("@unbound", control_bot.handle_confirm(key, "user"))
+                    create.assert_not_called()
+                    values["targets"] = "@city_daily"
+                    self.assertIn("已创建", control_bot.handle_confirm(key, "user"))
+                    self.assertNotIn("bot_id", create.call_args.args[0])
+
     def test_handoff_skips_independent_overlap_and_preserves_manual_bot(self):
         with self.sessions.begin() as db:
             clone = CloneTask(id=3, name="history", source_channel="@origin", target_channels='["@city_daily"]',

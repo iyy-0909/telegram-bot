@@ -43,11 +43,11 @@ export function checkTaskDelivery({ kind, id, target, bot_id }) {
 }
 
 export function getRuntimeDashboard() {
-  return http.get("/api/runtime/dashboard")
+  return http.get("/api/runtime/dashboard", { params: { summary: true } })
 }
 
-export function getControlAlerts(params = {}) {
-  return http.get("/api/control-alerts", { params })
+export function getControlAlerts(params = {}, signal) {
+  return http.get("/api/control-alerts", { params, signal })
 }
 
 export function acknowledgeControlAlert(id) {
@@ -110,8 +110,8 @@ export function catchupListenerTask(id, data = {}) {
   return http.post(`/api/listener-tasks/${id}/catchup-latest`, data)
 }
 
-export function getListenerSendEvents(limit = 200) {
-  return http.get(`/api/listener-send-events?limit=${limit}`)
+export function getListenerSendEvents(params, signal) {
+  return http.get(`/api/listener-send-events`, { params, signal })
 }
 
 export function getCloneTasks() {
@@ -146,8 +146,8 @@ export function deleteCloneTask(id) {
   return http.delete(`/api/clone-tasks/${id}`)
 }
 
-export function getCloneSendEvents(limit = 200) {
-  return http.get(`/api/clone-send-events?limit=${limit}`)
+export function getCloneSendEvents(params, signal) {
+  return http.get(`/api/clone-send-events`, { params, signal })
 }
 
 export function getBots() {
@@ -220,6 +220,14 @@ export function updateBotPrivacyPolicy(id, url) {
 
 export function removeBotPrivacyPolicy(id) {
   return http.delete(`/api/bots/${id}/profile/privacy-policy`)
+}
+
+export function getChannelOptions(params = {}) {
+  return http.get("/api/my-channels/options", { params })
+}
+
+export function getChannelPage(params) {
+  return http.get("/api/my-channels/page", { params })
 }
 
 export function getMyChannels(params = {}) {
@@ -380,8 +388,16 @@ export function verifyAccountLogin(data) {
   return http.post("/api/accounts/login/verify", data)
 }
 
-export function getAccountPrivateChats(accountId) {
-  return http.get(`/api/accounts/${accountId}/private-chats`)
+function inboxReadOptions({ signal, etag }) {
+  return {
+    signal,
+    headers: etag ? { "If-None-Match": etag } : {},
+    validateStatus: status => (status >= 200 && status < 300) || (status === 304 && !!etag),
+  }
+}
+
+export function getAccountPrivateChats(accountId, options = {}) {
+  return http.get(`/api/accounts/${accountId}/private-chats`, inboxReadOptions(options))
 }
 
 export function getInboxPreferences(accountId) {
@@ -398,8 +414,15 @@ export function uploadPhraseMedia(accountId, file) {
   return http.post(`/api/accounts/${accountId}/reply-settings/media`, data, { timeout: 120000 })
 }
 
-export function getAccountPrivateMessages(accountId, peerId) {
-  return http.get(`/api/accounts/${accountId}/private-chats/${peerId}/messages`)
+export function getAccountPrivateMessages(accountId, peerId, options = {}) {
+  return http.get(`/api/accounts/${accountId}/private-chats/${peerId}/messages`, {
+    ...inboxReadOptions(options),
+    params: options.polling ? { polling: true } : undefined,
+  })
+}
+
+export function acknowledgePrivateMessage(accountId, peerId, messageId) {
+  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/read`, { message_id: messageId })
 }
 
 export function sendAccountPrivateMessage(accountId, peerId, text, format = "text", media = null) {

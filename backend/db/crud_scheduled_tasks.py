@@ -79,6 +79,13 @@ def _valid_url(url):
 
 
 def _validate(values):
+    if values.get("send_now"):
+        if not values.get("clone") or values["repeat"] != "once" or not values["enabled"]:
+            raise ValueError("立即发送仅适用于已启用的单次克隆")
+        if any(values.get(k) is not None for k in ("schedule_date", "send_time", "end_time", "interval_minutes")):
+            raise ValueError("立即发送无需设置日期、时间或间隔")
+    elif not values.get("schedule_date") or not values.get("send_time"):
+        raise ValueError("请填写有效的发送日期和时间")
     if values.get("clone"):
         if values["content"]:
             raise ValueError("单条克隆请只填写源链接")
@@ -134,13 +141,16 @@ def _serialize(task, channel):
         "id": task.id, "my_channel_id": task.my_channel_id,
         "channel_title": (channel.title if channel else "") or task.target_channel,
         "clone": task.clone_config["settings"] if task.clone_config else None,
+        "send_now": bool(task.clone_config and task.clone_config.get("send_now")),
         "content": task.content, "buttons": task.buttons,
+        "content_is_html": bool(task.content_is_html),
         "schedule_date": task.schedule_date, "repeat": task.repeat, "interval_minutes": task.interval_minutes,
         "send_time": task.send_time, "end_time": task.end_time,
         "enabled": task.status in {"pending", "sending"}, "status": task.status,
         "next_run_at": _local_text(task.next_run_at), "last_run_at": _local_text(task.last_run_at),
         "last_status": task.last_status, "last_error": task.last_error,
         "last_message_id": task.last_message_id,
+        "last_media_result": (task.clone_config or {}).get("last_media_result", ""),
     }
 
 
@@ -182,6 +192,16 @@ def _editable_task(db, owner, task_id):
     return task
 
 
+def _schedule(task, send_now, now):
+    if send_now:
+        # Use the same atomic claim and receipt flow as a timed one-off clone.
+        local = now + BEIJING
+        task.schedule_date = local.strftime("%Y-%m-%d")
+        task.send_time = local.strftime("%H:%M")
+        return now
+    return next_run(task.schedule_date, task.send_time, task.repeat, now, task.interval_minutes)
+
+
 def save_task(owner, values, task_id=None, *, now=None):
     with SessionLocal.begin() as db:
         lock_access_changes(db)
@@ -189,16 +209,19 @@ def save_task(owner, values, task_id=None, *, now=None):
         _validate(values)
         channel, _, target = resolve_target(db, owner, values["my_channel_id"])
         task.interval_minutes = values.get("interval_minutes")
-        start = next_run(
-            values["schedule_date"], values["send_time"], values["repeat"],
-            now or datetime.utcnow(), task.interval_minutes,
-        )
         for key in ("my_channel_id", "content", "buttons", "repeat", "schedule_date", "send_time", "end_time"):
-            setattr(task, key, values[key])
+            setattr(task, key, values.get(key))
+        send_now = values.get("send_now", False)
+        start = _schedule(task, send_now, now or datetime.utcnow())
         config = values.get("clone")
+        task.content_is_html = bool(values.get("content_is_html") and not config)
         if config:
+            if not task.clone_config and config.get("bot_id") is not None:
+                raise ValueError("新建任务使用各目标频道绑定的 Bot，请勿单独指定分发 Bot")
             targets = [target] + [resolve_target(db, owner, item)[2] for item in config["additional_channel_ids"]]
             task.clone_config = clones.build_config(db, owner, config, targets, now)
+            if send_now:
+                task.clone_config["send_now"] = True
         else:
             task.clone_config = None
         task.target_channel = target
@@ -219,8 +242,8 @@ def set_enabled(owner, task_id, enabled, *, now=None):
             channel, _, _ = resolve_target(db, owner, task.my_channel_id, task.target_channel)
             if task.clone_config:
                 validate_clone(db, task, now)
-            task.next_run_at = next_run(
-                task.schedule_date, task.send_time, task.repeat, now or datetime.utcnow(), task.interval_minutes,
+            task.next_run_at = _schedule(
+                task, task.clone_config and task.clone_config.get("send_now"), now or datetime.utcnow(),
             )
             task.status = "pending"
         else:

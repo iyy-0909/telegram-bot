@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from account_inbox.service import AccountInboxService
 from api import server
 from auth.tenant import tenant_scope
 from bot import grok_rewriter
@@ -44,7 +45,7 @@ class GrokOpenRouterTests(unittest.IsolatedAsyncioTestCase):
         for module in (crud_settings, crud_ai_prompts):
             stack.enter_context(patch.object(module, "SessionLocal", sessionmaker(bind=engine)))
         stack.enter_context(tenant_scope(1))
-        stack.enter_context(patch.dict(os.environ, XAI_BASE_URL="https://native.invalid/chat"))
+        stack.enter_context(patch.dict(os.environ, INBOX_PARLANT_URL="", XAI_BASE_URL="https://native.invalid/chat"))
         self.post = stack.enter_context(patch("aiohttp.ClientSession.post"))
         grok_rewriter.reset_rewrite_runtime_state()
         stack.callback(grok_rewriter.reset_rewrite_runtime_state)
@@ -60,9 +61,32 @@ class GrokOpenRouterTests(unittest.IsolatedAsyncioTestCase):
         for call in self.post.call_args_list:
             self.assertEqual(call.args[0], ROUTER)
             self.assertEqual(call.kwargs["json"]["model"], model)
+            if model != "x-ai/grok-4.3":
+                self.assertNotIn("reasoning", call.kwargs["json"])
             self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer " + FAKE_KEY)
             self.assertFalse(call.kwargs["allow_redirects"])
             self.assertNotIn(FAKE_KEY, str(call.kwargs["json"]))
+
+    async def test_43_defaults_and_explicit_override_disable_reasoning(self):
+        self.assertEqual(grok_rewriter.PROVIDERS["grok"]["default_model"], "grok-4.3")
+        self.assertEqual(crud_settings.get_ai_provider_config("grok", owner_user_id=2)["model"], "grok-4.3")
+        task = SimpleNamespace(owner_user_id=1, ai_rewrite_enabled=True, ai_rewrite_provider="grok",
+                               ai_prompt_mode="auto", ai_rewrite_model="x-ai/grok-4.3")
+        self.post.side_effect = [response(REWRITTEN.replace("20元", "30元")), response(REWRITTEN)]
+        text, error = await grok_rewriter.rewrite_text(task, SOURCE)
+        self.assertIsNone(error)
+        self.check_requests(2, "x-ai/grok-4.3")
+        for call in self.post.call_args_list:
+            self.assertEqual(call.kwargs["json"]["reasoning"], {"effort": "none"})
+            self.assertTrue(call.kwargs["json"]["provider"]["require_parameters"])
+
+    async def test_native_43_and_unaffected_models(self):
+        self.post.return_value = response(REWRITTEN)
+        for model in ("grok-4.3", "grok-4.6", "deepseek-v4-flash"):
+            await grok_rewriter._request_completion("https://native.invalid/chat", "offline", {"model": model})
+            payload = self.post.call_args.kwargs["json"]
+            self.assertNotIn("reasoning", payload)
+            self.assertEqual(payload.get("reasoning_effort"), "none" if model == "grok-4.3" else None)
 
     async def test_preview_analysis_rewrite_and_correction_use_same_route(self):
         self.post.side_effect = [
@@ -151,3 +175,20 @@ class GrokOpenRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(text, "")
         self.assertIn("接口不匹配", error)
         self.post.assert_not_called()
+
+    async def test_inbox_summary_and_draft_use_the_same_openrouter_model(self):
+        server.api_update_ai_settings(server.AiSettingsUpdate(default_provider="grok"))
+        history = [SimpleNamespace(direction="incoming", text=text, media_type="", sent_at=None)
+                   for text in ("读书会活动", "费用多少？")]
+        self.post.side_effect = [response("活动咨询"), response("报名费20元。")]
+        with (
+            patch("account_inbox.service.get_owned_account", return_value=SimpleNamespace(owner_user_id=1)),
+            patch("account_inbox.service.get_private_peer", return_value=True),
+            patch("account_inbox.service.read_reply_history", return_value=history),
+            patch("account_inbox.service.get_preferences", return_value={"prompt": ""}),
+            patch("account_inbox.reply_context.HISTORY_CHARS", 60),
+        ):
+            draft = await AccountInboxService().generate_ai_reply(1, 2, 1)
+        self.check_requests(2)
+        self.assertEqual(draft["draft"], "报名费20元。")
+        self.assertEqual(draft["model"], "x-ai/grok-4.6")

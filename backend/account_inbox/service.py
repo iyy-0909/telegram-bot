@@ -2,9 +2,12 @@ import asyncio
 import io
 import os
 import time
+from collections import OrderedDict
 from contextlib import ExitStack, suppress
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from telethon import events, functions, types, utils
 from telethon.extensions import html
@@ -15,12 +18,13 @@ from account_inbox.preferences import get_preferences, media_caption, phrase_fil
 from account_inbox.web_push import notify_incoming
 from account_inbox.reply_context import build_reply_context
 from auth.runtime_access import get_owner_runtime_access
-from bot.grok_rewriter import PROVIDERS, _request_completion, normalize_ai_output
+from bot.grok_rewriter import PROVIDERS, _request_completion, normalize_ai_output, resolve_chat_target
 from bot.logger import logger
 from db.crud_account_inbox import (
     PRIVATE_HISTORY_LIMIT,
     cache_private_media_path,
     get_owned_account,
+    get_private_message,
     get_private_peer,
     list_private_messages,
     merge_private_history,
@@ -56,14 +60,28 @@ def _phrase_batches(streams):
         yield album
 
 
+@dataclass
+class DialogReadState:
+    inbox: int = 0
+    outbox: int = 0
+    refresh_after: float = 0
+    retry_after: float = 0
+
+    def merge(self, dialog):
+        self.inbox = max(self.inbox, int(getattr(dialog, "read_inbox_max_id", 0) or 0))
+        self.outbox = max(self.outbox, int(getattr(dialog, "read_outbox_max_id", 0) or 0))
+        if hasattr(dialog, "read_inbox_max_id") and hasattr(dialog, "read_outbox_max_id"):
+            self.refresh_after = time.monotonic() + 60
+
+
 class AccountInboxService:
     def __init__(self, sync_interval=5):
         self.sync_interval = sync_interval
         self.account_manager = None
         self.registrations = {}
         self.sync_task = None
-        self._last_read_ack = {}
-        self._read_ack_interval = 5.0
+        self._read_states = OrderedDict()
+        self._read_locks = WeakValueDictionary()
         self._dialog_tasks = {}
         self._dialog_since = {}
         self._unread_cursor = {}
@@ -100,6 +118,9 @@ class AccountInboxService:
                 task.cancel()
             self._dialog_since.pop(account_id, None)
             self._unread_cursor.pop(account_id, None)
+            for key in list(self._read_states):
+                if key[1] == account_id:
+                    self._read_states.pop(key)
             self._history_checks = {key: value for key, value in self._history_checks.items()
                                     if key[0] != account_id}
 
@@ -122,7 +143,7 @@ class AccountInboxService:
             async def on_read(update, current_account_id=account_id):
                 self.handle_inbox_read(current_account_id, update)
 
-            read_updates = events.Raw(types.UpdateReadHistoryInbox)
+            read_updates = events.Raw((types.UpdateReadHistoryInbox, types.UpdateReadHistoryOutbox))
             client.add_event_handler(on_read, read_updates)
             handlers.append(on_read)
             builders.append(read_updates)
@@ -219,6 +240,13 @@ class AccountInboxService:
             return
         account = self._get_account(account_id)
         if account and account.enabled and get_owner_runtime_access(account.owner_user_id, "accounts").allowed:
+            state = self._read_state(self._read_key(account, update.peer.user_id))
+            if isinstance(update, types.UpdateReadHistoryOutbox):
+                state.outbox = max(state.outbox, update.max_id)
+                return
+            if update.max_id < state.inbox:
+                return
+            state.inbox = update.max_id
             # A later incoming event can already be in SQLite when an older read update arrives.
             last_read = update.max_id if not update.still_unread_count else None
             sync_unread_counts(account, [(update.peer.user_id, update.still_unread_count, last_read)])
@@ -237,6 +265,9 @@ class AccountInboxService:
                 entities.append(await client.get_input_entity(types.PeerUser(int(telegram_id))))
         if entities:
             result = await client(functions.messages.GetPeerDialogsRequest(peers=entities))
+            for dialog in result.dialogs:
+                if isinstance(dialog.peer, types.PeerUser):
+                    self._read_state(self._read_key(account, dialog.peer.user_id)).merge(dialog)
             sync_unread_counts(account, [
                 (dialog.peer.user_id, dialog.unread_count, dialog.top_message) for dialog in result.dialogs
                 if isinstance(dialog.peer, types.PeerUser)
@@ -474,62 +505,93 @@ class AccountInboxService:
             raise ValueError("Telegram 账号当前未连接，请先检查账号登录状态")
         return client
 
-    async def mark_read_and_get_state(self, account_id, peer_id, owner_user_id=None, *, max_id=0):
-        account = get_owned_account(account_id, owner_user_id)
-        peer = get_private_peer(account_id, peer_id, owner_user_id)
-        if not account or not peer:
-            return None
-        try:
-            client = await self._get_client(account_id)
-            read_key = (int(account_id), int(peer_id))
-            now = time.monotonic()
-            last_ack = self._last_read_ack.get(read_key, 0.0)
-            if max_id and now - last_ack >= self._read_ack_interval:
-                await client.send_read_acknowledge(int(peer.telegram_user_id), max_id=max_id)
-                self._last_read_ack[read_key] = now
-            entity = await client.get_input_entity(int(peer.telegram_user_id))
-            response = await client(functions.messages.GetPeerDialogsRequest(peers=[entity]))
-            dialog = (getattr(response, "dialogs", None) or [None])[0]
-            if not dialog:
-                return None
-            sync_unread_counts(account, [(peer.telegram_user_id, dialog.unread_count, dialog.top_message)])
-            return {
-                "unread_count": dialog.unread_count,
-                "read_inbox_max_id": int(getattr(dialog, "read_inbox_max_id", 0) or 0),
-                "read_outbox_max_id": int(getattr(dialog, "read_outbox_max_id", 0) or 0),
-            }
-        except Exception as exc:
-            logger.debug(
-                "private message read state unavailable | "
-                f"account_id={account_id} | peer_id={peer_id} | error={exc}"
-            )
-            return None
+    @staticmethod
+    def _read_key(account, telegram_user_id):
+        return account.owner_user_id, account.id, int(telegram_user_id)
 
-    async def load_messages_for_view(self, account_id, peer_id, owner_user_id=None, limit=PRIVATE_HISTORY_LIMIT):
+    def _read_state(self, key):
+        state = self._read_states.setdefault(key, DialogReadState())
+        self._read_states.move_to_end(key)
+        if len(self._read_states) > 1024:
+            self._read_states.popitem(last=False)
+        return state
+
+    async def _refresh_read_state(self, account, key):
+        # The caller holds the dialog lock. Live updates advance both cursors between checks.
+        state = self._read_state(key)
+        if time.monotonic() < state.refresh_after:
+            return state
+        try:
+            client = await self._get_client(account.id)
+            entity = await client.get_input_entity(key[2])
+            response = await client(functions.messages.GetPeerDialogsRequest(peers=[entity]))
+            dialog = next(iter(response.dialogs), None)
+            if not dialog:
+                state.refresh_after = time.monotonic() + 10
+                return state
+            state.merge(dialog)
+            if dialog.read_inbox_max_id >= state.inbox:
+                sync_unread_counts(account, [(key[2], dialog.unread_count, dialog.top_message)])
+        except Exception as exc:
+            state.refresh_after = time.monotonic() + max(10, getattr(exc, "seconds", 0) or 0)
+            logger.debug("private dialog read state unavailable | error=%s", type(exc).__name__)
+        return state
+
+    async def acknowledge_visible_message(self, account_id, peer_id, message_id, owner_user_id):
+        # Resolve the local row under the current tenant. Never accept a client-supplied Telegram cursor.
+        if not owner_user_id:
+            return None
+        account = get_owned_account(account_id, owner_user_id)
+        message = get_private_message(account_id, peer_id, message_id, owner_user_id)
+        if not account or not message or message["direction"] != "incoming":
+            return None
+        if not account.enabled or not get_owner_runtime_access(account.owner_user_id, "accounts").allowed:
+            return False
+        key = self._read_key(account, message["telegram_user_id"])
+        max_id = int(message["telegram_message_id"])
+        if max_id <= 0:
+            return None
+        async with self._read_locks.setdefault(key, asyncio.Lock()):
+            state = self._read_state(key)
+            if max_id <= state.inbox:
+                return True
+            if time.monotonic() < state.retry_after:
+                return False
+            try:
+                client = await self._get_client(account_id)
+                confirmed = await client.send_read_acknowledge(key[2], max_id=max_id)
+                if confirmed is False:
+                    state.retry_after = time.monotonic() + 5
+                    return False
+            except Exception as exc:
+                state.retry_after = time.monotonic() + max(5, getattr(exc, "seconds", 0) or 0)
+                logger.debug("private read acknowledgement deferred | error=%s", type(exc).__name__)
+                return False
+            state.inbox = max(state.inbox, max_id)
+            # The database guard keeps a later incoming message unread even if it arrived in flight.
+            sync_unread_counts(account, [(key[2], 0, max_id)])
+            return True
+
+    async def load_messages_for_view(self, account_id, peer_id, owner_user_id=None, limit=PRIVATE_HISTORY_LIMIT,
+                                     *, polling=False):
         account = get_owned_account(account_id, owner_user_id)
         peer = get_private_peer(account_id, peer_id, owner_user_id)
         if not account or not peer:
             return None
-        connected = account.enabled and get_owner_runtime_access(account.owner_user_id, "accounts").allowed
-        if connected:
-            task = self._history_task(account, peer.telegram_user_id, limit)
-            await asyncio.wait({task}, timeout=2)
+        state = None
+        if account.enabled and get_owner_runtime_access(account.owner_user_id, "accounts").allowed:
+            key = self._read_key(account, peer.telegram_user_id)
+            checked, previous_limit, _ = self._history_checks.get((account.id, key[2]), (0, 0, 0))
+            if not polling or previous_limit < private_history_limit(limit) or time.monotonic() - checked >= 60:
+                task = self._history_task(account, peer.telegram_user_id, limit)
+                await asyncio.wait({task}, timeout=2)
+            async with self._read_locks.setdefault(key, asyncio.Lock()):
+                state = await self._refresh_read_state(account, key)
         data = list_private_messages(account_id, peer_id, owner_user_id, limit=limit)
-        if data is None:
-            return None
-        read_state = None
-        if connected:
-            last_id = max((m["telegram_message_id"] for m in data["messages"]), default=0)
-            read_state = await self.mark_read_and_get_state(account_id, peer_id, owner_user_id, max_id=last_id)
-        if read_state:
-            data["peer"]["unread_count"] = read_state["unread_count"]
+        if data and state:
             for item in data["messages"]:
-                max_id = (
-                    read_state["read_outbox_max_id"]
-                    if item["direction"] == "outgoing"
-                    else read_state["read_inbox_max_id"]
-                )
-                item["is_read"] = int(item["telegram_message_id"] or 0) <= max_id
+                cursor = state.outbox if item["direction"] == "outgoing" else state.inbox
+                item["is_read"] = int(item["telegram_message_id"] or 0) <= cursor
         return data
 
     async def fetch_history_media(self, account, message):
@@ -568,7 +630,7 @@ class AccountInboxService:
             if not provider or not api_key:
                 raise ValueError("请先在 AI 设置中配置可用的 API Key")
             model = config.get("model") or provider["default_model"]
-            api_url = os.getenv(provider.get("base_url_env", ""), provider.get("default_url", ""))
+            api_url, model = resolve_chat_target(provider_name, api_key, model)
         prompt = (
             "你在替客服起草下一条 Telegram 私信。先通读双方整段对话，再回应客户当前还需要解决的问题。"
             "结合前文理解简称、指代和简短答复。客户明确更正的信息以最近一次为准，不重复询问已经给出的信息。"

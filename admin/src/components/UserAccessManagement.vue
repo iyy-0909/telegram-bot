@@ -107,7 +107,8 @@
           <section v-if="form.plan_tier === 'free' && !isSelectedAdmin" class="form-section">
             <div class="section-heading"><h3>每日广告</h3><p>发送到该用户已启用任务的每个目标频道，同一目标每天一次。</p></div>
             <el-form-item label="广告内容" :error="adErrors.text">
-              <el-input v-model="form.advertisement_text" type="textarea" :rows="5" maxlength="4000" show-word-limit placeholder="请输入免费版广告内容" :disabled="saving" />
+              <TelegramEditor v-model="form.advertisement_text" switchable v-model:rich="form.advertisement_is_html"
+                 :rows="5" maxlength="4000" show-word-limit placeholder="请输入免费版广告内容" :disabled="saving" />
             </el-form-item>
             <el-form-item label="每日发送时间" :error="adErrors.time">
               <el-time-picker v-model="form.advertisement_send_time" value-format="HH:mm" format="HH:mm" placeholder="选择发送时间" :disabled="saving" class="time-picker" />
@@ -143,6 +144,7 @@
 </template>
 
 <script setup>
+import TelegramEditor from "../../../frontend-shared/TelegramEditor.vue"
 import { computed, onMounted, reactive, ref, watch } from "vue"
 import { matchesRow } from "../utils/search"
 import { Refresh, Search } from "@element-plus/icons-vue"
@@ -174,7 +176,7 @@ const page = ref(1)
 const pageSize = 10
 const quickDayOptions = [1, 7, 30, 90, 365]
 const filters = reactive({ keyword: "", plan: "all", state: "all" })
-const form = reactive({ status: "active", plan_tier: "free", advertisement_text: DEFAULT_AD_TEXT, advertisement_send_time: "12:00", access_expires_at: null })
+const form = reactive({ status: "active", plan_tier: "free", advertisement_text: DEFAULT_AD_TEXT, advertisement_is_html: false, advertisement_send_time: "12:00", access_expires_at: null })
 
 const isSelectedAdmin = computed(() => selectedUser.value?.role === "admin")
 const dialogTitle = computed(() => selectedUser.value ? `${isSelectedAdmin.value ? "查看" : "配置"}账号 · ${selectedUser.value.username}` : "配置账号")
@@ -276,6 +278,7 @@ function openDialog(user) {
   selectedUser.value = user
   form.status = user.status === "disabled" ? "disabled" : "active"
   form.plan_tier = normalizedPlan(user)
+  form.advertisement_is_html = !!user.advertisement_is_html
   form.advertisement_text = user.advertisement_text || DEFAULT_AD_TEXT
   form.advertisement_send_time = user.advertisement_send_time || "12:00"
   form.access_expires_at = toPickerValue(user.access_expires_at)
@@ -317,6 +320,7 @@ async function saveAccess() {
   try {
     const payload = { status: form.status, plan_tier: form.plan_tier, access_expires_at: expiry, expected_revision: original.access_revision }
     if (form.plan_tier === "free") {
+      payload.advertisement_is_html = form.advertisement_is_html
       payload.advertisement_text = form.advertisement_text.trim()
       payload.advertisement_send_time = form.advertisement_send_time
     }

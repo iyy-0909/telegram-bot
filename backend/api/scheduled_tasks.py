@@ -21,11 +21,13 @@ class Schedule(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     my_channel_id: int = Field(gt=0)
     content: str = ""
+    content_is_html: bool = False
     clone: SingleClone | None = None
     repeat: Literal["once", "daily", "interval"]
     interval_minutes: int | None = Field(default=None, ge=1, le=2147483647)
-    schedule_date: str
-    send_time: str
+    send_now: bool = False
+    schedule_date: str | None = None
+    send_time: str | None = None
     end_time: str | None = None
     buttons: list[LinkButton] = Field(default_factory=list)
     enabled: bool = True

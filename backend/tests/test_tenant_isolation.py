@@ -123,17 +123,38 @@ class TenantIsolationTests(unittest.TestCase):
             finally:
                 db.close()
 
-    def test_admin_can_inspect_all_but_new_rows_keep_admin_owner(self):
+    def test_admin_can_manage_users_but_only_owns_their_own_telegram_accounts(self):
         with tenant_scope(self.owner_one, is_admin=True):
             db = self.session_local()
             try:
-                self.assertEqual(db.query(Account).count(), 2)
+                self.assertEqual(db.query(UserAccount).count(), 2)
+                self.assertEqual(db.query(Account).one().id, self.account_one)
+                self.assertEqual(db.query(Account).filter_by(id=self.account_two).delete(), 0)
+                self.assertEqual(db.query(Account).update({Account.enabled: False}), 1)
                 setting = SystemSetting(key="admin_only", value="1")
                 db.add(setting)
                 db.commit()
                 self.assertEqual(setting.owner_user_id, self.owner_one)
             finally:
                 db.close()
+
+        with self.session_local() as db:
+            self.assertEqual(db.query(Account).count(), 2)
+            self.assertTrue(db.get(Account, self.account_two).enabled)
+
+    def test_attached_foreign_account_cannot_be_modified_or_deleted_by_admin(self):
+        for action in ("rename", "delete", "reassign"):
+            with self.subTest(action=action), self.session_local() as db:
+                account = db.get(Account, self.account_two)
+                with tenant_scope(self.owner_one, is_admin=True):
+                    if action == "rename":
+                        account.name = "changed"
+                    elif action == "delete":
+                        db.delete(account)
+                    else:
+                        account.owner_user_id = self.owner_one
+                    with self.assertRaises(PermissionError):
+                        db.flush()
 
     def test_admin_default_account_changes_only_the_resource_owner(self):
         db = self.session_local()

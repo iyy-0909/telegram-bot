@@ -60,10 +60,13 @@ def save_scan(account_id, rows=None, error=""):
         db.commit()
 
 
-def _snapshot(db, owner):
+def _snapshot(db, owner, channels=None):
     accounts = db.query(Account).filter(Account.owner_user_id == owner).order_by(Account.id).all()
     states = {row.account_id: row for row in db.query(AccountChannelSync).filter_by(owner_user_id=owner).all()}
-    rows = db.query(AccountManagedChannel).filter_by(owner_user_id=owner, active=True).order_by(
+    query = db.query(AccountManagedChannel).filter_by(owner_user_id=owner, active=True)
+    if channels is not None and all(channel.chat_id for channel in channels):
+        query = query.filter(AccountManagedChannel.chat_id.in_([channel.chat_id for channel in channels]))
+    rows = query.order_by(
         AccountManagedChannel.checked_at.desc(), AccountManagedChannel.id,
     ).all()
     return accounts, states, rows
@@ -85,10 +88,10 @@ def _status(account, state, account_manager=None):
     return "success"
 
 
-def discovery_data(account_manager=None):
+def discovery_data(account_manager=None, *, channels=None):
     owner = require_owner()
     with SessionLocal() as db:
-        accounts, states, rows = _snapshot(db, owner)
+        accounts, states, rows = _snapshot(db, owner, channels)
         by_id = {account.id: account for account in accounts}
         account_items = [{
             "id": account.id, "name": account.name, "username": account.username or "",
@@ -111,7 +114,8 @@ def discovery_data(account_manager=None):
                 "role": row.role, "rights": json.loads(row.rights_json or "{}"),
                 "checked_at": utc_text(row.checked_at), "status": _status(account, states.get(account.id), account_manager),
             })
-        existing = db.query(MyChannel).filter_by(owner_user_id=owner).all()
+        # Only the discovery/import screen needs to mark already registered rows.
+        existing = db.query(MyChannel).filter_by(owner_user_id=owner).all() if channels is None else []
         for item in candidates.values():
             item["managed_accounts"].sort(key=lambda member: (
                 member["status"] != "success", member["role"] != "creator", member["account_id"],
@@ -135,7 +139,7 @@ def match_channel(chat_id, username, candidates):
 
 
 def enrich_channels(channels, items, account_id=None, role="", account_manager=None):
-    data = discovery_data(account_manager)
+    data = discovery_data(account_manager, channels=channels)
     candidates = {item["chat_id"]: item for item in data["items"]}
     owner = require_owner()
     all_confirmed = bool(data["accounts"]) and all(account["status"] == "success" for account in data["accounts"])

@@ -20,6 +20,7 @@ from auth.access import (
     utc_datetime_text,
 )
 from auth.security import hash_session_token
+from auth.tenant import current_tenant_is_admin, current_tenant_user_id, tenant_scope
 from db.database import SessionLocal
 from db.models import CloneTask, ListenerTask, UserAccount, UserSession
 
@@ -45,6 +46,7 @@ def _access_revision(user):
         user.id, user.role, user.status, getattr(user, "plan_tier", None),
         utc_datetime_text(getattr(user, "access_expires_at", None)),
         getattr(user, "advertisement_text", None), getattr(user, "advertisement_send_time", None),
+        bool(getattr(user, "advertisement_is_html", False)),
     )
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
@@ -64,6 +66,7 @@ def user_to_dict(user):
         "plan_tier": plan_tier,
         "access_revision": _access_revision(user),
         "feature_keys": feature_keys,
+        "advertisement_is_html": bool(getattr(user, "advertisement_is_html", False)),
         "advertisement_text": (
             getattr(user, "advertisement_text", "")
             or DEFAULT_FREE_ADVERTISEMENT_TEXT
@@ -264,6 +267,7 @@ def update_user_access(
     plan_tier=None,
     advertisement_text=None,
     advertisement_text_provided=False,
+    advertisement_is_html=False,
     advertisement_send_time=None,
     advertisement_send_time_provided=False,
     access_expires_at=None,
@@ -271,6 +275,8 @@ def update_user_access(
     status=None,
     expected_revision=None,
 ):
+    if current_tenant_user_id() is not None and not current_tenant_is_admin():
+        raise PermissionError("仅管理员可管理用户权限")
     db = SessionLocal()
     try:
         lock_access_changes(db)
@@ -301,13 +307,15 @@ def update_user_access(
                     }
                     if hasattr(model, "updated_at"):
                         updates["updated_at"] = datetime.utcnow()
-                    (
-                        db.query(model)
-                        .filter(model.owner_user_id == user.id)
-                        .update(updates, synchronize_session=False)
-                    )
+                    # The only cross-user task write is the fixed free-plan
+                    # policy, inside the same transaction as the plan change.
+                    with tenant_scope(user.id):
+                        (db.query(model)
+                         .filter(model.owner_user_id == user.id)
+                         .update(updates, synchronize_session=False))
 
         if advertisement_text_provided:
+            user.advertisement_is_html = bool(advertisement_is_html)
             user.advertisement_text = (
                 str(advertisement_text or "").strip()
                 or DEFAULT_FREE_ADVERTISEMENT_TEXT

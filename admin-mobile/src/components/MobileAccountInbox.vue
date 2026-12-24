@@ -47,11 +47,11 @@
         </div>
       </header>
       <el-alert
-        v-if="error"
+        v-if="error || syncError"
         type="error"
         show-icon
         :closable="false"
-        :title="error"
+        :title="error || syncError"
         class="inbox-alert"
       />
 
@@ -66,7 +66,7 @@
         text="请先在更多功能的账号管理中完成账号登录，登录后的账号会出现在这里。"
       />
       <EmptyState
-        v-else-if="!peers.length && !error"
+        v-else-if="!peers.length && !error && !syncError"
         title="暂无私信"
         text="这个账号收到新私信后会显示在这里。"
       />
@@ -99,16 +99,17 @@
 
     <template v-else>
 
-      <el-alert v-if="error" type="error" show-icon :closable="false" :title="error" class="inbox-alert" />
+      <el-alert v-if="error || syncError" type="error" show-icon :closable="false" :title="error || syncError" class="inbox-alert" />
       <div v-if="loading.messages" class="inbox-state" role="status">
         <el-icon class="is-loading"><Loading /></el-icon>
         <span>正在读取对话…</span>
       </div>
-      <EmptyState v-else-if="!messages.length && !error" title="暂无消息记录" text="发送第一条回复后，对话会显示在这里。" />
-      <div v-else ref="messageListRef" class="message-list" role="region" tabindex="0" aria-label="私信消息记录">
+      <EmptyState v-else-if="!messages.length && !error && !syncError" title="暂无消息记录" text="发送第一条回复后，对话会显示在这里。" />
+      <div v-else ref="messageListRef" class="message-list" @scroll.passive="queueVisibleRead" role="region" tabindex="0" aria-label="私信消息记录">
         <article
           v-for="message in messages"
           :key="message.id"
+          :data-message-id="message.id"
           class="message-bubble"
           :class="message.direction === 'outgoing' ? 'message-bubble--outgoing' : 'message-bubble--incoming'"
         >
@@ -140,7 +141,6 @@
             </request-button>
           </div>
         </div>
-        <details v-if="richDraft" class="draft-preview"><summary>富文本预览</summary><PhrasePreview :text="composer" /></details>
         <div v-if="captionTooLong" class="composer__validation" role="alert">附件说明不能超过 1024 个字符，请缩短后发送</div>
         <div class="composer__tools">
           <InboxReplyTools v-if="selectedAccount" :key="selectedAccount.id" conversation
@@ -158,9 +158,8 @@
             :disabled="loading.send || loading.ai || hasPhraseMedia" @click="openFilePicker">
             <el-icon><Paperclip /></el-icon>
           </request-button>
-          <el-input
-            v-model="composer"
-            type="textarea"
+          <TelegramEditor :key="draftKey(activePeer)" target="account" compact
+            v-model="composer" switchable v-model:rich="richDraft"
             :autosize="{ minRows: 1, maxRows: 5 }"
             resize="none"
             maxlength="4000"
@@ -190,6 +189,7 @@
 </template>
 
 <script setup>
+import { createVisibleRefresh } from "../../../frontend-shared/visibleRefresh.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
@@ -199,9 +199,10 @@ import InboxReplyTools from "./InboxReplyTools.vue"
 import InboxMessageMedia from "./InboxMessageMedia.vue"
 import InboxPushToggle from "./InboxPushToggle.vue"
 import { localSubscription, markPushSeen, pushUnavailable } from "../utils/inboxPush"
-import PhrasePreview from "./PhrasePreview"
+import TelegramEditor from "../../../frontend-shared/TelegramEditor.vue"
 import { attachmentError, mediaList, packMedia, visibleLength } from "../../../frontend-shared/replyPhrases.mjs"
 import {
+  acknowledgePrivateMessage,
   generateAccountPrivateAiReply,
   getAccountPrivateChats,
   getAccountPrivateMessages,
@@ -224,8 +225,9 @@ const enabledAccounts = computed(() => props.accounts.filter((account) => accoun
 const selectedAccountId = ref(props.initialAccountId)
 const pushEndpoint = ref("")
 let lastSeen = ""
+let pendingSeen = ""
 const selectedAccount = computed(() => enabledAccounts.value.find(item => item.id === selectedAccountId.value))
-const hasShanghaiExample = computed(() => selectedAccount.value?.username?.replace(/^@/, "").toLowerCase() === "shanghai_xiaozhang")
+const hasShanghaiExample = computed(() => selectedAccount.value?.username?.replace(/^@/, "").toLowerCase() === "sample_05")
 const peers = ref([])
 const query = ref("")
 const unreadOnly = ref(false)
@@ -233,7 +235,7 @@ const avatarColors = ["#3574ca", "#08837e", "#996021", "#7660ba", "#be5870", "#4
 const drafts = props.drafts
 let listScroll = 0
 let messageRequest = 0
-let pollingMessages = false
+let messageTag = ""
 const visiblePeers = computed(() => {
   const term = query.value.trim().toLowerCase()
   return peers.value.filter(peer => {
@@ -262,8 +264,7 @@ function saveDraft() {
   }
 }
 const unreadByAccount = ref({})
-let chatRequest = 0
-let lastAppliedChatRequest = 0
+let chatTag = ""
 const activePeer = ref(null)
 const messages = ref([])
 const composer = ref("")
@@ -282,12 +283,23 @@ const captionLength = computed(() => visibleLength(composer.value.trim(), richDr
 const captionTooLong = computed(() => pendingFiles.value.length > 0 && captionLength.value > 1024)
 const fileInputRef = ref(null)
 const error = ref("")
+const syncError = ref("")
 const messageListRef = ref(null)
 const loading = ref({ chats: false, messages: false, send: false, ai: false })
 const canSend = computed(() => !!selectedAccount.value && !!activePeer.value
   && !loading.value.send && !loading.value.ai && !captionTooLong.value
   && !!(composer.value.trim() || pendingFiles.value.length))
-let realtimeTimer = null
+const sync = createVisibleRefresh({
+  key: () => selectedAccountId.value && [selectedAccountId.value, activePeer.value?.id || "list"].join("/"),
+  load: options => activePeer.value ? fetchMessages(options) : fetchChats(options),
+  delay(idle, failures) {
+    if (failures) return 5000 * 2 ** Math.min(failures - 1, 3)
+    if (!activePeer.value) return Math.min(30000, 5000 * 2 ** Math.min(idle, 3))
+    // A foreground device has 3.5 s to suppress its Web Push notification.
+    if (pushEndpoint.value && document.hasFocus()) return 2500
+    return 2500 * 2 ** Math.min(idle, 2)
+  },
+})
 
 function accountLabel(account) {
   const name = account.name || `账号 #${account.id}`
@@ -333,35 +345,44 @@ function handleFileChange(event) {
   pendingFiles.value = [file]
 }
 
-async function loadChats({ silent = false } = {}) {
-  if (!silent) error.value = ""
-  if (!selectedAccountId.value) {
-    peers.value = []
-    return
+function loadChats() {
+  if (!activePeer.value) return sync.refresh()
+}
+
+function loadMessages() {
+  if (activePeer.value) return sync.refresh()
+}
+
+async function fetchChats({ silent, signal }) {
+  if (!silent) {
+    syncError.value = ""
+    loading.value.chats = true
   }
-  if (loading.value.chats) return
-  if (!silent) loading.value.chats = true
   const accountId = selectedAccountId.value
-  const request = ++chatRequest
   try {
-    const response = await getAccountPrivateChats(accountId)
-    if (selectedAccountId.value !== accountId || request < lastAppliedChatRequest) return
-    lastAppliedChatRequest = request
+    const response = await getAccountPrivateChats(accountId, { signal, etag: silent && chatTag })
+    if (signal.aborted) return
+    syncError.value = ""
+    if (response.status === 304) return "unchanged"
+    chatTag = response.headers?.etag || ""
     peers.value = Array.isArray(response.data?.items) ? response.data.items : []
     unreadByAccount.value = response.data?.unread_by_account ?? {
       ...unreadByAccount.value,
       [accountId]: peers.value.reduce((sum, peer) => sum + Number(peer.unread_count || 0), 0),
     }
   } catch (requestError) {
-    if (!silent && selectedAccountId.value === accountId) error.value = getErrorMessage(requestError, "私信列表加载失败，请重试")
+    if (signal.aborted) return
+    if (!silent || !peers.value.length) syncError.value = getErrorMessage(requestError, "私信列表加载失败，请重试")
+    return "failed"
   } finally {
-    if (!silent && selectedAccountId.value === accountId) loading.value.chats = false
+    if (!signal.aborted) loading.value.chats = false
   }
 }
 
-async function handleAccountChange(accountId) {
+function handleAccountChange(accountId, refresh = true) {
   if (accountId === selectedAccountId.value) return
   if (activePeer.value) closePeer(false)
+  chatTag = ""
   selectedAccountId.value = accountId
   emit("account-change", accountId)
   resetFilters()
@@ -369,12 +390,18 @@ async function handleAccountChange(accountId) {
   loading.value.chats = false
   peers.value = []
   window.scrollTo(0, 0)
-  return loadChats()
+  if (refresh) return loadChats()
 }
 
 async function openPeer(peer) {
   if (activePeer.value) saveDraft()
   else listScroll = window.scrollY
+  sync.cancel()
+  loading.value.chats = false
+  messageTag = ""
+  syncError.value = ""
+  readThrough = 0
+  readRetryAt = 0
   activePeer.value = peer
   const draft = drafts.get(draftKey(peer))
   composer.value = draft?.text || ""
@@ -392,23 +419,85 @@ async function openNotification(accountId, peerId) {
     ElMessage.warning("此账号不可用或无权访问")
     return
   }
-  if (accountId !== selectedAccountId.value) await handleAccountChange(accountId)
+  if (accountId !== selectedAccountId.value) handleAccountChange(accountId, false)
+  if (accountId !== selectedAccountId.value || disposed) return
   const peer = peers.value.find(item => item.id === peerId) || { id: peerId, display_name: "正在打开会话…" }
   await openPeer(peer)
 }
 
-async function acknowledgeVisible(accountId, peerId, latest) {
-  if (!latest || document.visibilityState !== "visible" || !document.hasFocus()
-      || pushUnavailable() || Notification.permission !== "granted") return
+let disposed = false
+let readThrough = 0
+let readRetryAt = 0
+let pendingRead = ""
+let readTimer = null
+
+function visibleIncoming() {
+  if (disposed || !activePeer.value || !messageListRef.value ||
+      document.visibilityState !== "visible" || !document.hasFocus()) return
+  const latest = messages.value.findLast(item => item.direction === "incoming")
+  if (!latest) return
+  const list = messageListRef.value
+  const bubble = list.querySelector(`[data-message-id="${latest.id}"]`)
+  if (!bubble) return
+  const bounds = list.getBoundingClientRect()
+  const rect = bubble.getBoundingClientRect()
+  const top = Math.max(bounds.top, rect.top, 0)
+  const bottom = Math.min(bounds.bottom, rect.bottom, window.innerHeight)
+  if (bottom <= top || !bubble.contains(document.elementFromPoint(
+    (rect.left + rect.right) / 2, (top + bottom) / 2,
+  ))) return
+  return latest
+}
+
+function queueVisibleRead() {
+  if (disposed || !activePeer.value || typeof document === "undefined") return
+  clearTimeout(readTimer)
+  readTimer = setTimeout(acknowledgeVisible, 100)
+}
+
+async function markDeviceSeen(accountId, peerId, latest, key) {
+  if (key === lastSeen || key === pendingSeen || pushUnavailable() || Notification.permission !== "granted") return
+  pendingSeen = key
+  try {
+    const endpoint = pushEndpoint.value || (await localSubscription())?.endpoint
+    if (!endpoint || selectedAccountId.value !== accountId || activePeer.value?.id !== peerId ||
+        visibleIncoming()?.id !== latest.id) return
+    pushEndpoint.value = endpoint
+    await markPushSeen(accountId, endpoint, peerId, latest.id)
+    lastSeen = key
+  } finally {
+    if (pendingSeen === key) pendingSeen = ""
+  }
+}
+
+async function acknowledgeVisible() {
+  const latest = visibleIncoming()
+  if (!latest) return
+  const accountId = selectedAccountId.value
+  const peerId = activePeer.value.id
   const key = [accountId, peerId, latest.id].join("/")
-  if (key === lastSeen) return
-  const endpoint = pushEndpoint.value || (await localSubscription())?.endpoint
-  if (!endpoint || activePeer.value?.id !== peerId || selectedAccountId.value !== accountId) return
-  await markPushSeen(accountId, endpoint, peerId, latest.id)
-  lastSeen = key
+  void markDeviceSeen(accountId, peerId, latest, key).catch(() => {})
+  const mid = Number(latest.telegram_message_id)
+  if (latest.is_read) readThrough = Math.max(readThrough, mid)
+  if (!(mid > readThrough) || pendingRead === key || Date.now() < readRetryAt) return
+  const current = () => !disposed && selectedAccountId.value === accountId && activePeer.value?.id === peerId
+  pendingRead = key
+  try {
+    const { data } = await acknowledgePrivateMessage(accountId, peerId, latest.id)
+    if (!current()) return
+    if (data?.ok) readThrough = Math.max(readThrough, mid)
+    else readRetryAt = Date.now() + 5000
+  } catch {
+    // Retry only on a subsequent foreground check, never as a background write.
+    if (current()) readRetryAt = Date.now() + 5000
+  } finally {
+    if (pendingRead === key) pendingRead = ""
+  }
 }
 
 function closePeer(refresh = true) {
+  sync.cancel()
+  clearTimeout(readTimer)
   saveDraft()
   messageRequest++
   emit("conversation-change", null)
@@ -419,28 +508,34 @@ function closePeer(refresh = true) {
   pendingFiles.value = []
   loading.value.messages = false
   error.value = ""
+  syncError.value = ""
   if (refresh) {
     nextTick(() => window.scrollTo(0, listScroll))
     return loadChats()
   }
 }
 
-async function loadMessages({ silent = false } = {}) {
-  if (!selectedAccountId.value || !activePeer.value) return
-  if (loading.value.messages || (silent && pollingMessages)) return
-  if (silent) pollingMessages = true
+async function fetchMessages({ silent, signal }) {
   if (!silent) {
     loading.value.messages = true
-    error.value = ""
+    syncError.value = ""
   }
   const accountId = selectedAccountId.value
   const peerId = activePeer.value.id
   const request = ++messageRequest
-  const stillOpen = () => request === messageRequest && selectedAccountId.value === accountId && activePeer.value?.id === peerId
+  const stillOpen = () => !signal.aborted && request === messageRequest && selectedAccountId.value === accountId && activePeer.value?.id === peerId
   const previousLastMessageId = messages.value.at(-1)?.id
   try {
-    const response = await getAccountPrivateMessages(accountId, peerId)
+    const response = await getAccountPrivateMessages(accountId, peerId, {
+      signal, polling: silent, etag: silent && messageTag,
+    })
     if (!stillOpen()) return
+    syncError.value = ""
+    if (response.status === 304) {
+      queueVisibleRead()
+      return "unchanged"
+    }
+    messageTag = response.headers?.etag || ""
     const list = messageListRef.value
     const nearBottom = !list || list.scrollHeight - list.clientHeight - list.scrollTop < 48
     messages.value = Array.isArray(response.data?.messages) ? response.data.messages : []
@@ -453,17 +548,16 @@ async function loadMessages({ silent = false } = {}) {
     if (!silent) loading.value.messages = false
     await nextTick()
     const nextLastMessageId = messages.value.at(-1)?.id
-    if (stillOpen()) {
-      const incoming = messages.value.findLast(item => item.direction === "incoming")
-      void acknowledgeVisible(accountId, peerId, incoming).catch(() => {})
-    }
     if (stillOpen() && messageListRef.value && (!silent || (nearBottom && previousLastMessageId !== nextLastMessageId))) {
       messageListRef.value.scrollTop = messageListRef.value.scrollHeight
     }
+    if (stillOpen()) queueVisibleRead()
   } catch (requestError) {
-    if (!silent && stillOpen()) error.value = getErrorMessage(requestError, "对话加载失败，请重试")
+    if (stillOpen() && (!silent || !messages.value.length)) {
+      syncError.value = getErrorMessage(requestError, "对话加载失败，请重试")
+    }
+    return "failed"
   } finally {
-    if (silent) pollingMessages = false
     if (!silent && stillOpen()) loading.value.messages = false
   }
 }
@@ -530,30 +624,27 @@ async function generateAiReply() {
   }
 }
 
-function startRealtimeSync() {
-  if (realtimeTimer) clearInterval(realtimeTimer)
-  realtimeTimer = window.setInterval(() => {
-    if (activePeer.value) loadMessages({ silent: true })
-    else loadChats({ silent: true })
-  }, 2500)
-}
-
-function stopRealtimeSync() {
-  if (!realtimeTimer) return
-  clearInterval(realtimeTimer)
-  realtimeTimer = null
-}
-
 defineExpose({ loadChats, loadMessages, closePeer, openNotification })
 
-onMounted(startRealtimeSync)
+onMounted(() => {
+  sync.start()
+  window.addEventListener("focus", queueVisibleRead)
+  document.addEventListener("visibilitychange", queueVisibleRead)
+})
 onBeforeUnmount(() => {
-  stopRealtimeSync()
+  disposed = true
+  sync.stop()
+  clearTimeout(readTimer)
+  window.removeEventListener("focus", queueVisibleRead)
+  document.removeEventListener("visibilitychange", queueVisibleRead)
 })
 
 watch(enabledAccounts, (items) => {
   if (!items.some((item) => Number(item.id) === Number(selectedAccountId.value))) {
     if (activePeer.value) closePeer(false)
+    chatTag = ""
+    syncError.value = ""
+    pushEndpoint.value = ""
     selectedAccountId.value = items[0]?.id || null
     emit("account-change", selectedAccountId.value)
     loading.value.chats = false
@@ -568,7 +659,7 @@ watch(enabledAccounts, (items) => {
 </script>
 
 <style scoped>
-.draft-preview { max-height: 15dvh; overflow: auto; margin-top: 4px; }
+
 .account-inbox {
   padding: 0;
   background: var(--panel);

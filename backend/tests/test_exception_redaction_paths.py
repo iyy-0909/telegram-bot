@@ -2,6 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from auth.tenant import tenant_scope
 from bot import (
     bot_distributor,
     clone_manager,
@@ -19,12 +20,14 @@ class BotDistributorRedactionTests(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(
             id=7,
             name="delivery",
-            token="123456789:AAExampleSecretTokenValue",
+            owner_user_id=1,
+            token="123456789:AAAAAAAAAAAAAAAAAAAAAAAAA",
             enabled=True,
         )
         prepared = {}
 
         with (
+            tenant_scope(1),
             patch.object(bot_distributor, "get_bot", return_value=bot),
             patch.object(
                 bot_distributor,

@@ -1,63 +1,56 @@
 <template>
-  <NotificationPanel :api="notifications">
-    <template #table="{ filteredRows, emptyText, pending, edit, test }">
-      <el-table :data="filteredRows" :empty-text="emptyText" border max-height="560" row-key="account_id">
-        <el-table-column label="Telegram 账号" min-width="170" show-overflow-tooltip>
-          <template #default="{ row }">
-            <strong>{{ row.account_name }}</strong>
-            <div class="account-meta">{{ row.username }} · #{{ row.account_id }}</div>
-          </template>
-        </el-table-column>
-        <el-table-column label="账号状态" width="90" align="center">
-          <template #default="{ row }">
-            <StatusTag :status="row.account_enabled ? 'enabled' : 'disabled'" />
-          </template>
-        </el-table-column>
-        <el-table-column label="推送渠道" width="104">
-          <template #default="{ row }">
-            {{ row.channel }}
-            <div class="account-meta">{{ row.templateLabel }}</div>
-          </template>
-        </el-table-column>
-        <el-table-column label="接收设备 / 主题" min-width="165" show-overflow-tooltip>
-          <template #default="{ row }">
-            <span>{{ row.destination }}</span>
-            <el-tag v-if="row.provider === 'bark' && row.bark_encrypted" type="success" size="small">加密</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="通知" width="86" align="center">
-          <template #default="{ row }">
-            <el-tag :type="row.active ? 'success' : 'info'" size="small">{{ row.state }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="最近测试" min-width="162">
-          <template #default="{ row }">
-            <el-tooltip :disabled="!row.last_test_message" :content="row.last_test_message" placement="top">
-              <span :class="{ failure: row.last_test_status === 'error' }">{{ row.testLabel }}</span>
-            </el-tooltip>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="166" fixed="right" align="center">
-          <template #default="{ row }">
-            <request-button link type="primary" :icon="Setting" :disabled="pending.busy" @click="edit(row)">配置</request-button>
-            <request-button link type="primary" :icon="Promotion" :loading="pending.testing === row.account_id"
-              :disabled="pending.busy || !row.canTest" @click="test(row)">测试</request-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </template>
-  </NotificationPanel>
+  <div v-if="row" class="notification" :class="{ compact }">
+    <div class="notification-line">
+      <el-tag :type="row.active ? 'success' : 'info'" size="small">
+        {{ row.configured ? row.channel + ' · ' : '' }}{{ row.state }}
+      </el-tag>
+      <div class="notification-actions">
+        <request-button link type="primary" :disabled="panel.busy" :aria-label="'配置消息通知 · ' + row.account_name"
+          @click="panel.edit(row)">配置</request-button>
+        <request-button link type="primary" :loading="panel.testing === row.account_id"
+          :disabled="panel.busy || !row.canTest" :aria-label="'测试推送 · ' + row.account_name"
+          @click="panel.test(row)">测试</request-button>
+      </div>
+    </div>
+    <div v-if="row.configured || row.last_test_at" class="notification-meta" :title="details">
+      <span class="destination">{{ destination }}</span>
+      <span v-if="!compact && row.last_test_at" :class="{ failure: failed }">{{ failed ? '测试失败' : '测试成功' }}</span>
+      <span v-else>{{ row.templateLabel }}</span>
+    </div>
+    <div v-if="compact && row.configured" class="notification-meta" :class="{ failure: failed }">最近测试 · {{ row.testLabel }}</div>
+    <div v-if="compact && failed" class="failure">{{ row.last_test_message }}</div>
+  </div>
+  <span v-else>{{ !panel || panel.loading ? "加载中…" : "暂不可用" }}</span>
 </template>
 
 <script setup>
-import { Promotion, Setting } from "@element-plus/icons-vue"
-import NotificationPanel from "../../../frontend-shared/NotificationPanel.vue"
-import { notifications } from "../api/notifications"
-import StatusTag from "./StatusTag.vue"
+import { computed } from "vue"
+
+const props = defineProps({
+  row: Object,
+  panel: Object,
+  compact: Boolean,
+})
+const failed = computed(() => props.row.last_test_status === "error")
+const destination = computed(() => props.row.destination +
+  (props.row.provider === "bark" && props.row.bark_encrypted ? " · 已加密" : ""))
+const details = computed(() => [
+  destination.value, props.row.templateLabel, "最近测试：" + props.row.testLabel, props.row.last_test_message,
+].filter(Boolean).join("\n"))
 </script>
 
 <style scoped>
-.account-meta { color: var(--text-muted); font-size: 12px; }
-.failure { color: var(--el-color-danger); }
-.el-tag { margin-left: 4px; }
+.notification-line, .notification-meta, .notification-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.notification-actions .el-button { margin: 0; }
+.notification-meta { color: var(--text-muted); font-size: 12px; }
+.destination { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notification-meta > :last-child { flex-shrink: 0; }
+.failure { color: var(--el-color-danger); overflow-wrap: anywhere; }
+.compact .notification-actions .el-button { min-height: 40px; padding-inline: 8px; }
+.compact .destination { white-space: normal; overflow-wrap: anywhere; }
 </style>

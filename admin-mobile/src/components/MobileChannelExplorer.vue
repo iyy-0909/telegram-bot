@@ -4,7 +4,7 @@
       <div class="list-heading">
         <div>
           <h1>{{ disabledTab ? '已停用频道' : '频道' }}</h1>
-          <p v-if="!disabledTab">查看投放、任务和搜索机器人收录情况</p>
+          <p v-if="!disabledTab">查看频道状态、运行中任务和收录情况</p>
         </div>
         <request-button v-if="!disabledTab" type="primary" @click="emit('create')">新增</request-button>
       </div>
@@ -28,19 +28,23 @@
           type="button"
           :class="{ active: filter === item.key }"
           :aria-pressed="filter === item.key"
-          @click="filter = item.key"
+          @click="emit('update:filter', item.key)"
         >{{ item.label }}</button>
       </div>
 
+      <div v-if="channels.length" class="list-summary">
+        <span role="status">已加载 {{ channels.length }} / {{ total }} 条</span>
+        <request-button v-if="!disabledTab" plain :disabled="loading" @click="emit('batch-check', channels)">检测已加载的 {{ channels.length }} 条</request-button>
+      </div>
       <div v-if="loading && !listError && !channels.length" class="channel-list-loading" role="status" aria-label="正在加载频道">
         <el-skeleton v-for="index in 5" :key="index" animated :rows="1" />
       </div>
-      <div v-else-if="listError" class="detail-error">
+      <div v-else-if="listError && !channels.length" class="detail-error">
         <el-alert type="error" show-icon :closable="false" :title="listError" />
         <request-button type="primary" :loading="loading" @click="emit('retry-list')">重新加载</request-button>
       </div>
-      <div v-else-if="visibleChannels.length" class="channel-list" aria-label="频道列表">
-        <article v-for="item in visibleChannels" :key="item.id" class="channel-entry">
+      <div v-else-if="channels.length" class="channel-list" :aria-label="disabledTab ? '已停用频道列表' : '我的频道列表'">
+        <article v-for="item in channels" :key="item.id" class="channel-entry">
           <request-button native
             class="channel-row"
             :aria-label="`查看${item.title || item.username || `频道 ${item.id}`}的详情`"
@@ -83,8 +87,18 @@
         :title="keyword.trim() || filter !== 'all' ? '没有匹配的频道' : disabledTab ? '暂无已停用频道' : '还没有频道'"
         :text="keyword.trim() || filter !== 'all' ? '试着清空搜索或切换筛选。' : disabledTab ? '' : '点击新增频道，开始管理投放和收录。'"
       />
-      <div v-if="!disabledTab && !listError && (!loading || channels.length)" class="list-bottom-action">
-        <request-button plain :disabled="loading || disabledTab || !visibleChannels.length" @click="emit('batch-check', visibleChannels)">批量检测 ({{ visibleChannels.length }})</request-button>
+      <div v-if="channels.length" ref="loadTrigger" class="list-end" aria-live="polite">
+        <span v-if="loading">正在加载频道…</span>
+        <template v-else-if="listError">
+          <el-alert type="error" show-icon :closable="false" :title="listError" />
+          <request-button @click="loadMore">重试加载</request-button>
+        </template>
+        <request-button v-else-if="hasMore" plain @click="loadMore">加载更多</request-button>
+        <template v-else-if="channels.length !== total">
+          <span>频道列表有更新</span>
+          <request-button @click="emit('retry-list')">刷新列表</request-button>
+        </template>
+        <span v-else>已加载全部 {{ channels.length }} 条</span>
       </div>
     </template>
 
@@ -130,9 +144,8 @@
               { label: '运行中 ' + runningTasks.length, value: 'running' },
             ]" />
           </div>
-          <div v-if="channel.status !== 'disabled' && (channel.username || channel.chat_id)" class="detail-actions">
-            <request-button v-if="overview?.permissions?.listener_tasks" @click="emit('create-task', 'listener', channel)">新增监听</request-button>
-            <request-button v-if="overview?.permissions?.clone_tasks" @click="emit('create-task', 'clone', channel)">新增克隆</request-button>
+          <div v-if="canCreateTask && channel.status !== 'disabled' && (channel.username || channel.chat_id)" class="detail-actions">
+            <request-button type="primary" @click="emit('create-task', channel)">新增任务</request-button>
           </div>
           <p class="section-note">显示当前频道作为来源或目标的任务；累计发送量为整项任务的记录。</p>
           <div v-if="visibleTasks.length" class="detail-list">
@@ -141,7 +154,7 @@
                 <span class="item-icon" aria-hidden="true">{{ task.type === 'clone' ? '克' : '听' }}</span>
                 <div class="item-text">
                   <strong>{{ task.name }}</strong>
-                  <span>{{ task.type === 'clone' ? '克隆' : '监听' }} #{{ task.id }} · {{ taskRoleText(task) }}</span>
+                  <span>{{ task.type === 'clone' ? '多条克隆' : '监听' }} #{{ task.id }} · {{ taskRoleText(task) }}</span>
                 </div>
                 <StatusPill :status="task.runtime_status || task.status" :label="task.runtime_label || taskStatus(task)" />
               </div>
@@ -157,7 +170,7 @@
           </div>
           <EmptyState v-else-if="!canViewTasks" title="当前账号无权查看任务" text="" />
           <EmptyState v-else-if="taskScope === 'running'" title="该频道暂无运行中的任务" text="" />
-          <EmptyState v-else title="暂无关联任务" text="在监听或克隆任务中选择此频道后，会显示在这里。" />
+          <EmptyState v-else title="暂无关联任务" text="在监听任务或多条克隆中选择此频道后，会显示在这里。" />
           <p v-if="canViewTasks && restrictedTasks" class="permission-note">仅统计有权限查看的任务。</p>
         </section>
 
@@ -229,10 +242,14 @@ import { copyText } from '../../../frontend-shared/clipboard.mjs'
 
 const props = defineProps({
   requestActions: { type: Object, default: () => ({}) },
+  canCreateTask: Boolean,
   disabledTab: Boolean,
   toggleStatus: { type: Function, required: true },
   channels: { type: Array, default: () => [] },
-  items: { type: Array, default: () => [] },
+  filter: { type: String, default: 'all' },
+  total: { type: Number, required: true },
+  hasMore: Boolean,
+  loadMore: { type: Function, required: true },
   keyword: { type: String, default: '' },
   loading: Boolean,
   listError: { type: String, default: '' },
@@ -242,11 +259,24 @@ const props = defineProps({
   overviewError: { type: String, default: '' },
 })
 const rawEmit = defineEmits([
-  'update:keyword', 'open', 'retry', 'retry-list', 'create', 'batch-check', 'edit', 'check',
+  'update:filter', 'update:keyword', 'open', 'retry', 'retry-list', 'create', 'batch-check', 'edit', 'check',
   'submit', 'submissions', 'delete', 'open-task', 'create-task',
 ])
 const emit = useRequestEmit(rawEmit, props)
-const filter = ref('all')
+const loadTrigger = ref(null)
+watch(loadTrigger, (element, _, onCleanup) => {
+  if (!element) return
+  // Only advance on downward scroll, not when the card list is rendered.
+  let lastY = window.scrollY
+  function onScroll() {
+    const down = window.scrollY > lastY
+    lastY = window.scrollY
+    if (!down || props.loading || props.listError || !props.hasMore) return
+    if (element.getBoundingClientRect().top <= window.innerHeight + 100) props.loadMore()
+  }
+  window.addEventListener('scroll', onScroll, { passive: true })
+  onCleanup(() => window.removeEventListener('scroll', onScroll))
+}, { flush: 'post' })
 const filters = [
   { key: 'all', label: '全部' },
   { key: 'collected', label: '已收录' },
@@ -254,16 +284,6 @@ const filters = [
   { key: 'problem', label: '异常' },
 ]
 const channel = computed(() => props.overview?.channel || props.channels.find(item => Number(item.id) === props.selectedId))
-const visibleChannels = computed(() => props.items.filter((item) => {
-  if (filter.value === 'collected') return item.collection_status === '已收录'
-  if (filter.value === 'reviewing') return item.collection_status === '审核中'
-  if (filter.value === 'problem') return item.status === 'error' || Boolean(item.last_error)
-  return true
-}).slice().sort((left, right) => {
-  const leftTime = Date.parse(left.last_content_at || left.updated_at || left.last_check_at || '') || 0
-  const rightTime = Date.parse(right.last_content_at || right.updated_at || right.last_check_at || '') || 0
-  return rightTime - leftTime || Number(right.id) - Number(left.id)
-}))
 const taskScope = ref('all')
 const taskSection = ref(null)
 const runningTasks = computed(() => runningChannelTasks(props.overview))
@@ -367,7 +387,13 @@ function recordTag(record) {
 .collection-labels { font-size: 12px; color: var(--muted); }
 .channel-row-bottom > span:first-child { min-width: 0; }
 .channel-chevron { flex: 0 0 auto; color: var(--soft); }
-.list-bottom-action { padding: 16px; }
+.list-summary, .list-end { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.list-summary { justify-content: space-between; flex-wrap: wrap; padding: 0 16px 8px; }
+/* Keep the viewport on the rows being read when cards are appended. */
+:global(html:has(.channel-explorer .list-end)) { overflow-anchor: none; }
+.list-end { justify-content: center; min-height: 72px; padding: 16px; }
+.list-end :deep(.el-alert) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.list-summary :deep(.el-button), .list-end :deep(.el-button) { min-height: 40px; }
 .detail-loading, .detail-error { padding: 24px 18px; }
 .detail-error :deep(.el-button) { margin-top: 14px; }
 .detail-hero { display: flex; flex-direction: column; align-items: center; padding: 28px 16px 20px; text-align: center; }

@@ -132,3 +132,43 @@ test("手选临时文件可追加纯文字常用语，仍使用单文件上传�
   assert.equal(posts[0].body.get("caption"), "说明")
   assert.equal(inbox.pendingFiles.value.length, 0)
 })
+
+test("可见消息才确认，重复滚动、出站消息和并发刷新不会重复已读", async () => {
+  let release
+  const { inbox, posts } = await conversation(() => new Promise(done => { release = done }))
+  const incoming = { ...message(6), direction: "incoming" }
+  inbox.messages.value = [incoming, message(7)]
+  const rect = { left: 5, right: 305, top: 200, bottom: 260 }
+  const bubble = { getBoundingClientRect: () => rect, contains: item => item === bubble }
+  inbox.messageListRef.value = {
+    getBoundingClientRect: () => ({ top: 50, bottom: 500 }),
+    querySelector: () => bubble,
+  }
+  const doc = { visibilityState: "hidden", hasFocus: () => true, elementFromPoint: () => bubble }
+  globalThis.document = doc
+  window.innerHeight = 600
+  try {
+    await inbox.acknowledgeVisible()
+    doc.visibilityState = "visible"
+    rect.top = 520
+    await inbox.acknowledgeVisible()
+    rect.top = 200
+    doc.hasFocus = () => false
+    await inbox.acknowledgeVisible()
+    assert.equal(posts.length, 0)
+    doc.hasFocus = () => true
+    const first = inbox.acknowledgeVisible()
+    await inbox.acknowledgeVisible()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(posts, [{ url: "/api/accounts/1/private-chats/7/read", body: { message_id: 6 } }])
+    release({ ok: true })
+    await first
+    await inbox.acknowledgeVisible()
+    inbox.messages.value = [incoming, message(8)]
+    await inbox.acknowledgeVisible()
+    assert.equal(posts.length, 1)
+  } finally {
+    delete globalThis.document
+    delete window.innerHeight
+  }
+})

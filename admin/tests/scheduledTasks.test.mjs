@@ -74,6 +74,7 @@ test("clone schedules preserve account, target order and album default without m
   const draft = cloneDraft(null, [{ id: 20 }, { id: 21, is_default: true }])
   assert.equal(draft.clone.account_id, 21)
   assert.equal(draft.clone.filter_qr_code, false)
+  assert.equal(draft.clone.filter_chat_screenshot, false)
   draft.channelIds.push(8, 7, 6)
   draft.clone.source_url = " https://t.me/c/123/456?single "
   draft.clone.ai_rewrite_enabled = true
@@ -124,5 +125,29 @@ test("both scheduled post types convert units, discard inactive fields and suppo
     assert.equal(edited.intervalValue, "3")
     assert.equal(schedulePayload({ ...edited, intervalUnit: 1440 }).interval_minutes, 4320)
     assert.equal("interval_minutes" in schedulePayload({ ...draft, repeat: "daily" }), false)
+  }
+})
+
+test("only a one-off clone can opt in to sending immediately without stale times", async () => {
+  const { cloneDraft, sendsImmediately } = await import("../../frontend-shared/scheduledTasks.mjs")
+  const draft = cloneDraft(null, [{ id: 1 }])
+  draft.channelIds = [11, 12]
+  draft.clone.source_url = "https://t.me/example/123"
+  assert.equal(sendsImmediately(draft), false)
+  Object.assign(draft, { send_now: true, enabled: false, end_time: "08:15", send_time: "09:00" })
+  const payload = schedulePayload(draft)
+  assert.equal(payload.send_now, true)
+  assert.equal(payload.enabled, true)
+  assert.equal(payload.end_time, null)
+  assert.ok(!("schedule_date" in payload || "send_time" in payload || "interval_minutes" in payload))
+  assert.equal(nextSchedule(draft), "")
+  assert.deepEqual(payload.clone.additional_channel_ids, [12])
+  assert.equal(draft.enabled, false)
+  assert.equal(sendsImmediately(cloneDraft({ ...payload, status: "completed" }, [])), false)
+  for (const other of [{ ...draft, repeat: "interval" }, { ...draft, repeat: "daily" },
+    { ...scheduleDraft(), send_now: true }]) {
+    assert.equal(sendsImmediately(other), false)
+    assert.equal(schedulePayload(other).send_now, undefined)
+    assert.ok(schedulePayload(other).send_time)
   }
 })

@@ -1,13 +1,13 @@
 <template>
-  <div class="page">
+  <div ref="listTop" class="page">
     <ManagedChannelSyncDialog ref="managedSync" v-model:visible="managedSyncVisible" :request-actions="{ changed: refreshManagedChannels }" />
     <el-tabs v-model="currentTab" class="channel-tabs">
       <el-tab-pane v-for="tab in channelTabs" :key="tab.name" :name="tab.name" :label="tab.label">
-        <div v-if="currentTab === tab.name" class="toolbar">
-          <div class="actions">
+        <div v-if="currentTab === tab.name" class="channel-tools">
+          <div class="channel-query">
             <el-input
               v-model="filters.keyword"
-              placeholder="搜索名称 / 用户名或链接 / ID / 备注"
+              placeholder="搜索名称、用户名、链接、ID 或备注"
               :aria-label="disabledTab ? '搜索已停用频道' : '搜索我的频道'"
               clearable
             >
@@ -15,11 +15,33 @@
                 <el-icon><Search /></el-icon>
               </template>
             </el-input>
+            <el-button :icon="Filter" :aria-expanded="showFilters" :aria-controls="'channel-filters-' + tab.name"
+              :type="filterCount ? 'primary' : 'default'" plain @click="showFilters = !showFilters">
+              {{ showFilters ? '收起筛选' : '更多筛选' }}{{ filterCount ? ' (' + filterCount + ')' : '' }}
+            </el-button>
+            <el-button v-if="filterCount || filters.keyword" link type="primary" @click="resetFilters">重置筛选</el-button>
+          </div>
+          <div class="channel-operations">
+            <request-button @click="refreshManagedChannels">
+              <el-icon><Refresh /></el-icon>
+              刷新
+            </request-button>
+            <request-button v-if="!disabledTab" :disabled="loading || !filteredChannels.length" @click="batchCheck">
+              <el-icon><Connection /></el-icon>
+              检测本页 ({{ filteredChannels.length }})
+            </request-button>
+            <request-button v-if="!disabledTab" @click="openManagedSync">同步账号频道</request-button>
+            <request-button v-if="!disabledTab" type="primary" @click="openCreate">
+              <el-icon><Plus /></el-icon>
+              新增频道
+            </request-button>
+          </div>
+          <div v-show="showFilters" :id="'channel-filters-' + tab.name" class="channel-advanced" role="group" aria-label="更多筛选条件">
             <el-select
               v-model="filters.group_name"
               clearable
               filterable
-              placeholder="分组"
+              placeholder="分组" aria-label="筛选分组"
               class="status-filter"
             >
               <el-option
@@ -29,7 +51,7 @@
                 :value="group"
               />
             </el-select>
-            <el-select v-if="!disabledTab" v-model="filters.status" clearable placeholder="状态" class="status-filter">
+            <el-select v-if="!disabledTab" v-model="filters.status" clearable placeholder="状态" aria-label="筛选状态" class="status-filter">
               <el-option label="正常" value="enabled" />
               <el-option label="待检测" value="pending" />
               <el-option label="异常" value="error" />
@@ -37,104 +59,42 @@
             <el-select
               v-model="filters.collection_status"
               clearable
-              placeholder="收录状态"
+              placeholder="收录状态" aria-label="筛选收录状态"
               class="status-filter"
             >
               <el-option v-for="label in ['已收录', '审核中', '未收录']" :key="label" :label="label" :value="label" />
             </el-select>
-            <el-select v-model="filters.managed_account_id" clearable filterable placeholder="管理账号" aria-label="筛选管理账号" class="status-filter">
-              <el-option v-for="account in managedAccounts" :key="account.id" :label="account.name" :value="account.id" />
+            <el-select v-model="filters.managed_account_id" clearable filterable placeholder="管理账号" aria-label="筛选管理账号" :loading="accountsLoading" @visible-change="visible => visible && ensureAccounts()" class="status-filter">
+              <el-option v-for="account in accounts" :key="account.id" :label="account.name" :value="account.id" />
             </el-select>
             <el-select v-model="filters.managed_role" clearable placeholder="账号身份" aria-label="筛选账号身份" class="status-filter">
               <el-option label="创建者" value="creator" />
               <el-option label="管理员" value="administrator" />
             </el-select>
-            <request-button @click="refreshManagedChannels">
-              <el-icon><Refresh /></el-icon>
-              刷新
-            </request-button>
-            <request-button @click="resetFilters">重置筛选</request-button>
-            <request-button v-if="!disabledTab" :disabled="loading || !filteredChannels.length" @click="batchCheck">
-              <el-icon><Connection /></el-icon>
-              批量检测 ({{ filteredChannels.length }})
-            </request-button>
-            <request-button v-if="!disabledTab" @click="openManagedSync">同步账号频道</request-button>
-            <request-button v-if="!disabledTab" type="primary" @click="openCreate">
-              <el-icon><Plus /></el-icon>
-              新增频道
-            </request-button>
           </div>
         </div>
 
         <section v-if="currentTab === tab.name" class="channel-results">
           <el-alert v-if="loadError" :title="loadError" type="error" show-icon :closable="false" class="channel-feedback" />
-          <div v-loading="loading" class="channel-card-list" :aria-label="disabledTab ? '已停用频道列表' : '我的频道列表'">
-            <el-empty v-if="!loading && !loadError && !filteredChannels.length" :description="emptyChannelText" />
-            <article v-for="row in filteredChannels" :key="row.id" class="channel-card">
-              <header class="channel-card__header">
-                <div class="channel-card__identity">
-                  <h3>{{ row.title || '未命名频道' }}</h3>
-                  <CopyText v-if="row.username" :value="row.username" :text="row.username" tone="primary" />
-                  <span v-else class="muted">未设置 username</span>
-                </div>
-                <el-tag :type="collectionStatusType(row.collection_status)">{{ row.collection_status || '未收录' }}</el-tag>
-              </header>
-              <div class="channel-card__summary">
-                <span>成员数 <strong>{{ memberCountText(row) }}</strong></span>
-                <span :class="['channel-state', row.status]">{{ channelLabels[row.status] || channelLabels.unknown }}</span>
-                <el-tooltip :content="activityDescription(row)" placement="top">
-                  <span tabindex="0" :class="{ 'stale-content': row.update_status === 'error' }">
-                    {{ activityLabels[row.update_status] || activityLabels.unknown }}
-                  </span>
-                </el-tooltip>
-                <ChannelTaskLink :channel="row" :open="() => openChannelSubmissionStatus(row, 'running')" />
+          <ChannelListTable
+            :rows="filteredChannels" :page="paging.page" :loading="loading" :narrow="isNarrow"
+            :label="disabledTab ? '已停用频道列表' : '我的频道列表'"
+            :empty-text="loadError || emptyChannelText" :bot-name="botUsername" :format-time="formatDateTime"
+            :collection-type="collectionStatusType" :open-tasks="row => openChannelSubmissionStatus(row, 'running')"
+          >
+            <template #actions="{ row }">
+              <div class="channel-actions">
+                <request-button v-if="disabledTab" native @click="toggle(row)">启用</request-button>
+                <request-button v-else native @click="openChannelSubmit(row)">提交</request-button>
+                <request-button native @click="openChannelSubmissionStatus(row)">查看</request-button>
+                <request-button native @click="openEdit(row)">编辑</request-button>
+                <request-button native :loading="checkingId === row.id" @click="check(row)">检测</request-button>
+                <request-button v-if="!disabledTab" native @click="toggle(row)">停用</request-button>
+                <request-button native class="danger" @click="remove(row)">删除</request-button>
               </div>
-              <div v-if="row.collected_bots?.length" class="channel-card__collections">
-                <div class="channel-card__pair channel-card__label">
-                  <span>收录机器人 ID</span><span>提交账号</span>
-                </div>
-                <div v-for="record in row.collected_bots" :key="record.search_bot_id" class="channel-card__pair">
-                  <CopyText :value="record.username ? botIdentifier(record) : record.search_bot_id" :text="botIdentifier(record)" tone="primary" />
-                  <CopyText v-if="submitterIdentifier(record)" :value="submitterIdentifier(record)" tone="primary" />
-                  <span v-else class="muted">{{ missingSubmitterLabel(record) }}</span>
-                </div>
-              </div>
-              <div class="channel-card__details">
-                <div class="channel-card__field channel-card__accounts">
-                  <span class="channel-card__label">管理账号 / 身份</span>
-                  <ChannelAccountRoles :members="row.managed_accounts" :status="row.managed_accounts_status" />
-                </div>
-                <div class="channel-card__field">
-                  <span class="channel-card__label">创建人</span>
-                  <CopyText v-if="row.can_view_creator && row.creator_username" :value="row.creator_username" :text="row.creator_username" tone="primary" />
-                  <span v-else class="muted">-</span>
-                </div>
-                <div class="channel-card__field">
-                  <span class="channel-card__label">分组</span><span>{{ row.group_name || '-' }}</span>
-                </div>
-                <div class="channel-card__field">
-                  <span class="channel-card__label">分发机器人</span>
-                  <CopyText v-if="botUsername(row)" :value="botUsername(row)" :text="botUsername(row)" tone="primary" />
-                  <span v-else class="muted">-</span>
-                </div>
-                <div class="channel-card__field">
-                  <span class="channel-card__label">投放状态</span><span>{{ row.delivery_status || '-' }}</span>
-                </div>
-                <div v-if="row.remark" class="channel-card__field channel-card__remark">
-                  <span class="channel-card__label">备注</span><span>{{ row.remark }}</span>
-                </div>
-              </div>
-              <footer class="channel-card__actions">
-                <request-button v-if="disabledTab" size="small" type="primary" @click="toggle(row)">启用</request-button>
-                <request-button v-else size="small" type="primary" @click="openChannelSubmit(row)">提交</request-button>
-                <request-button size="small" type="info" plain @click="openChannelSubmissionStatus(row)">查看</request-button>
-                <request-button size="small" @click="openEdit(row)"><el-icon><Edit /></el-icon>编辑</request-button>
-                <request-button size="small" :loading="checkingId === row.id" @click="check(row)"><el-icon><Connection /></el-icon>检测</request-button>
-                <request-button v-if="!disabledTab" size="small" @click="toggle(row)">停用</request-button>
-                <request-button size="small" type="danger" plain @click="remove(row)"><el-icon><Delete /></el-icon>删除</request-button>
-              </footer>
-            </article>
-          </div>
+            </template>
+          </ChannelListTable>
+          <ChannelPager v-bind="paging" :loading="loading" :change="changePage" />
         </section>
       </el-tab-pane>
 
@@ -157,7 +117,6 @@
               filterable
               placeholder="分组"
               class="status-filter"
-              @change="loadCloneChannels"
             >
               <el-option
                 v-for="group in cloneGroupOptions"
@@ -179,7 +138,7 @@
 
         <el-card class="table-card">
           <el-table
-            :data="filteredCloneChannels"
+            :data="visibleClonePage"
             v-loading="cloneLoading"
             border
             stripe
@@ -212,14 +171,16 @@
             </el-table-column>
           </el-table>
         </el-card>
+        <ChannelPager v-bind="clonePager" :loading="cloneLoading" />
       </el-tab-pane>
 
       <el-tab-pane label="机器人收录" name="collections">
-        <SearchBotCollectionTable ref="collectionRef" @register="openChannelSubmit" @edit-record="openChannelSubmissionEdit" />
+        <SearchBotCollectionTable v-if="currentTab === 'collections'" ref="collectionRef" @register="openChannelSubmit" @edit-record="openChannelSubmissionEdit" />
       </el-tab-pane>
 
       <el-tab-pane label="搜索机器人" name="search-bots">
         <SearchBotPanel
+          v-if="currentTab === 'search-bots' || showSearchTools"
           ref="searchBotPanelRef"
           :accounts="accounts"
           :accounts-loading="accountsLoading"
@@ -264,10 +225,8 @@
               { label: '全部 ' + overview.tasks.length, value: 'all' },
               { label: '运行中 ' + runningTasks.length, value: 'running' },
             ]" />
-            <template v-if="submissionStatusChannel.status !== 'disabled'">
-              <request-button v-if="overview.permissions.listener_tasks" type="primary" plain @click="createForChannel('listener')">新增监听</request-button>
-              <request-button v-if="overview.permissions.clone_tasks" type="primary" plain @click="createForChannel('clone')">新增克隆</request-button>
-            </template>
+            <request-button v-if="canCreateTask && submissionStatusChannel.status !== 'disabled'"
+              type="primary" plain @click="createForChannel">新增任务</request-button>
           </div>
           <p v-if="!overview.permissions.clone_tasks || !overview.permissions.listener_tasks" class="task-permissions">
             {{ overview.permissions.clone_tasks || overview.permissions.listener_tasks ? '仅统计有权限查看的任务' : '当前账号无权查看任务' }}
@@ -277,7 +236,7 @@
             <el-table-column label="任务" :min-width="isNarrow ? 118 : 164" :show-overflow-tooltip="!isNarrow">
               <template #default="{ row }">
                 <div :class="{ 'task-compact': isNarrow }">
-                  {{ row.type === "clone" ? "克隆" : "监听" }} #{{ row.id }} · {{ row.name }}
+                  {{ row.type === "clone" ? "多条克隆" : "监听" }} #{{ row.id }} · {{ row.name }}
                   <template v-if="isNarrow">
                     <span>{{ taskRoleText(row) }} · 已发 {{ row.sent_count }} 条</span>
                     <span>{{ row.bot_name || (row.bot_id ? '#' + row.bot_id : '按频道绑定') }}</span>
@@ -412,7 +371,7 @@
           <el-input v-model="form.group_name" class="description-field" placeholder="例如：北京" />
         </el-descriptions-item>
         <el-descriptions-item label="绑定 Bot">
-          <BotSelect v-model="form.bot_id" :bots="props.bots" class="description-field" placeholder="选择用于分发和检测的 Bot" />
+          <BotSelect v-model="form.bot_id" :bots="bots" class="description-field" placeholder="选择用于分发和检测的 Bot" />
         </el-descriptions-item>
         <el-descriptions-item label="最后检测">{{ formatDateTime(editing?.last_check_at) }}</el-descriptions-item>
         <el-descriptions-item label="投放状态">
@@ -549,15 +508,16 @@
 
 <script setup>
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
-import { activityLabels, botIdentifier, channelLabels, channelsForTab, collectionSearchValues, memberCountText, missingSubmitterLabel, runningChannelTasks, submitterIdentifier, taskRoleText } from '../../../frontend-shared/channelCard.mjs'
-import ChannelTaskLink from '../../../frontend-shared/ChannelTaskLink.vue'
+import { runningChannelTasks, taskRoleText } from '../../../frontend-shared/channelCard.mjs'
+import ChannelListTable from '../../../frontend-shared/ChannelListTable.vue'
 
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue"
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import {
   Connection,
   Delete,
   Edit,
+  Filter,
   Plus,
   Refresh,
   Search,
@@ -570,15 +530,16 @@ import {
   deleteCloneChannel,
   deleteMyChannel,
   getCloneChannels,
-  getMyChannels,
+  getChannelPage,
+  getMyChannel,
   getChannelOverview,
-  getManagedChannelDiscovery,
   getSearchBotSubmissions,
   updateCloneChannel,
   updateMyChannel,
 } from "../api/myChannels"
+import { getBotOptions } from "../api/bots"
+import { getAccountOptions } from "../api/accounts"
 import BotSelect from "./BotSelect.vue"
-import ChannelAccountRoles from "./ChannelAccountRoles.vue"
 import ManagedChannelSyncDialog from "./ManagedChannelSyncDialog.vue"
 import CopyText from "./CopyText.vue"
 import StatusTag from "./StatusTag.vue"
@@ -586,26 +547,47 @@ import SearchBotPanel from "./SearchBotPanel.vue"
 import SearchBotCollectionTable from "./SearchBotCollectionTable.vue"
 import { searchRows } from "../utils/search"
 
+import { getAuthGeneration } from "../authSession"
+import { useChannelPages } from "../../../frontend-shared/useChannelPages.mjs"
+import { useLocalPages } from "../../../frontend-shared/useLocalPages.mjs"
+import ChannelPager from "../../../frontend-shared/ChannelPager.vue"
+
 const props = defineProps({
+  ownerId: { type: Number, required: true },
   initialChannelId: Number,
+  canCreateTask: Boolean,
   requestActions: { type: Object, default: () => ({}) },
-  bots: {
-    type: Array,
-    default: () => [],
-  },
-  accounts: {
-    type: Array,
-    default: () => [],
-  },
-  accountsLoading: {
-    type: Boolean,
-    default: false,
-  },
+  cache: { type: Object, required: true },
   activeTab: {
     type: String,
     default: "targets",
   },
 })
+
+const accounts = ref([])
+const bots = ref([])
+const accountsLoading = ref(false)
+const channelOwner = () => props.ownerId && props.ownerId + ":" + getAuthGeneration()
+
+async function loadOptions(kind, fetch, target) {
+  const owner = channelOwner()
+  const data = await props.cache.read(owner, { options: kind }, fetch)
+  if (owner !== channelOwner()) return false
+  target.value = Array.isArray(data) ? data : data.items || []
+  return true
+}
+
+async function ensureAccounts() {
+  accountsLoading.value = true
+  try {
+    return await loadOptions("accounts", getAccountOptions, accounts)
+  } catch (error) {
+    ElMessage.error(readError(error, "加载管理账号失败，请重试"))
+    return false
+  } finally {
+    accountsLoading.value = false
+  }
+}
 
 const rawEmit = defineEmits(["update:active-tab", "create-task", "open-task"])
 const emit = useRequestEmit(rawEmit, props)
@@ -613,8 +595,7 @@ const currentTab = computed({
   get: () => props.activeTab,
   set: (value) => emit("update:active-tab", value),
 })
-const channels = ref([])
-const managedAccounts = ref([])
+const showSearchTools = ref(false)
 const managedSyncVisible = ref(false)
 const managedSync = ref(null)
 function openManagedSync() {
@@ -626,8 +607,6 @@ const dialogVisible = ref(false)
 const cloneDialogVisible = ref(false)
 const editing = ref(null)
 const cloneEditing = ref(null)
-const loading = ref(false)
-const loadError = ref("")
 const isNarrow = ref(window.innerWidth < 768)
 const editReviewLoading = ref(false)
 const editReviewError = ref("")
@@ -657,25 +636,11 @@ const channelTabs = [
   { name: "disabled", label: "已停用" },
 ]
 const disabledTab = computed(() => currentTab.value === "disabled")
-const tabChannels = computed(() => channelsForTab(channels.value, disabledTab.value))
-const filteredChannels = computed(() => {
-  const { keyword, group_name, status, collection_status, managed_account_id, managed_role } = filters.value
-  const matches = tabChannels.value.filter(row =>
-    (!group_name || row.group_name?.trim() === group_name) &&
-    (!status || row.status === status) &&
-    (!collection_status || row.collection_status === collection_status) &&
-    ((!managed_account_id && !managed_role) || row.managed_accounts?.some(member =>
-      (!managed_account_id || member.account_id === managed_account_id) &&
-      (!managed_role || member.role === managed_role),
-    )),
-  )
-  return searchRows(matches, keyword, "channels", row => [botUsername(row), ...collectionSearchValues(row)])
-})
 const emptyChannelText = computed(() => {
   if (Object.values(filters.value).some(Boolean)) return "没有匹配的频道，请调整或重置筛选。"
   return disabledTab.value ? "暂无已停用频道" : "暂无频道，请点击“新增频道”添加你的目标频道。"
 })
-const filteredCloneChannels = computed(() => searchRows(cloneChannels.value, cloneFilters.keyword, ['id', 'title', 'username', 'channel_link', 'group_name', 'channel_type', 'remark']))
+const filteredCloneChannels = computed(() => searchRows(cloneChannels.value.filter(row => !cloneFilters.group_name || row.group_name === cloneFilters.group_name), cloneFilters.keyword, ['id', 'title', 'username', 'channel_link', 'group_name', 'channel_type', 'remark']))
 const detailTab = ref("submissions")
 const overview = ref(null)
 const taskLoadError = ref("")
@@ -702,8 +667,11 @@ const emptyFilters = () => ({
   status: "",
   collection_status: "",
 })
+const showFilters = ref(false)
 const tabFilters = reactive({ targets: emptyFilters(), disabled: emptyFilters() })
 const filters = computed(() => disabledTab.value ? tabFilters.disabled : tabFilters.targets)
+const filterCount = computed(() => Object.entries(filters.value)
+  .filter(([key, value]) => key !== "keyword" && value).length)
 const cloneFilters = reactive({
   keyword: "",
   group_name: "",
@@ -711,26 +679,43 @@ const cloneFilters = reactive({
 const form = reactive(emptyForm())
 const cloneForm = reactive(emptyCloneForm())
 
-const groupOptions = computed(() => uniqueGroups(tabChannels.value))
+const { rows: channels, groups: groupOptions, loading, error: loadError, paging, change, refresh: load } = useChannelPages({
+  view: () => ["targets", "disabled"].includes(currentTab.value) ? currentTab.value : null,
+  scope: channelOwner,
+  cache: props.cache,
+  filters: () => filters.value,
+  fetchPage: getChannelPage,
+  describeError: error => readError(error, "加载频道失败，请点击刷新重试"),
+})
+const filteredChannels = channels
+const refreshManagedChannels = load
 const cloneGroupOptions = computed(() => uniqueGroups(cloneChannels.value))
+const { pageRows: visibleClonePage, pager: clonePager } = useLocalPages(filteredCloneChannels)
+const listTop = ref(null)
+function changePage(page, size) {
+  listTop.value?.scrollIntoView({ block: "start" })
+  return change(page, size)
+}
+
+let clonePending
+let cloneLoadedAt = -Infinity
+watch(currentTab, tab => {
+  showSearchTools.value = false
+  showFilters.value = false
+  if (tab === "search-bots") ensureAccounts()
+  if (tab === "sources" && performance.now() - cloneLoadedAt > 30000) loadCloneChannels()
+}, { immediate: true })
 
 onMounted(async () => {
-  await Promise.all([refreshManagedChannels(), loadCloneChannels()])
-  if (!props.initialChannelId || loadError.value && !channels.value.length) return
-  const row = channels.value.find(channel => channel.id === props.initialChannelId)
-  if (!row) return ElMessage.warning("频道不存在或已无权查看")
-  await openEdit(row)
-})
-
-async function refreshManagedChannels() {
-  await load()
+  if (!props.initialChannelId) return
   try {
-    const { data } = await getManagedChannelDiscovery()
-    managedAccounts.value = data.accounts || []
+    const { data } = await getMyChannel(props.initialChannelId)
+    if (!data.item) return ElMessage.warning("频道不存在或已无权查看")
+    await openEdit(data.item)
   } catch (error) {
-    loadError.value ||= readError(error, "管理账号加载失败，请重试")
+    ElMessage.error(readError(error, "加载频道失败，请重试"))
   }
-}
+})
 
 function resetFilters() {
   Object.assign(filters.value, emptyFilters())
@@ -770,35 +755,30 @@ function uniqueGroups(list) {
   )).sort((a, b) => a.localeCompare(b, "zh-Hans-CN"))
 }
 
-let channelRequest = 0
-async function load() {
-  const request = ++channelRequest
-  loading.value = true
-  loadError.value = ""
-  try {
-    const res = await getMyChannels()
-    if (request !== channelRequest) return
-    channels.value = res.data.items || []
-  } catch (error) {
-    if (request !== channelRequest) return
-    if (error.response?.status === 403) channels.value = []
-    loadError.value = readError(error, "加载频道失败，请点击刷新重试")
-  } finally {
-    if (request === channelRequest) loading.value = false
-  }
-}
-
-async function loadCloneChannels() {
+function loadCloneChannels() {
+  if (clonePending) return clonePending
   cloneLoading.value = true
-  try {
-    const res = await getCloneChannels({ ...cloneFilters, keyword: "" })
-    cloneChannels.value = res.data.items || []
-  } finally {
+  clonePending = getCloneChannels().then(({ data }) => {
+    cloneChannels.value = data.items || []
+    cloneLoadedAt = performance.now()
+  }).catch(error => {
+    ElMessage.error(readError(error, "加载克隆频道失败，请刷新重试"))
+  }).finally(() => {
+    clonePending = null
     cloneLoading.value = false
-  }
+  })
+  return clonePending
 }
 
-function openChannelSubmit(row, bot = null) {
+async function ensureSearchTools() {
+  if (!await ensureAccounts()) throw new Error("管理账号未加载")
+  if (searchBotPanelRef.value) return
+  showSearchTools.value = true
+  await nextTick()
+}
+
+async function openChannelSubmit(row, bot = null) {
+  await ensureSearchTools()
   if (!searchBotPanelRef.value) {
     ElMessage.error("提交功能初始化失败，请刷新页面后重试")
     return
@@ -846,12 +826,11 @@ async function loadDetailTab(tab) {
   }
 }
 
-function createForChannel(type) {
+function createForChannel() {
   const row = submissionStatusChannel.value
   const target = row.username || row.chat_id
   if (!target) return ElMessage.warning("请先完善频道用户名或 chat_id")
-  submissionStatusDialogVisible.value = false
-  return emit("create-task", type, target)
+  return emit("create-task", row)
 }
 
 function submitFromStatusDialog() {
@@ -865,7 +844,8 @@ function submitFromStatusDialog() {
   return openChannelSubmit(channel)
 }
 
-function openChannelSubmissionEdit(row) {
+async function openChannelSubmissionEdit(row) {
+  await ensureSearchTools()
   if (!searchBotPanelRef.value) {
     ElMessage.error("状态更新功能初始化失败，请刷新页面后重试")
     return
@@ -874,7 +854,8 @@ function openChannelSubmissionEdit(row) {
   searchBotPanelRef.value.openSubmissionEdit(row)
 }
 
-function openChannelPermissionEdit(row) {
+async function openChannelPermissionEdit(row) {
+  await ensureSearchTools()
   if (!searchBotPanelRef.value) {
     ElMessage.error("权限调整功能初始化失败，请刷新页面后重试")
     return
@@ -989,14 +970,25 @@ function submissionStatusType(status) {
   return "info"
 }
 
-function openCreate() {
+async function openCreate() {
+  if (!await loadOptions("bots", getBotOptions, bots)) return
   editReviewRequest += 1
   editing.value = null
   Object.assign(form, emptyForm())
   dialogVisible.value = true
 }
 
-function openEdit(row) {
+async function openEdit(row) {
+  const owner = channelOwner()
+  const [ready, response] = await Promise.all([
+    loadOptions("bots", getBotOptions, bots),
+    Object.hasOwn(row, "tags") ? null : getMyChannel(row.id),
+  ])
+  if (!ready || owner !== channelOwner()) return
+  if (response) {
+    if (response.data.item?.id !== row.id) return ElMessage.warning("频道不存在或已无权查看")
+    row = { ...response.data.item, collection_status: row.collection_status }
+  }
   editing.value = row
   editReviewError.value = ""
   Object.assign(form, {
@@ -1030,11 +1022,6 @@ async function loadEditReviews(channelId) {
   } finally {
     if (request === editReviewRequest) editReviewLoading.value = false
   }
-}
-
-function activityDescription(row) {
-  if (!row.last_content_at) return "尚未获取内容时间，请使用可访问频道的在线用户号进行检测"
-  return `${row.update_status === 'error' ? '超过 5 天未更新；' : ''}上次更新：${formatDateTime(row.last_content_at)}`
 }
 
 function formatUtcDateTime(value) {
@@ -1193,7 +1180,7 @@ async function remove(row) {
 
 async function removeClone(row) {
   await ElMessageBox.confirm(
-    "确定删除这个克隆频道？已有克隆任务里的源频道字段不会被删除。",
+    "确定删除这个克隆频道？已有多条克隆里的源频道字段不会被删除。",
     "确认删除",
     { type: "warning" },
   )
@@ -1218,7 +1205,7 @@ function botUsername(rowOrBotId) {
     if (match) return `@${match[1]}`
   }
 
-  const bot = props.bots.find((item) => Number(item.id) === Number(botId))
+  const bot = bots.value.find((item) => Number(item.id) === Number(botId))
 
   if (!bot) {
     return row?.bot_name || (botId ? `#${botId}` : "")
@@ -1304,7 +1291,6 @@ function readError(error, fallback) {
 .task-compact { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 4px; overflow-wrap: anywhere; white-space: normal; }
 .task-compact > span { max-width: 100%; }
 .submission-dialog-heading strong { overflow-wrap: anywhere; }
-.channel-card__summary :deep(.channel-task-link) { margin-left: auto; }
 .page {
   display: flex;
   flex-direction: column;
@@ -1345,35 +1331,47 @@ function readError(error, fallback) {
   border: 1px solid #e5e7eb;
 }
 
-.channel-results { margin-top: 14px; }
-.channel-card-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 480px), 1fr)); gap: 12px; min-height: 120px; }
-.channel-card-list > .el-empty { grid-column: 1 / -1; }
-.channel-card { display: flex; flex-direction: column; min-width: 0; padding: 16px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); }
-.channel-card__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.channel-card__header > .el-tag { flex: none; }
-.channel-card__identity { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
-.channel-card__identity h3 { margin: 0; color: var(--el-text-color-primary); font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
-.channel-card :deep(.copy-text) { justify-self: start; min-width: 0; font-size: 14px; line-height: 1.45; padding: 2px 0; border: 0; border-radius: 3px; }
-.channel-card :deep(.copy-text--primary) { color: var(--el-color-primary-dark-2); }
-.channel-card :deep(.copy-text span) { white-space: normal; overflow-wrap: anywhere; }
-.channel-card__summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-top: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--el-border-color-lighter); font-size: 13px; color: var(--el-text-color-regular); }
-.channel-card__summary strong { margin-left: 4px; font-size: 15px; color: var(--el-text-color-primary); font-variant-numeric: tabular-nums; }
-.channel-state::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; background: var(--el-color-info); border-radius: 50%; }
-.channel-state.enabled::before { background: var(--el-color-success); }
-.channel-state.error::before { background: var(--el-color-danger); }
-.channel-state.error, .stale-content { color: var(--el-color-danger-dark-2); }
-.channel-card__collections { display: grid; gap: 4px; padding: 12px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
-.channel-card__pair, .channel-card__details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
-.channel-card__pair { align-items: center; }
-.channel-card__details { row-gap: 10px; padding: 12px 0; }
-.channel-card__field { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 4px; min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
-.channel-card__label { color: var(--el-text-color-regular); font-size: 13px; }
-.channel-card__accounts { grid-column: 1 / -1; }
-.channel-card__remark { grid-column: 1 / -1; }
-.muted { color: var(--el-text-color-placeholder); }
-.channel-card__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
-.channel-card__actions :deep(.el-button) { margin: 0; min-height: 28px; }
-.channel-card__actions :deep(.el-button--danger) { margin-left: auto; }
+.channel-tools, .channel-query, .channel-operations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.channel-tools { justify-content: space-between; row-gap: 12px; }
+.channel-tools :deep(.el-button) { margin: 0; }
+.channel-query { flex: 1 1 400px; }
+.channel-query .el-input { flex: 1 1 200px; max-width: 350px; }
+.channel-operations { margin-left: auto; }
+.channel-advanced {
+  flex: 1 0 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.channel-advanced .status-filter { width: 100%; min-width: 0; }
+@media (max-width: 900px) {
+  .channel-tools :deep(.el-button), .channel-tools :deep(.el-select__wrapper), .channel-query .el-input { min-height: 40px; }
+  .channel-query .el-input { max-width: none; }
+  .channel-operations { width: 100%; }
+  .channel-operations :deep(.el-button) { padding: 0 8px; flex: 1; }
+}
+@media (max-width: 560px) {
+  .channel-query .el-input { flex-basis: 100%; }
+  .channel-operations, .channel-advanced { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.channel-results { margin-top: 12px; }
+.channel-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px 4px; }
+.channel-actions button {
+  padding: 0; background: transparent; border: 0; color: var(--el-color-primary-dark-2);
+  min-height: 28px; font: inherit; cursor: pointer; border-radius: 4px;
+}
+.channel-actions .danger { color: var(--el-color-danger-dark-2); grid-column: 3; }
+.channel-actions button:hover { background: var(--el-fill-color-light); }
+.channel-actions button:disabled { cursor: wait; opacity: .7; }
+.channel-actions :deep(.request-button-spinner) { margin: 0 2px 0 0; width: .8em; height: .8em; }
+@media (max-width: 900px) {
+  .channel-actions button { min-height: 40px; }
+}
 
 .row-actions {
   display: flex;
@@ -1486,7 +1484,6 @@ function readError(error, fallback) {
   }
   .actions > .el-input { grid-column: 1 / -1; }
   .actions :deep(.el-button) { margin: 0; padding: 0 6px; }
-  .channel-card__actions :deep(.el-button) { min-height: 40px; }
 }
 
 @media (min-width: 521px) and (max-width: 900px) {
@@ -1500,13 +1497,6 @@ function readError(error, fallback) {
   .task-entry .el-segmented { width: 100%; min-height: 40px; }
   .task-entry :deep(.el-button) { flex: 1; min-height: 40px; }
   .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .channel-card { padding: 12px; }
-  .channel-card__summary { column-gap: 10px; }
-  .channel-card__summary :deep(.channel-task-link) { margin-left: 0; }
-  .channel-card__pair, .channel-card__details { column-gap: 10px; }
-  .channel-card__details { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-  .channel-card__actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .channel-card__actions :deep(.el-button) { margin: 0; }
   .detail-tags {
     gap: 4px;
   }

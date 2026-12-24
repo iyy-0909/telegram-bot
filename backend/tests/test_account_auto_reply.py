@@ -146,6 +146,20 @@ class AccountAutoReplyServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.respond.await_args_list[0].kwargs, {"parse_mode": "html"})
         self.assertEqual(event.respond.await_args_list[1].args[0], "暂时离线")
 
+    async def test_away_html_requires_explicit_opt_in(self):
+        with self.Session.begin() as db:
+            account = db.get(Account, 1)
+            account.greeting_enabled = False
+            account.away_message = "<b>稍后回复</b>"
+            account.away_is_html = True
+        event = SimpleNamespace(respond=AsyncMock())
+        with patch("auto_reply.service.SessionLocal", self.Session), patch(
+            "auto_reply.service.is_outside_business_hours", return_value=True
+        ):
+            await self.service._reply(1, "10001", event)
+            await self.service._reply(1, "10001", event)
+        event.respond.assert_awaited_once_with("<b>稍后回复</b>", parse_mode="html")
+
     async def test_greeting_html_preserves_formatting_links_and_line_breaks(self):
         greeting = (
             '<b>您好 👋</b>\n<i>欢迎</i> <u>咨询</u> <s>旧价格</s> <code>编号01</code>\n'

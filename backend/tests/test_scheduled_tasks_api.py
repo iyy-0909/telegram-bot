@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -55,14 +56,15 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
             "enabled": True,
         }
 
-    async def request(self, method="GET", suffix="", data=None, *, user=1, expected=200):
+    async def request(self, method="GET", suffix="", data=None, *, user=1, expected=200,
+                      path="/api/scheduled-tasks"):
         # In-process ASGI requests keep the test offline and avoid an httpx dependency.
         headers = [(b"content-type", b"application/json")]
         if user:
             headers.append((b"authorization", f"Bearer {self.tokens[user]}".encode()))
         scope = {
             "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
-            "method": method, "path": "/api/scheduled-tasks" + suffix, "scheme": "http",
+            "method": method, "path": path + suffix, "scheme": "http",
             "query_string": b"", "headers": headers, "server": ("testserver", 80),
             "client": ("127.0.0.1", 9000),
         }
@@ -77,7 +79,59 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
         raw = b"".join(m.get("body", b"") for m in messages)
         self.assertNotIn(b"private-test-", raw)
         self.assertEqual(messages[0]["status"], expected, raw[:300])
+        if path == "/api/video-watermark/source" and expected == 200:
+            self.assertIn(b"no-store", dict(messages[0]["headers"])[b"cache-control"])
+            self.assertEqual(dict(messages[0]["headers"])[b"content-type"], b"video/mp4")
+            return raw
         return json.loads(raw)
+
+    async def source_video(self, *, user=1, expected=200, account_id=1, link="https://t.me/example/123"):
+        with patch("api.watermark_source.SessionLocal", self.Session):
+            return await self.request("POST", path="/api/video-watermark/source", user=user, expected=expected,
+                                      data={"account_id": account_id, "source_url": link})
+
+    async def test_source_download_requires_clone_access_and_owned_account_before_read(self):
+        with patch("api.watermark_source.read_post") as read:
+            await self.source_video(user=None, expected=401)
+            await self.source_video(user=3, account_id=3, expected=403)
+            await self.source_video(account_id=2, expected=400)
+            await self.source_video(link="https://example.com/example/123", expected=400)
+            with self.Session.begin() as db:
+                db.get(Account, 1).enabled = False
+            await self.source_video(expected=400)
+            read.assert_not_awaited()
+
+    async def test_source_download_prefers_linked_video_without_creating_a_task(self):
+        first = SimpleNamespace(id=122, document=SimpleNamespace(mime_type="video/mp4", size=7),
+                                download_media=AsyncMock())
+        linked = SimpleNamespace(id=123, document=SimpleNamespace(mime_type="video/mp4", size=4),
+                                 download_media=AsyncMock(side_effect=lambda file: file.write(b"test")))
+        with self.Session.begin() as db:
+            db.get(Account, 1).is_default = True
+        with patch("api.watermark_source.read_post", return_value=[first, linked]) as read:
+            self.assertEqual(await self.source_video(account_id=None), b"test")
+            read.assert_awaited_once_with(1, "@example", 123, ())
+            first.download_media.assert_not_awaited()
+            linked.download_media.assert_awaited_once()
+        with self.Session() as db:
+            self.assertEqual(db.query(ScheduledTask).count(), 0)
+
+    async def test_source_download_bounds_and_errors(self):
+        post = SimpleNamespace(id=123, document=None, download_media=AsyncMock())
+        with patch("api.watermark_source.read_post", return_value=post) as read:
+            await self.source_video(expected=422)
+            post.document = SimpleNamespace(mime_type="video/mp4", size=2000*1024*1024+1)
+            await self.source_video(expected=413)
+            post.download_media.assert_not_awaited()
+            post.document.size = 6
+            await self.source_video(expected=502)
+            post.download_media.side_effect = lambda file: file.write(b"oversize")
+            with patch("api.watermark_source.MAX_MEDIA_SIZE", 6):
+                await self.source_video(expected=413)
+            read.side_effect = asyncio.TimeoutError()
+            await self.source_video(expected=504)
+            read.side_effect = ValueError("private-test-raw")
+            await self.source_video(expected=502)
 
     async def test_auth_and_plan_apply_to_every_method(self):
         for method, suffix, data in [
@@ -193,7 +247,8 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("enable_listener", saved["clone"])
         self.assertEqual((await self.request(user=2))["items"], [])
         for changes in (
-            {"account_id": 2}, {"bot_id": 2}, {"additional_channel_ids": [21]}, {"additional_channel_ids": [11]},
+            {"account_id": 2}, {"bot_id": 1}, {"bot_id": 2},
+            {"additional_channel_ids": [13]}, {"additional_channel_ids": [21]}, {"additional_channel_ids": [11]},
             {"selected_link_template_group_id": 4}, {"ai_prompt_template_id": 9},
             {"source_url": "https://t.me/source"}, {"source_url": "https://t.me/abcde/1?comment=2"},
             {"source_url": "https://malicious.example/source/4"}, {"source_url": "https://t.me/c/1/0"},
@@ -206,6 +261,45 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
         with self.Session.begin() as db:
             db.get(Account, 1).enabled = False
         await self.request("PATCH", f"/{saved['id']}/enabled", {"enabled": True}, expected=400)
+
+    async def test_immediate_single_clone_without_time_checks_targets_and_edit(self):
+        clone = {"account_id": 1, "source_url": "https://t.me/example/123"}
+        payload = {"my_channel_id": 11, "clone": clone, "repeat": "once", "send_now": True}
+        for change in ({"repeat": "daily"}, {"repeat": "interval", "interval_minutes": 5},
+                       {"clone": None, "content": "text"}, {"enabled": False}, {"send_now": False},
+                       {"send_time": "00:01"}, {"end_time": "23:59"}, {"interval_minutes": 1},
+                       {"my_channel_id": 13}, {"my_channel_id": 21},
+                       {"clone": {**clone, "additional_channel_ids": [13]}}):
+            await self.request("POST", data={**payload, **change}, expected=400)
+        await self.request("POST", data=payload, user=3, expected=403)
+        self.assertFalse((await self.request())["items"])
+        saved = (await self.request("POST", data=payload))["item"]
+        self.assertEqual(saved["status"], "pending")
+        self.assertTrue(saved["send_now"])
+        self.assertEqual(saved["next_run_at"][:16], saved["schedule_date"] + " " + saved["send_time"])
+        self.assertIsNone(saved["end_time"])
+        self.assertFalse((await self.request(user=2))["items"])
+        path = f"/{saved['id']}"
+        timed = dict(self.payload, clone=clone, content="")
+        edited = (await self.request("PUT", path, timed))["item"]
+        self.assertFalse(edited["send_now"])
+        self.assertEqual(edited["schedule_date"], self.payload["schedule_date"])
+        changed = (await self.request("PUT", path, payload))["item"]
+        self.assertTrue(changed["send_now"])
+        self.assertEqual(len((await self.request())["items"]), 1)
+
+    async def test_single_clone_text_watermark_round_trip(self):
+        mark = {"enabled": True, "method": "text", "mode": "manual", "target_text": "频道名\nDemo TV",
+                "regions": [{"x": .4, "y": .2, "w": .3, "h": .1}]}
+        settings = {"account_id": 1, "source_url": "https://t.me/example/123", "video_watermark": mark}
+        values = dict(self.payload, content="", clone=settings)
+        await self.request("POST", data=values)
+        loaded = (await self.request())["items"][0]["clone"]["video_watermark"]
+        for key in mark:
+            self.assertEqual(loaded[key], mark[key])
+        self.assertEqual((await self.request(user=2))["items"], [])
+        mark["target_text"] = "a"*257
+        await self.request("POST", data=values, expected=422)
 
     async def test_interval_validation_round_trip_edit_and_reset(self):
         data = dict(self.payload, repeat="interval", end_time=None, interval_minutes=90)

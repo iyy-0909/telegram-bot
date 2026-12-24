@@ -5,6 +5,18 @@ export function getChannelOverview(id) {
   return axios.get(`${API}/api/my-channels/${id}/overview`)
 }
 
+export function getChannelOptions(params = {}) {
+  return axios.get(`${API}/api/my-channels/options`, { params })
+}
+
+export function getMyChannel(id) {
+  return axios.get(`${API}/api/my-channels/${id}`)
+}
+
+export function getChannelPage(params) {
+  return axios.get(`${API}/api/my-channels/page`, { params })
+}
+
 export function getMyChannels(params = {}) {
   return axios.get(`${API}/api/my-channels`, { params })
 }

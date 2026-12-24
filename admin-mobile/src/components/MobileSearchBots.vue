@@ -14,8 +14,9 @@
         <div class="filter-row">
           <el-input v-model="keyword" clearable placeholder="搜索机器人或链接"><template #prefix><el-icon><Search /></el-icon></template></el-input>
         </div>
+        <ChannelPager v-bind="botPager" :loading="loading" />
         <div v-loading="loading" class="card-list">
-          <div v-for="bot in visibleBots" :key="bot.id" class="bot-card">
+          <div v-for="bot in botRows" :key="bot.id" class="bot-card">
             <div class="card-head">
               <div class="card-title"><strong>{{ bot.name }}</strong><span>{{ bot.username }}</span></div>
               <StatusPill :status="bot.status" />
@@ -40,8 +41,9 @@
         <div class="filter-row">
           <el-input v-model="recordKeyword" clearable placeholder="搜索频道或机器人"><template #prefix><el-icon><Search /></el-icon></template></el-input>
         </div>
+        <ChannelPager v-bind="recordPager" :loading="recordLoading" />
         <div v-loading="recordLoading" class="card-list">
-          <div v-for="row in visibleRecords" :key="row.id" class="bot-card">
+          <div v-for="row in recordRows" :key="row.id" class="bot-card">
             <div class="card-head"><div class="card-title"><strong>{{ row.channel_title || row.channel_username }}</strong><span>{{ row.search_bot_name }} / {{ row.search_bot_username }}</span></div><el-tag :type="statusType(row.block_status)">{{ statusLabel(row.block_status) }}</el-tag></div>
             <div class="group-line"><el-icon><Location /></el-icon>{{ row.group_name }}</div>
             <dl>
@@ -162,7 +164,7 @@
             </el-select>
           </el-form-item>
           <el-form-item v-else label="系统外账号 ID" prop="manual_account_id">
-            <el-input v-model="submitForm.manual_account_id" inputmode="numeric" maxlength="20" placeholder="例如 5397112677" @input="submitFormRef?.clearValidate('manual_account_id')" />
+            <el-input v-model="submitForm.manual_account_id" inputmode="numeric" maxlength="20" placeholder="例如 1234567890" @input="submitFormRef?.clearValidate('manual_account_id')" />
           </el-form-item>
         </template>
         <details class="permission-panel" :open="submitForm.submission_mode === 'queue'">
@@ -227,11 +229,13 @@
 </template>
 
 <script setup>
+import { useLocalPages } from "../../../frontend-shared/useLocalPages.mjs"
+import ChannelPager from "../../../frontend-shared/ChannelPager.vue"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { nextSubmission, permissionPrompt } from '../../../frontend-shared/searchSubmission.mjs'
 import SubmissionStatusFields, { submissionStatusFields } from '../../../frontend-shared/SubmissionStatusFields.vue'
 
-import { computed, onMounted, reactive, ref } from "vue"
+import { computed, reactive, ref, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import { Connection, Delete, Edit, EditPen, Location, Plus, Search, Setting } from "@element-plus/icons-vue"
 import EmptyState from "./EmptyState.vue"
@@ -302,7 +306,9 @@ const filteredChannelStatusRecords = computed(() => searchRows(channelStatusReco
 const selectedAdminRightLabels = computed(() => allPermissionOptions.filter((item) => submitForm.admin_rights?.[item.key]).map((item) => item.label))
 const visibleSubmitPermissionSections = computed(() => permissionSectionsFor(selectedSubmitChannel.value?.channel_type))
 const visibleAdjustmentPermissionSections = computed(() => permissionSectionsFor(permissionRecord.value?.channel_type))
-onMounted(loadAll)
+watch(() => requestProps.pageVisible, visible => {
+  if (visible) loadAll()
+}, { immediate: true })
 function emptyBot() { return { name: "", username: "", account_id: null, monthly_active_users: null, status: "enabled", submit_template: "{{channel_link}}", remark: "" } }
 function emptyAdminRights() { return Object.fromEntries(allPermissionOptions.map((item) => [item.key, false])) }
 function emptySubmit() { return { my_channel_id: null, search_bot_id: null, account_id: null, manual_account_id: "", submission_mode: "manual", ...submissionStatusFields(), admin_rights: emptyAdminRights() } }
@@ -404,7 +410,9 @@ function handleSubmissionModeChange(mode) { if (mode === "manual") return resetM
 function handleManualAccountSourceChange(source) { if (source === "system") submitForm.manual_account_id = ""; else submitForm.account_id = null; submitFormRef.value?.clearValidate(["account_id", "manual_account_id"]) }
 function statusType(status) { if (["success", "approved", "collected", "normal"].includes(status)) return "success"; if (["failed", "rejected", "blocked"].includes(status)) return "danger"; if (["queued", "submitting", "pending", "reviewing"].includes(status)) return "warning"; return "info" }
 function permissionStatusLabel(status) { return ({ pending: "待应用", applying: "应用中", applied: "已验证", mismatch: "权限不一致", failed: "应用失败", unverified: "人工登记" })[status] || "未验证" }
-defineExpose({ openSubmitForChannel, openChannelStatus })
+defineExpose({ openSubmitForChannel, openChannelStatus, loadAll })
+const { pageRows: botRows, pager: botPager } = useLocalPages(visibleBots)
+const { pageRows: recordRows, pager: recordPager } = useLocalPages(visibleRecords)
 </script>
 
 <style scoped>

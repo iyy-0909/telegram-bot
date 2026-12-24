@@ -13,7 +13,7 @@
         <el-alert v-if="!options.accounts.length" title="没有可用的采集账号，请先在账号管理中启用账号。" type="warning" :closable="false" />
         <el-form-item label="源帖子链接" prop="clone.source_url">
           <el-input v-model="draft.clone.source_url" placeholder="https://t.me/example/123" inputmode="url" autocapitalize="off" clearable />
-          <div class="hint">到点读取这一条帖子，相册整组发送。不会转为监听。</div>
+          <div class="hint">只读取这一条帖子，相册整组发送。不会转为监听。</div>
         </el-form-item>
         <div class="clone-source">
           <el-form-item label="采集账号" prop="clone.account_id">
@@ -50,7 +50,7 @@
         </el-form-item>
       </div>
       <div v-if="draft.clone" class="clone-source">
-        <el-form-item label="分发 Bot（可选）" prop="clone.bot_id">
+        <el-form-item v-if="task" label="分发 Bot（可选）" prop="clone.bot_id">
           <el-select v-model="draft.clone.bot_id" filterable clearable placeholder="使用各频道绑定的 Bot">
             <el-option v-for="bot in options.bots" :key="bot.id" :label="bot.name" :value="bot.id" />
           </el-select>
@@ -60,7 +60,13 @@
           <el-input-number v-model="draft.clone.target_delay" :min="1" :precision="0" />
         </el-form-item>
       </div>
-      <div class="timing" :class="{ recurring: isInterval }">
+      <el-form-item v-if="draft.clone && draft.repeat === 'once'" label="发送方式">
+        <el-radio-group v-model="draft.send_now" aria-label="发送方式">
+          <el-radio-button :value="false">定时发送</el-radio-button>
+          <el-radio-button :value="true">立即发送</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
+      <div v-if="!immediate" class="timing" :class="{ recurring: isInterval }">
         <el-form-item :label="draft.repeat === 'once' ? '发送日期' : '开始日期'" prop="schedule_date">
           <el-input v-model="draft.schedule_date" type="date" />
         </el-form-item>
@@ -79,7 +85,8 @@
           <el-input v-model="draft.end_time" type="time" clearable />
         </el-form-item>
       </div>
-      <p v-if="isInterval" class="hint">
+      <p v-if="immediate" class="hint">确认后立即加入发送队列，只发送一次。视频处理可能需要一些时间。</p>
+      <p v-else-if="isInterval" class="hint">
         <template v-if="minutes">从首次发送起，{{ intervalLabel(minutes) }}发送一次，跨天继续。</template>
         服务恢复时只补发最近 10 分钟内的最后一期。
       </p>
@@ -93,10 +100,11 @@
         </el-collapse-item>
       </el-collapse>
       <el-form-item v-else label="消息内容" prop="content">
-        <el-input v-model="draft.content" type="textarea" :rows="4" maxlength="4096" show-word-limit
+        <TelegramEditor v-model="draft.content" switchable v-model:rich="draft.content_is_html"
+          :disabled="saving" :rows="4" maxlength="4096" show-word-limit
           placeholder="输入要发送到频道的文字" resize="vertical" />
       </el-form-item>
-      <div v-if="draft.clone" class="enabled-row">
+      <div v-if="draft.clone && !immediate" class="enabled-row">
         <el-switch v-model="draft.enabled" active-text="启用任务" />
       </div>
       <div class="button-header">
@@ -117,7 +125,8 @@
       </div>
       <section v-if="draft.buttons.length" class="preview" aria-label="消息预览">
         <div class="hint">按钮预览 · 点击按钮可打开链接</div>
-        <div class="preview-content">{{ draft.clone?.source_url || draft.content || '消息内容' }}</div>
+        <TelegramTextPreview v-if="draft.content_is_html && !draft.clone" class="preview-content" :text="draft.content" styled />
+        <div v-else class="preview-content">{{ draft.clone?.source_url || draft.content || '消息内容' }}</div>
         <a v-for="(button, i) in draft.buttons" :key="i" :title="button.url.trim()"
           :href="buttonUrlValid(button.url) ? button.url.trim() : undefined" target="_blank" rel="noopener noreferrer">
           <span>{{ button.text.trim() || '按钮文字' }}</span><el-icon><TopRight /></el-icon>
@@ -128,14 +137,15 @@
       <el-alert v-if="error" type="error" show-icon :closable="false" :title="error" />
       <div class="editor-actions">
         <span class="next-time" role="status">
-          <template v-if="!draft.enabled">保存后仍为暂停状态</template>
+          <template v-if="immediate">{{ draft.channelIds.length ? '立即发送至 ' + draft.channelIds.length + ' 个频道' : '请选择目标频道' }}</template>
+          <template v-else-if="!draft.enabled">保存后仍为暂停状态</template>
           <template v-else-if="isInterval && !minutes">请填写有效的发送间隔</template>
           <template v-else-if="nextTime">下次发送 <b>{{ nextTime }}</b></template>
           <template v-else>请选择未来的发送时间</template>
         </span>
         <request-button :disabled="saving" @click="visible = false">取消</request-button>
         <request-button type="primary" :disabled="saving || (draft.clone && !options.accounts.length)" :loading="saving" @click="save">
-          {{ rearm ? '重新安排' : '保存' }}
+          {{ immediate ? '确认发送' : rearm ? '重新安排' : '保存' }}
         </request-button>
       </div>
     </template>
@@ -143,15 +153,18 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from "vue"
+import TelegramEditor from "./TelegramEditor.vue"
+import { computed, defineComponent, h, nextTick, ref, watch } from "vue"
+import { createTelegramTextPreview } from "./telegramPreview.mjs"
 import { ElDialog, ElDrawer } from "element-plus"
 import { Delete, Plus, TopRight } from "@element-plus/icons-vue"
 import ChannelSelect from "./ChannelSelect.vue"
+import { watermarkError } from "./videoWatermark.mjs"
 import CloneContentFields from "./CloneContentFields.vue"
 import ScheduledChannelSelect from "./ScheduledChannelSelect.vue"
 import {
   buttonUrlValid, cloneDraft, validSource, deadlineError, nextSchedule, scheduleDraft, schedulePayload, scheduleError,
-  intervalLabel, intervalMinutes, intervalUnits,
+  intervalLabel, intervalMinutes, intervalUnits, sendsImmediately,
 } from "./scheduledTasks.mjs"
 
 const props = defineProps({
@@ -165,6 +178,7 @@ const form = ref()
 const task = ref(null)
 const draft = ref(scheduleDraft())
 const visible = ref(false)
+const TelegramTextPreview = createTelegramTextPreview({ defineComponent, h })
 const saving = ref(false)
 const error = ref("")
 const rearm = computed(() => ["completed", "missed", "failed"].includes(task.value?.status))
@@ -176,6 +190,7 @@ const selectedNames = computed(() => draft.value.channelIds.map(id => {
   return c?.title || c?.username || c?.chat_id || "频道不可用"
 }).join("、"))
 const channel = computed(() => props.channels.find(row => row.id === draft.value.my_channel_id))
+const immediate = computed(() => sendsImmediately(draft.value))
 const isInterval = computed(() => draft.value.repeat === "interval")
 const minutes = computed(() => intervalMinutes(draft.value))
 const nextTime = computed(() => nextSchedule(draft.value))
@@ -208,15 +223,22 @@ const textRule = fieldRule(value => !value.trim() ? "请输入按钮文字" :
   ([...value.trim()].length > 64 || /[\u0000-\u001f\u007f]/.test(value.trim())) && "最多 64 个字符，不能换行")
 const urlRule = fieldRule(value => !buttonUrlValid(value) && "请输入有效的 http://、https:// 或 tg:// 链接")
 
+watch(() => draft.value.repeat, repeat => {
+  if (repeat !== "once" && draft.value.clone) draft.value.send_now = false
+})
 watch(minutes, () => form.value?.clearValidate("intervalValue"))
 watch(() => [draft.value.repeat, draft.value.schedule_date, draft.value.send_time], () => {
   form.value?.clearValidate(["send_time", "end_time"])
 })
 
-function open(row = null, data = null) {
+function open(row = null, data = null, channelId = null) {
   options.value = data
   task.value = row
   draft.value = data ? cloneDraft(row, data.accounts) : scheduleDraft(row)
+  if (!row && channelId) {
+    if (data) draft.value.channelIds = [channelId]
+    else draft.value.my_channel_id = channelId
+  }
   error.value = ""
   visible.value = true
 }
@@ -238,14 +260,19 @@ async function save() {
   error.value = ""
   try {
     if (!await form.value.validate().catch(() => false)) return
+    error.value = watermarkError(draft.value.clone?.video_watermark)
+    if (error.value) return
     const payload = schedulePayload(draft.value)
     if (task.value) await props.api.update(task.value.id, payload)
     else await props.api.create(payload)
     visible.value = false
-    emit("saved", payload.enabled ? "定时任务已安排" : "任务已保存，仍为暂停状态")
+    const name = payload.clone ? "单条克隆" : "定时任务"
+    emit("saved", name + (payload.send_now ? "已加入发送队列" : payload.enabled ? "已安排" : "已保存，仍为暂停状态"))
     await props.refresh()
   } catch (e) {
-    error.value = scheduleError(e)
+    error.value = immediate.value && (!e.response || e.response.status >= 500)
+      ? "未能确认提交结果，请先刷新任务列表核对，避免重复发送。"
+      : scheduleError(e)
   } finally {
     saving.value = false
   }

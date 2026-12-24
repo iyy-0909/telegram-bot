@@ -27,6 +27,7 @@
             :key="bot.id"
             :label="`${bot.name} (#${bot.id})`"
             :value="bot.id"
+            :disabled="!bot.enabled"
           />
         </el-select>
       </el-form-item>

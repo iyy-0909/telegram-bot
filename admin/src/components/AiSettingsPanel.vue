@@ -125,14 +125,14 @@ const rawEmit = defineEmits(["submit"])
 const emit = useRequestEmit(rawEmit, props)
 
 const providerList = [
-  { key: "grok", title: "Grok（xAI）", defaultModel: "grok-4.6" },
+  { key: "grok", title: "Grok（xAI）", defaultModel: "grok-4.3" },
   { key: "deepseek", title: "DeepSeek", defaultModel: "deepseek-v4-flash" },
 ]
 
 const localForm = reactive({
   default_provider: "grok",
   grok_api_key: "",
-  grok_model: "grok-4.6",
+  grok_model: "grok-4.3",
   deepseek_api_key: "",
   deepseek_model: "deepseek-v4-flash",
 })
@@ -171,7 +171,7 @@ function save() {
   return emit("submit", {
     default_provider: localForm.default_provider,
     grok_api_key: localForm.grok_api_key || undefined,
-    grok_model: localForm.grok_model.trim() || "grok-4.6",
+    grok_model: localForm.grok_model.trim() || "grok-4.3",
     deepseek_api_key: localForm.deepseek_api_key || undefined,
     deepseek_model: localForm.deepseek_model.trim() || "deepseek-v4-flash",
   })

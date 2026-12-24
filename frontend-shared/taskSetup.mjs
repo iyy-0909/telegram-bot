@@ -98,3 +98,14 @@ export function taskFieldErrors(kind, sources, targets, accountId, hasDefault) {
   }
   return errors
 }
+
+// Start optional requests alongside required form data. Keep failures local to
+// the field and never share an option list between dialogs or user sessions.
+export function preloadOptions(fetchOptions) {
+  const pending = fetchOptions().then(({ data }) => ({ data }), error => ({ error }))
+  return async () => {
+    const result = await pending
+    if ("error" in result) throw result.error
+    return result.data
+  }
+}

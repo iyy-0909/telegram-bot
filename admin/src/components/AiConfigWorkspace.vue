@@ -5,7 +5,10 @@
         <h1>AI 配置</h1>
         <p>统一管理模型供应商和任务可复用的改写提示词。</p>
       </div>
-      <request-button :loading="loading" @click="emit('refresh')">刷新</request-button>
+      <div class="page-actions">
+        <DouyinCopy :api="aiPromptsApi" />
+        <request-button :loading="loading" @click="emit('refresh')">刷新</request-button>
+      </div>
     </header>
 
     <AiSettingsPanel
@@ -31,8 +34,9 @@ import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import AiPromptLibrary from "./AiPromptLibrary.vue"
 import AiSettingsPanel from "./AiSettingsPanel.vue"
+import DouyinCopy from "../../../frontend-shared/DouyinCopy.vue"
 import AiRewritePreview from "../../../frontend-shared/AiRewritePreview.vue"
-import { previewAiRewrite } from "../api/aiPrompts"
+import { aiPromptsApi, previewAiRewrite } from "../api/aiPrompts"
 
 const requestProps = defineProps({
   requestActions: { type: Object, default: () => ({}) },
@@ -69,6 +73,8 @@ const emit = useRequestEmit(rawEmit, requestProps)
   justify-content: space-between;
   gap: 16px;
 }
+
+.page-actions { display: flex; flex-shrink: 0; gap: 8px; }
 
 .page-header h1 {
   margin: 0;

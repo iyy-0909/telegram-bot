@@ -146,6 +146,7 @@ def list_due_advertisement_targets(now=None):
                             "bot_token": bot.token,
                             "target_channel": target_channel,
                             "advertisement_text": user.advertisement_text,
+                            "advertisement_is_html": bool(user.advertisement_is_html),
                         }
                     )
         return items
@@ -159,7 +160,8 @@ def reserve_advertisement_delivery(item):
         lock_access_changes(db)
         now = datetime.utcnow()
         user = _eligible_users(db, now).filter_by(id=item["user_id"]).first()
-        if not user or user.advertisement_text != item["advertisement_text"]:
+        if (not user or user.advertisement_text != item["advertisement_text"]
+                or bool(user.advertisement_is_html) != bool(item.get("advertisement_is_html"))):
             return None
         model = ListenerTask if item["task_type"] == "listener" else CloneTask
         task = db.query(model).filter_by(

@@ -95,3 +95,15 @@ test("draft rules require a match while delete-line and empty replacements are v
   assert.deepEqual(check(remove, { type: "replace", match: "原词", value: "" }), {})
   assert.match(check(remove, { type: "replace", match: " " }).replace_words, /第 2 条/)
 })
+
+test("image filters save independently without changing the task state", () => {
+  for (const kind of ["listener", "clone"]) {
+    const initial = { id: 8, filter_qr_code: false, filter_chat_screenshot: true }
+    const payload = taskConfig(kind, initial, initial)
+    assert.equal(payload.filter_chat_screenshot, true)
+    assert.equal(payload.filter_qr_code, false)
+    const update = taskConfig(kind, { ...initial, filter_chat_screenshot: false, filter_qr_code: true }, initial)
+    assert.equal(update.filter_chat_screenshot, false)
+    assert.equal(update.filter_qr_code, true)
+  }
+})

@@ -1,5 +1,6 @@
 <template>
   <div class="ai-settings">
+    <DouyinCopy :api="aiPromptsApi" />
     <el-segmented v-model="tab" block aria-label="AI 改写设置" :options="sections" />
 
     <MobileAiPromptLibrary v-show="tab === 'prompts'" :refreshing="saving" />
@@ -46,6 +47,7 @@
 import { computed, reactive, ref, watch } from "vue"
 import { useRequestEmit } from "../../../frontend-shared/requestActions.mjs"
 import AiCommonRulesEditor from "../../../frontend-shared/AiCommonRulesEditor.vue"
+import DouyinCopy from "../../../frontend-shared/DouyinCopy.vue"
 import AiRewritePreview from "../../../frontend-shared/AiRewritePreview.vue"
 import MobileAiPromptLibrary from "./MobileAiPromptLibrary.vue"
 import { aiPromptsApi } from "../api"
@@ -71,7 +73,7 @@ const sections = [
 ]
 const tab = ref("prompts")
 const providers = [
-  { key: "grok", title: "Grok（xAI）", model: "grok-4.6" },
+  { key: "grok", title: "Grok（xAI）", model: "grok-4.3" },
   { key: "deepseek", title: "DeepSeek", model: "deepseek-v4-flash" },
 ]
 const form = reactive({})
@@ -102,6 +104,7 @@ function clearKey(key) {
 
 <style scoped>
 .ai-settings { min-width: 0; overflow-wrap: anywhere; }
+.ai-settings > .douyin-entry { width: 100%; margin-bottom: 12px; }
 .ai-settings > .el-segmented { width: 100%; margin-bottom: 12px; --el-segmented-item-selected-bg-color: var(--el-color-primary); }
 .ai-settings :deep(.el-segmented__item) { min-height: 40px; padding-inline: 2px; font-size: 13px; }
 .panel { padding: 14px; background: var(--panel); border: 1px solid var(--el-border-color-light); border-radius: 8px; }

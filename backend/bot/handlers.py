@@ -25,8 +25,8 @@ from bot.entity_formatter import (
 from bot.listener_events import add_listener_send_event
 from bot.logger import logger
 from bot.message_links import album_source_ids, build_message_url
-from bot.qr_filter import find_qr_code_files
-from bot.qr_media_policy import filter_qr_media, is_empty_caption
+from bot.video_policy import send_with_video_refresh, video_pending
+from bot.media_policy import filter_task_media, is_empty_caption, media_filter_enabled, scan_task_media
 from bot.sender import (
     cleanup_prepared,
     prepare_album,
@@ -267,6 +267,7 @@ def _content_policy_signature(task):
         *(
             getattr(task, field, None)
             for field in FREE_PLAN_TASK_OVERRIDES
+            if field not in {"filter_chat_screenshot", "video_watermark"}  # Media is rechecked after queueing.
         ),
     )
 
@@ -414,7 +415,7 @@ def _build_listener_target_payload(
             "dropped_entities_count",
             0,
         )
-        return filter_qr_media(send_payload, enabled=should_filter_qr_code(task))
+        return filter_task_media(send_payload, task)
 
     if result.get("parse_mode"):
         content_html = result.get("content_html")
@@ -436,7 +437,7 @@ def _build_listener_target_payload(
         send_payload["kept_entities_count"] = 0
         send_payload["dropped_entities_count"] = 0
         send_payload.pop("entities", None)
-        return filter_qr_media(send_payload, enabled=should_filter_qr_code(task))
+        return filter_task_media(send_payload, task)
 
     formatted_text = format_prepared_text(
         source_payload,
@@ -467,7 +468,7 @@ def _build_listener_target_payload(
         "dropped_entities_count",
         0,
     )
-    return filter_qr_media(send_payload, enabled=should_filter_qr_code(task))
+    return filter_task_media(send_payload, task)
 
 
 async def _send_listener_prepared_with_runtime_guard(
@@ -484,10 +485,10 @@ async def _send_listener_prepared_with_runtime_guard(
     current_task = _refresh_listener_send_state(task, state)
     if current_task is None:
         return False
-    await _ensure_qr_scan(prepared, current_task)
-    current_task = _refresh_listener_send_state(current_task, state)
-    if current_task is None:
-        return False
+    while await scan_task_media(prepared, current_task, include_video=False):
+        current_task = _refresh_listener_send_state(current_task, state)
+        if current_task is None:
+            return False
     if target not in parse_target_channels(current_task.target_channels):
         logger.info(
             "listener target removed before send; skipped | "
@@ -500,6 +501,9 @@ async def _send_listener_prepared_with_runtime_guard(
     if state.get("dedup") and target_already_sent(current_task.id, target, *state["dedup"]):
         return {"filtered": True, "skip": "deduped", "message": "该目标已发送"}
 
+    if video_pending(prepared, current_task):
+        return {"filtered": True, "reprepare_video": True, "message": "视频设置已更新，重新处理"}
+
     actual_payload = _build_listener_target_payload(
         prepared,
         result,
@@ -510,8 +514,8 @@ async def _send_listener_prepared_with_runtime_guard(
     )
     send_payload.clear()
     send_payload.update(actual_payload)
-    if send_payload.get("_qr_filter_blocked"):
-        return {"filtered": True, "message": send_payload.get("_qr_filter_message")}
+    if send_payload.get("_media_filter_blocked"):
+        return {"filtered": True, "message": send_payload.get("_media_filter_message")}
     if (
         getattr(current_task, "selected_link_template_group_id", None)
         and not send_payload.get("files")
@@ -537,20 +541,7 @@ def target_already_sent(task_id, target, source_message_id, grouped_id=None):
     return is_listener_message_sent(task_id, target, source_message_id)
 
 
-def should_filter_qr_code(task) -> bool:
-    return bool(getattr(task, "filter_qr_code", True))
-
-
-async def _ensure_qr_scan(prepared, task):
-    """Cache detection only; never remove files from the shared source payload."""
-    if should_filter_qr_code(task) and "_qr_code_files" not in prepared:
-        files = prepared.get("_qr_original_files", prepared.get("files")) or []
-        prepared["_qr_code_files"] = (
-            await asyncio.to_thread(find_qr_code_files, files) if files else []
-        )
-
-
-def _record_listener_qr_filter(task, target, payload, source_message_id, grouped_id):
+def _record_listener_media_filter(task, target, payload, source_message_id, grouped_id):
     add_listener_send_event(
         task_id=task.id,
         task_name=task.name,
@@ -562,20 +553,8 @@ def _record_listener_qr_filter(task, target, payload, source_message_id, grouped
         grouped_id=grouped_id,
         source_message_url=task_source_url(task, source_message_id),
         status="filtered",
-        message=payload.get("_qr_filter_message") or "二维码消息已过滤",
+        message=payload.get("_media_filter_message") or "图片已过滤",
     )
-
-
-def describe_qr_filter(qr_files):
-    if not qr_files:
-        return "二维码过滤：检测到二维码"
-
-    names = [
-        str(path).replace("\\", "/").rsplit("/", 1)[-1]
-        for path in qr_files[:3]
-    ]
-    suffix = " 等" if len(qr_files) > 3 else ""
-    return f"二维码过滤：检测到二维码文件 {', '.join(names)}{suffix}"
 
 
 def describe_content_filter(result):
@@ -622,17 +601,20 @@ async def send_prepared_to_tasks(
             )
             continue
 
-        await _ensure_qr_scan(prepared, task)
-        refreshed = filter_runtime_allowed_listener_tasks([task], persist_stop=True)
-        if not refreshed:
+        while await scan_task_media(prepared, task):
+            refreshed = filter_runtime_allowed_listener_tasks([task], persist_stop=True)
+            if not refreshed:
+                task = None
+                break
+            task = refreshed[0]
+        if task is None:
             continue
-        task = refreshed[0]
         targets = selected_targets(task)
-        qr_payload = filter_qr_media(prepared, enabled=should_filter_qr_code(task))
-        if qr_payload.get("_qr_filter_blocked"):
+        media_payload = filter_task_media(prepared, task)
+        if media_payload.get("_media_filter_blocked"):
             for target in targets:
-                _record_listener_qr_filter(
-                    task, target, qr_payload, source_message_id, grouped_id,
+                _record_listener_media_filter(
+                    task, target, media_payload, source_message_id, grouped_id,
                 )
             continue
 
@@ -652,9 +634,9 @@ async def send_prepared_to_tasks(
 
         if (
             is_empty_caption(result, raw_text)
-            and qr_payload["_qr_removed_files"]
-            and qr_payload["files"]
-            and should_filter_qr_code(task)
+            and (media_payload["_media_removed_files"] or media_payload.get("_video_processed"))
+            and media_payload["files"]
+            and media_filter_enabled(task)
         ):
             result = {**result, "blocked": False, "text": ""}
         if result.get("blocked"):
@@ -747,7 +729,8 @@ async def send_prepared_to_tasks(
                     message="准备发送到目标频道",
                 )
 
-                send_result = await send_queue.send(
+                send_result = await send_with_video_refresh(
+                    send_queue, prepared,
                     _send_listener_prepared_with_runtime_guard,
                     target,
                     send_payload,
@@ -783,7 +766,7 @@ async def send_prepared_to_tasks(
                             message=send_result["message"],
                         )
                         continue
-                    _record_listener_qr_filter(
+                    _record_listener_media_filter(
                         send_state.get("task") or task,
                         target,
                         send_payload,
@@ -832,8 +815,8 @@ async def send_prepared_to_tasks(
                         status="success",
                         message=(
                             "Bot API 已成功发送到目标频道"
-                            + (f"；{send_payload['_qr_filter_message']}"
-                               if send_payload.get("_qr_removed_files") else "")
+                            + (f"；{send_payload['_media_filter_message']}"
+                               if send_payload.get("_media_filter_message") else "")
                         ),
                         bot_id=bot_id,
                         bot_name=bot_name,
@@ -1190,7 +1173,12 @@ def _register_all_handlers():
     new_groups = []
 
     for (account_id, source), group_tasks in task_groups.items():
-        listen_client = account_manager.get_client(account_id)
+        owner = group_tasks[0].owner_user_id
+        if not owner or any(task.owner_user_id != owner for task in group_tasks):
+            logger.error("监听任务归属不一致，拒绝注册 | account_id=%s", account_id)
+            continue
+        with tenant_scope(owner):
+            listen_client = account_manager.get_client(account_id)
 
         if not listen_client:
             logger.error(f"监听账号不存在：account_id={account_id}")
@@ -1215,18 +1203,21 @@ def _register_all_handlers():
             event,
             current_tasks=group_tasks,
             current_source=source,
+            current_owner=owner,
         ):
-            active_tasks = filter_runtime_allowed_listener_tasks(
-                current_tasks,
-                persist_stop=True,
-            )
-            if not active_tasks:
-                return
-            await process_message(
-                event.message,
-                active_tasks,
-                current_source,
-            )
+            # Telethon callbacks may inherit a different event loop context.
+            with tenant_scope(current_owner):
+                active_tasks = filter_runtime_allowed_listener_tasks(
+                    current_tasks,
+                    persist_stop=True,
+                )
+                if not active_tasks:
+                    return
+                await process_message(
+                    event.message,
+                    active_tasks,
+                    current_source,
+                )
 
         new_handlers.append((listen_client, handler, builder))
 

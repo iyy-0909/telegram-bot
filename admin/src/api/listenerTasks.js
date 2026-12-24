@@ -29,10 +29,8 @@ export function stopListenerTask(id) {
   return axios.post(`${API}/api/listener-tasks/${id}/stop`)
 }
 
-export function getListenerSendEvents(limit = 200, taskId = null) {
-  const params = { limit }
-  if (taskId) params.task_id = taskId
-  return axios.get(`${API}/api/listener-send-events`, { params })
+export function getListenerSendEvents(params, signal) {
+  return axios.get(`${API}/api/listener-send-events`, { params, signal })
 }
 
 export function checkListenerCatchup(id) {

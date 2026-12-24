@@ -86,8 +86,13 @@ class CloneListenerLifecycleTests(unittest.TestCase):
         self.assertIsNone(self.get_listener())
 
     def test_listener_is_created_after_clone_finishes(self):
-        result = self.sync(make_clone_task(status="done"))
+        policy = {"enabled": True, "method": "blur"}
+        result = self.sync(make_clone_task(status="done", filter_chat_screenshot=True, filter_qr_code=False,
+                                           video_watermark=policy))
         listener = self.get_listener()
+        self.assertEqual(listener.video_watermark, policy)
+        self.assertTrue(listener.filter_chat_screenshot)
+        self.assertFalse(listener.filter_qr_code)
 
         self.assertEqual(result["created"], 1)
         self.assertIsNotNone(listener)

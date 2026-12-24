@@ -1,8 +1,8 @@
 import axios from "axios"
 import { API } from "./base"
 
-export function getControlAlerts(params = {}) {
-  return axios.get(`${API}/api/control-alerts`, { params })
+export function getControlAlerts(params = {}, signal) {
+  return axios.get(`${API}/api/control-alerts`, { params, signal })
 }
 
 export function acknowledgeControlAlert(alertId) {

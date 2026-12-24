@@ -1,3 +1,5 @@
+import { http } from "./api/client"
+import { sourceVideoApi, videoPreviewApi } from "../../frontend-shared/videoWatermark.mjs"
 import { createApp, defineComponent, h, ref } from "vue"
 import ElementPlus, { ElButton, ElSwitch, ElMessage, ElInput } from "element-plus"
 import { Search } from "@element-plus/icons-vue"
@@ -10,6 +12,8 @@ import "./style.css"
 import App from "./App.vue"
 
 createApp(App).use(ElementPlus)
+  .provide("videoPreview", videoPreviewApi(http))
+  .provide("sourceVideo", sourceVideoApi(http))
   .component("TableSearch", createTableSearch({ defineComponent, h }, ElInput, Search))
   .component("RequestButton", createRequestButton({ defineComponent, h, ref }, ElButton, ElMessage.error))
   .component("RequestSwitch", createRequestSwitch({ defineComponent, h, ref }, ElSwitch, ElMessage.error))

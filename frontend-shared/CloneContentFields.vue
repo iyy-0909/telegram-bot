@@ -69,13 +69,19 @@
         <el-switch v-model="localForm.filter_qr_code" aria-label="仅移除二维码图片" />
       </div>
       <div class="switch-row">
+        <span>仅移除聊天记录图片</span>
+        <el-switch v-model="localForm.filter_chat_screenshot" aria-label="仅移除聊天记录图片" />
+      </div>
+      <div class="switch-row">
         <span>跳过含日期或节日的内容</span>
         <el-switch v-model="localForm.filter_dates_holidays" aria-label="跳过含日期或节日的内容" />
       </div>
     </div>
+    <div v-if="localForm.filter_chat_screenshot" class="field-help">本地识别聊天截图，保留文案和其他媒体。裁剪、打码或气泡较少时可能漏判。</div>
     <div v-if="localForm.filter_dates_holidays" class="field-help">
       正文或图注含 12.1、12月15日、春节等，跳过整条消息或整组相册。“今天”“今晚”不触发。
     </div>
+    <VideoWatermark v-model="localForm.video_watermark" :source-form="localForm" />
   </section>
 
   <section class="form-section">
@@ -88,7 +94,7 @@
       <div class="field-help">先执行现有过滤和联系方式清理，再调用所选模型。未配置密钥或调用失败时按下方策略处理。</div>
       <div class="form-grid two ai-grid">
         <el-form-item label="模型供应商"><el-select v-model="localForm.ai_rewrite_provider"><el-option label="Grok（xAI）" value="grok" /><el-option label="DeepSeek" value="deepseek" /></el-select></el-form-item>
-        <el-form-item label="模型名称（可选）"><el-input v-model="localForm.ai_rewrite_model" :placeholder="localForm.ai_rewrite_provider === 'deepseek' ? '默认 deepseek-v4-flash' : '默认 grok-4.6'" /></el-form-item>
+        <el-form-item label="模型名称（可选）"><el-input v-model="localForm.ai_rewrite_model" :placeholder="localForm.ai_rewrite_provider === 'deepseek' ? '默认 deepseek-v4-flash' : '默认 grok-4.3'" /></el-form-item>
         <el-form-item label="最大输出字数"><el-input-number v-model="localForm.ai_rewrite_max_chars" :min="100" :max="4000" /></el-form-item>
         <el-form-item label="调用失败时"><el-select v-model="localForm.ai_rewrite_failure_mode"><el-option label="发送清洗后的原文" value="fallback" /><el-option label="跳过本条内容" value="skip" /></el-select></el-form-item>
       </div>
@@ -111,6 +117,7 @@
 </template>
 
 <script setup>
+import VideoWatermark from "./VideoWatermark.vue"
 import { computed } from "vue"
 import { usesAdaptiveGrok } from "./aiContentTypes.mjs"
 import { parseJsonArray, uniqueStrings } from "./cloneKeywords.mjs"

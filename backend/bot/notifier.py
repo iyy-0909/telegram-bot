@@ -2,6 +2,8 @@ import asyncio
 import json
 import time
 
+from auth.tenant import tenant_scope
+from db.crud_users import get_single_active_admin
 from bot.bot_sender import BotApiError, request_post
 from bot.control_config import control_config
 from bot.logger import logger
@@ -238,15 +240,23 @@ async def ack_alert(alert_id, user_id):
     return alert
 
 
+async def _repeat_admin_alerts():
+    admin = get_single_active_admin()
+    if not admin or not admin.get("id"):
+        return
+    with tenant_scope(admin["id"]):
+        for alert in get_pending_ack_alerts_due():
+            if support_bot_is_disabled(alert.get("support_bot_id")):
+                acknowledge_ack_alert(alert.get("id"), "system_disabled")
+                continue
+            await notify_ack_alert(alert)
+
+
 async def ack_alert_repeat_worker():
     logger.info("需确认云台告警重复提醒 worker started")
     while True:
         try:
-            for alert in get_pending_ack_alerts_due():
-                if support_bot_is_disabled(alert.get("support_bot_id")):
-                    acknowledge_ack_alert(alert.get("id"), "system_disabled")
-                    continue
-                await notify_ack_alert(alert)
+            await _repeat_admin_alerts()
         except Exception as e:
             logger.warning(f"需确认云台告警重复提醒失败，已忽略 | {e}")
 

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from telethon.errors.common import TypeNotFoundError
 
 from accounts.manager import AccountManager
+from auth.tenant import tenant_scope
 
 
 class FakeQuery:
@@ -91,6 +92,22 @@ class AccountManagerLoadingTests(unittest.IsolatedAsyncioTestCase):
                 return_value=None,
             ),
         )
+
+    async def test_cached_client_is_private_even_from_admin_and_removed_on_disconnect(self):
+        manager = AccountManager()
+        client = FakeClient()
+        session_patch, access_patch, proxy_patch = self.runtime_patches()
+        with session_patch, access_patch, proxy_patch, patch.object(manager, "_build_client", return_value=client):
+            self.assertTrue(await manager.load_account(self.account.id))
+        with tenant_scope(2, is_admin=True):
+            self.assertIsNone(manager.get_client(self.account.id))
+            await manager.disconnect_account(self.account.id)
+        self.assertEqual(client.disconnect_calls, 0)
+        with tenant_scope(1):
+            self.assertIs(manager.get_client(self.account.id), client)
+            await manager.disconnect_account(self.account.id)
+        self.assertIsNone(manager.get_client(self.account.id))
+        self.assertEqual(client.disconnect_calls, 1)
 
     async def test_concurrent_lazy_loads_share_one_started_client(self):
         manager = AccountManager()

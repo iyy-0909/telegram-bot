@@ -37,7 +37,7 @@
       </div>
 
       <TableSearch v-model="keyword" label="搜索分组机器人收录" placeholder="搜索机器人 / 已收录频道链接 / 提交状态" :count="filteredRows.length" :total="rows.length" />
-      <el-table v-if="view === '频道对照'" v-loading="loading" :data="filteredMatrix" row-key="channelId"
+      <el-table v-if="view === '频道对照'" v-loading="loading" :data="visiblePage" row-key="channelId"
         border stripe max-height="520" empty-text="暂无可对照的频道" style="width: 100%">
         <el-table-column fixed="left" label="频道" width="168">
           <template #default="{ row }">
@@ -61,7 +61,7 @@
       <el-table
         v-if="view === '机器人汇总'"
         v-loading="loading"
-        :data="filteredRows"
+        :data="visiblePage"
         row-key="id"
         border
         stripe
@@ -134,16 +134,19 @@
           </template>
         </el-table-column>
       </el-table>
+      <ChannelPager v-bind="pager" :loading="loading" />
     </template>
   </div>
 </template>
 
 <script setup>
+import { useLocalPages } from "../../../frontend-shared/useLocalPages.mjs"
+import ChannelPager from "../../../frontend-shared/ChannelPager.vue"
 import { computed, onMounted, ref } from "vue"
 import { ElMessage } from "element-plus"
 import { Refresh } from "@element-plus/icons-vue"
 import {
-  getMyChannels,
+  getChannelOptions,
   getSearchBots,
   getSearchBotSubmissions,
 } from "../api/myChannels"
@@ -254,7 +257,7 @@ async function loadBaseData() {
   try {
     const [botResponse, channelResponse] = await Promise.all([
       getSearchBots(),
-      getMyChannels(),
+      getChannelOptions(),
     ])
     bots.value = botResponse.data.items || []
     channels.value = (channelResponse.data.items || []).filter(channel => channel.status !== "disabled")
@@ -307,6 +310,7 @@ function formatDateTime(value) {
 function readError(error, fallback) {
   return error?.response?.data?.detail || error?.response?.data?.message || error?.message || fallback
 }
+const { pageRows: visiblePage, pager } = useLocalPages(computed(() => view.value === "频道对照" ? filteredMatrix.value : filteredRows.value))
 </script>
 
 <style scoped>

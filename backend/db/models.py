@@ -41,6 +41,8 @@ class Account(Base):
             "session_path",
             name="uq_account_owner_session_path",
         ),
+        # Runtime clients and retained message history reference this ID.
+        {"sqlite_autoincrement": True},
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -57,6 +59,7 @@ class Account(Base):
     greeting_message = Column(Text, default="")
     greeting_messages = Column(JSON, nullable=True)
     away_enabled = Column(Boolean, default=False)
+    away_is_html = Column(Boolean, default=False, server_default="0", nullable=False)
     away_message = Column(Text, default="")
     business_start_time = Column(String, default="09:00")
     business_end_time = Column(String, default="18:00")
@@ -203,6 +206,8 @@ class CloneTask(Base):
     footer = Column(Text, default="")
     remove_contact_lines = Column(Boolean, default=True)
     filter_qr_code = Column(Boolean, default=True)
+    filter_chat_screenshot = Column(Boolean, default=False, nullable=False)
+    video_watermark = Column(JSON, nullable=True)
     ai_rewrite_enabled = Column(Boolean, default=False)
     ai_rewrite_provider = Column(String, default="grok")
     ai_rewrite_model = Column(String, default="")
@@ -287,6 +292,8 @@ class ListenerTask(Base):
     footer = Column(Text, default="")
     remove_contact_lines = Column(Boolean, default=True)
     filter_qr_code = Column(Boolean, default=True)
+    filter_chat_screenshot = Column(Boolean, default=False, nullable=False)
+    video_watermark = Column(JSON, nullable=True)
     ai_rewrite_enabled = Column(Boolean, default=False)
     ai_rewrite_provider = Column(String, default="grok")
     ai_rewrite_model = Column(String, default="")
@@ -395,6 +402,18 @@ class ListenerSendEvent(Base):
     bot_id = Column(Integer, nullable=True)
     bot_name = Column(String, default="")
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+# Equality columns first. SQLite can scan the time/id suffix backwards for
+# the newest event and count today's event types without reading message bodies.
+TASK_EVENT_INDEXES = (
+    Index("ix_clone_events_overview", CloneSendEvent.owner_user_id,
+          CloneSendEvent.task_id, CloneSendEvent.created_at, CloneSendEvent.id,
+          CloneSendEvent.event_type),
+    Index("ix_listener_events_overview", ListenerSendEvent.owner_user_id,
+          ListenerSendEvent.task_id, ListenerSendEvent.source_channel,
+          ListenerSendEvent.created_at, ListenerSendEvent.id, ListenerSendEvent.event_type),
+)
 
 
 class BulkReplaceJob(Base):
@@ -533,6 +552,20 @@ class MyChannel(Base):
     updated_at = Column(DateTime, default=datetime.utcnow)
 
 
+class DouyinDelivery(Base):
+    """One durable claim per confirmed publication. No captions or media stored."""
+    __tablename__ = "douyin_deliveries"
+
+    __table_args__ = (UniqueConstraint("owner_user_id", "request_id"),)
+    id = Column(Integer, primary_key=True)
+    owner_user_id = Column(Integer, nullable=False, index=True)
+    request_id = Column(String(32), nullable=False)
+    fingerprint = Column(String(64), nullable=False)
+    status = Column(String(16), nullable=False)
+    message_id = Column(Integer)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class ScheduledTask(Base):
     """Text post or single-post clone. All persisted instants are UTC, wall times are Beijing time."""
 
@@ -546,6 +579,7 @@ class ScheduledTask(Base):
     owner_user_id = Column(Integer, nullable=False, index=True)
     my_channel_id = Column(Integer, nullable=False, index=True)
     target_channel = Column(String, nullable=False)
+    content_is_html = Column(Boolean, default=False, server_default="0", nullable=False)
     content = Column(Text, nullable=False)
     buttons = Column(JSON, nullable=False, default=list)
     clone_config = Column(JSON, nullable=True)
@@ -888,6 +922,7 @@ class SupportBot(Base):
     welcome_text_type = Column(String, default="plain")
     welcome_media_type = Column(String, default="text")
     welcome_media_file_id = Column(Text, default="")
+    off_hours_is_html = Column(Boolean, default=False, server_default="0", nullable=False)
     off_hours_message = Column(Text, default="")
     business_hours_enabled = Column(Boolean, default=False)
     business_start_hour = Column(Integer, default=9)
@@ -947,6 +982,7 @@ class UserAccount(Base):
     plan_tier = Column(String(16), default="free", nullable=False, index=True)
     feature_keys_json = Column(Text, default="[]", nullable=False)
     access_expires_at = Column(DateTime, nullable=True)
+    advertisement_is_html = Column(Boolean, default=False, server_default="0", nullable=False)
     advertisement_text = Column(
         Text,
         default=DEFAULT_FREE_ADVERTISEMENT_TEXT,

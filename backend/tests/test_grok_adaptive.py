@@ -19,13 +19,27 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(stack.close)
         stack.enter_context(tenant_scope(22))
         stack.enter_context(patch("db.crud_settings.get_ai_provider_config",
-                                  return_value={"api_key": "offline", "model": "grok-4.6"}))
+                                  return_value={"api_key": "offline", "model": "grok-4.3"}))
         self.common = stack.enter_context(patch("db.crud_settings.get_ai_common_rewrite_rules",
             return_value="高比例也只轻微润色\n原词保护：蓝桔灯"))
         self.templates = stack.enter_context(patch("db.crud_ai_prompts.get_routing_prompts"))
         self.request = stack.enter_context(patch("bot.grok_rewriter._request_completion", new_callable=AsyncMock))
         self.task = SimpleNamespace(ai_rewrite_enabled=True, owner_user_id=22, ai_prompt_mode="auto",
                                     ai_rewrite_provider="grok", ai_rewrite_max_chars=800)
+
+    async def test_humor_applies_to_both_contact_modes_and_retry(self):
+        for cleanup in (False, True):
+            self.task.remove_contact_lines = cleanup
+            self.request.reset_mock()
+            self.request.side_effect = [(EDIT + " 999元", None), (EDIT, None)]
+            self.assertEqual(await rewrite_text(self.task, SOURCE), (EDIT, None))
+            self.assertEqual(self.request.await_count, 2)
+            for call in self.request.await_args_list:
+                prompt = call.args[2]["messages"][0]["content"]
+                self.assertIn("调侃尺度再放开约 10%", prompt)
+                self.assertIn("不新增露骨细节", prompt)
+                self.assertIn("风险提醒", prompt)
+            self.assertIn("逐项核对次数", prompt)
 
     async def test_full_body_is_one_input_and_ratio_does_not_leak_into_prompt(self):
         source = SOURCE + "\n\n蓝桔灯\n" + CONTACT
@@ -192,3 +206,121 @@ class AdaptiveTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(process_content(source, self.task, apply_templates=False)["text"], line)
         with patch("bot.content_processor.get_contact_rule_config", return_value={"keywords": ["微信"]}):
             self.assertTrue(process_content(source, self.task, apply_templates=False)["blocked"])
+
+    def test_style_guidance_follows_visible_length_and_task_cleanup(self):
+        from bot.grok_adaptive import build_adaptive_prompt
+        for low, high, count in ((1, 20, "0—1"), (21, 100, "1—2"), (101, 300, "2—4"),
+                                 (301, 600, "3—6"), (601, 1000, "4—8")):
+            for n in (low, high):
+                for cleanup in (False, True):
+                    with self.subTest(n=n, cleanup=cleanup):
+                        prompt = build_adaptive_prompt("<b>" + "好" * n + "</b>\n ", 2000, (), cleanup=cleanup)
+                        self.assertIn(f"装饰表情建议 {count} 个", prompt)
+                        self.assertIn("可以不用", prompt)
+                        self.assertIn("清单内部每项一行", prompt)
+                        self.assertIn("娱乐故事用自然段", prompt)
+                        self.assertEqual("任务已选择删除" in prompt, cleanup)
+                        self.assertEqual("保留所有账号" in prompt, not cleanup)
+
+    async def test_visible_style_only_edits_survive_both_contact_modes(self):
+        for cleanup in (False, True):
+            self.task.remove_contact_lines = cleanup
+            for result in ("🥂 " + SOURCE, "<b>" + SOURCE[:5] + "</b>" + SOURCE[5:],
+                           SOURCE.replace("，", "，\n\n", 1), SOURCE + " 🤭"):
+                with self.subTest(cleanup=cleanup, result=result):
+                    self.request.return_value = result, None
+                    details = {}
+                    self.assertEqual(await rewrite_text(self.task, SOURCE, details=details), (result, None))
+                    self.assertEqual(details["rewrite_status"], "changed")
+                    self.assertIn("排版", details["rewrite_reason"])
+                    self.assertEqual(details["rewrite_attempts"], 1)
+
+    async def test_equivalent_markup_and_invisible_edits_keep_source(self):
+        source = "<b>聚会</b>\n" + SOURCE
+        self.request.return_value = "<strong>聚会</strong>\r\n\u200b" + SOURCE, None
+        details = {}
+        self.assertEqual(await rewrite_text(self.task, source, details=details), (source, None))
+        self.assertEqual(details["rewrite_status"], "preserved")
+
+    async def test_fact_icons_trigger_correction_but_decorative_bullets_do_not(self):
+        for original, wrong in (("评分 ⭐⭐⭐", "评分 ⭐⭐"), ("营业状态：✅", "营业状态：❌"),
+                                ("1️⃣ 到店", "1 到店")):
+            source = original + "\n✅ " + SOURCE
+            good = original + "\n▫️ " + SOURCE
+            self.request.side_effect = [(good.replace(original, wrong), None), (good, None)]
+            details = {}
+            self.assertEqual(await rewrite_text(self.task, source, details=details), (good, None))
+            self.assertEqual(details["rewrite_attempts"], 2)
+            self.assertIn("装饰表情建议", details["rewrite_prompt"])
+            self.assertIn("状态和数量符号", details["retry_reason"])
+
+    async def test_style_cannot_bypass_price_or_html_validation(self):
+        source = SOURCE + "\n" + CONTACT
+        for unsafe in ("💰 " + source.replace("680元", "680美元"), "<b>" + source,
+                       "🎤 " + source.replace("@example_demo", "@different_demo")):
+            self.request.return_value = unsafe, None
+            out, error = await rewrite_text(self.task, source)
+            self.assertEqual(out, source)
+            self.assertTrue(error)
+
+    async def test_preview_returns_styled_body_even_when_wording_is_identical(self):
+        from api.server import AiRewritePreview, api_ai_rewrite_preview
+        self.request.return_value = "🎤 <b>朋友聚会</b>\n\n" + SOURCE, None
+        result = await api_ai_rewrite_preview(AiRewritePreview(text="朋友聚会\n" + SOURCE))
+        self.assertEqual(result["text"], self.request.return_value[0])
+        self.assertEqual(result["rewrite_status"], "changed")
+        self.assertEqual(result["rewrite_attempts"], 1)
+
+    def test_remove_stacked_decoration_and_separator_lines(self):
+        from bot.grok_adaptive import tidy_decorations
+        post = ("😀😀朋友聚会😀😀🏅\n⚡️⚡️⚡️⚡️⚡️⚡️⚡️⚡️\n"
+                "🍑先聊聊😍😍😍😍😍😍\n😍😍😍😍😍😍😍\n最后再唱歌。")
+        self.assertEqual(tidy_decorations(post), "😀朋友聚会\n\n先聊聊\n\n最后再唱歌。")
+        for line, expected in (("散场了👑💼", "散场了👑"), ("热闹⚡️  🔥", "热闹⚡️"),
+                               ("🔥<b>🔥聚会</b>", "🔥<b>聚会</b>"),
+                               ("🤭好玩💥又开心", "🤭好玩 又开心"),
+                               ("👨‍👩‍👧‍👦👍🏻聚会", "👨‍👩‍👧‍👦聚会"),
+                               ("👍🏽👍🏽可以", "👍🏽可以")):
+            self.assertEqual(tidy_decorations(line), expected)
+            self.assertEqual(tidy_decorations(expected), expected)
+
+    def test_decoration_limits_exclude_ratings_links_keycaps_and_status(self):
+        from bot.grok_adaptive import tidy_decorations
+        protected = ("推荐指数：🔥🔥🔥🔥\n评分\n💎💎💎\n状态：🟢🟢\n1️⃣ 2️⃣ 3️⃣\n"
+                     "数量：🍺🍺🍺\n✅ 已确认 ❌ 已满\n🇨🇳🇸🇬\n"
+                     '预约：@example_demo\n<a href="https://example.org/a">点这里📱📱</a>\n'
+                     "https://t.me/demo/3\n<code>🔥🔥</code>")
+        self.assertEqual(tidy_decorations(protected), protected)
+        source = "🎤朋友聚会\n🍷聊聊天\n🥂再唱歌\n😀看谁先上场"
+        self.assertEqual(tidy_decorations(source), "🎤朋友聚会\n聊聊天\n再唱歌\n看谁先上场")
+
+    async def test_stacks_are_cleaned_before_model_and_after_html_decoding(self):
+        self.request.return_value = "<b>" + SOURCE + "</b>" + "&#128525;" * 100, None
+        self.task.ai_rewrite_max_chars = 100
+        result, error = await rewrite_text(self.task, SOURCE + "⚡️⚡️⚡️")
+        self.assertIsNone(error)
+        self.assertEqual(self.request.await_count, 1)
+        self.assertEqual(self.request.await_args.args[2]["messages"][1]["content"], SOURCE + "⚡️")
+        self.assertEqual(result, "<b>" + SOURCE + "</b>😍")
+
+    async def test_source_cleanup_survives_fallback_but_footer_is_untouched(self):
+        from bot.content_processor import process_content_async
+        self.prepare_cleanup()
+        footer = "新客服 @new_shop 📱📱"
+        for err in ("HTTP 429", None):
+            with self.subTest(err=err):
+                self.request.return_value = (EDIT + "🔥🔥🔥", err)
+                with patch("bot.content_processor.get_template_part", side_effect=["", "", footer]):
+                    result = await process_content_async(SOURCE + "🎤🎤🎤\n⚡️⚡️⚡️\n@old_shop", self.task)
+                self.assertEqual(result["ai_rewritten"], not err)
+                self.assertEqual(result["text"], (SOURCE + "🎤" if err else EDIT + "🔥") + "\n\n" + footer)
+
+    async def test_other_modes_do_not_apply_grok_decoration_cleanup(self):
+        from bot.content_processor import process_content_async
+        source = SOURCE + "🎤🎤🎤"
+        self.task.remove_contact_lines = False
+        for provider, mode in (("deepseek", "auto"), ("grok", "routed"), ("grok", "fixed")):
+            self.task.ai_rewrite_provider, self.task.ai_prompt_mode = provider, mode
+            with patch("bot.grok_rewriter.rewrite_text", return_value=(source, "offline")):
+                result = await process_content_async(source, self.task)
+            self.assertEqual(result["text"], source)

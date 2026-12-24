@@ -140,8 +140,8 @@ class ManagedChannelsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.query(MyChannel).one().chat_id, "-100999")
 
     async def test_http_routes_require_auth_and_reject_foreign_accounts(self):
-        from api import server
-        from db import crud_my_channels
+        from api import channel_pages, server
+        from db import channel_overview, crud_my_channels
         async def request(method, url, body=None, authenticated=True):
             path, _, query = url.partition("?")
             payload = json.dumps(body).encode() if body is not None else b""
@@ -172,6 +172,8 @@ class ManagedChannelsTest(unittest.IsolatedAsyncioTestCase):
         store.save_scan(1, [result()])
         with patch.object(server, "get_user_by_session_token", return_value=({"id": 10, "role": "admin"}, 1)), \
              patch.object(server, "account_manager", SimpleNamespace(get_client=lambda _: SimpleNamespace(is_connected=lambda: True))), \
+             patch.object(channel_pages, "SessionLocal", self.Session), \
+             patch.object(channel_overview, "SessionLocal", self.Session), \
              patch.object(crud_my_channels, "SessionLocal", self.Session):
             self.assertEqual((await request("GET", "/api/my-channels/managed/discovery", authenticated=False)).status_code, 401)
             response = await request("GET", "/api/my-channels/managed/discovery")
@@ -184,6 +186,11 @@ class ManagedChannelsTest(unittest.IsolatedAsyncioTestCase):
             response = await request("GET", "/api/my-channels?managed_account_id=1&managed_role=creator")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(len(response.json()["items"]), 1)
+            page = await request("GET", "/api/my-channels/page?managed_account_id=1&managed_role=creator")
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(page.json()["items"], response.json()["items"])
+            page = await request("GET", "/api/my-channels/page?managed_account_id=3")
+            self.assertEqual(page.json()["total"], 0)
             response = await request("POST", "/api/my-channels/managed/import", {"chat_ids": []})
             self.assertEqual(response.status_code, 422)
 

@@ -12,8 +12,7 @@
         <request-button v-if="can('alerts')" link type="warning" @click="open({kind:'alerts'})">
           <el-icon><Bell /></el-icon>待确认告警 {{ report.pending_alerts }}
         </request-button>
-        <request-button v-if="can('listener_tasks')" type="primary" :icon="Plus" @click="open({kind:'listener'})">新增监听</request-button>
-        <request-button v-if="can('clone_tasks')" :icon="Plus" @click="open({kind:'clone'})">新增克隆</request-button>
+        <request-button v-if="canCreateTask" type="primary" :icon="Plus" @click="open({kind:'create'})">新增任务</request-button>
       </div>
     </header>
     <el-alert v-if="failure" :title="failure" :closable="false" type="error" show-icon>
@@ -70,8 +69,9 @@ const props = defineProps({
   api: { type: Object, required: true },
   open: { type: Function, required: true },
   revision: Number,
+  canCreateTask: Boolean,
 })
-const labels = { listener: "监听", clone: "克隆", channel: "频道", account: "账号" }
+const labels = { listener: "监听", clone: "多条克隆", channel: "频道", account: "账号" }
 const report = ref(null)
 const busy = ref(false)
 const failure = ref("")

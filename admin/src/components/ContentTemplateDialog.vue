@@ -80,55 +80,9 @@
             </div>
           </div>
 
-          <div v-if="showRichToolbar" class="rich-toolbar">
-            <el-button-group>
-              <el-tooltip
-                v-for="action in primaryFormatActions"
-                :key="action.key"
-                :content="action.label"
-                placement="top"
-              >
-                <request-button
-                  size="small"
-                  :aria-keyshortcuts="action.key === 'code' ? 'Control+Shift+M' : undefined"
-                  @mousedown.prevent
-                  @click="applyFormat(index, action)"
-                >
-                  {{ action.shortLabel }}
-                </request-button>
-              </el-tooltip>
-            </el-button-group>
-
-            <el-dropdown trigger="click" @command="(key) => applyFormatByKey(index, key)">
-              <request-button size="small">
-                更多格式
-              </request-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item
-                    v-for="action in moreFormatActions"
-                    :key="action.key"
-                    :command="action.key"
-                  >
-                    {{ action.label }}
-                  </el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-
-            <request-button size="small" @click="clearHtmlTags(index)">
-              清除格式
-            </request-button>
-          </div>
-
-          <el-input
-            :ref="(el) => setTextareaRef(el, index)"
-            v-model="item.content"
-            type="textarea"
-            :rows="localForm.type === 'filter' ? 5 : 4"
-            :placeholder="contentPlaceholder"
-            @keydown.ctrl.shift.m.exact="toggleMonospace($event, index)"
-          />
+          <TelegramEditor v-if="showRichToolbar" v-model="item.content" target="template"
+            :rows="4" :aria-label="'内容 ' + (index + 1)" :placeholder="contentPlaceholder" />
+          <el-input v-else v-model="item.content" type="textarea" :rows="5" :placeholder="contentPlaceholder" />
         </div>
       </div>
 
@@ -145,12 +99,12 @@
 </template>
 
 <script setup>
+import TelegramEditor from "../../../frontend-shared/TelegramEditor.vue"
 import PostLinkOptions from '../../../frontend-shared/PostLinkOptions.vue'
 import { linkFallback, postLinkConfig } from '../../../frontend-shared/linkRules.mjs'
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
-import { monospace, formatSelection } from '../../../frontend-shared/telegramFormat.mjs'
 
-import { computed, nextTick, reactive, ref, watch } from "vue"
+import { computed, reactive, ref, watch } from "vue"
 import { CONTENT_RULE_TYPE_META } from "../config/contentRuleSections"
 
 const props = defineProps({
@@ -166,7 +120,6 @@ const ruleTypeOptions = Object.entries(CONTENT_RULE_TYPE_META).map(([value, meta
 
 let localKeySeed = 1
 
-const textareaRefs = {}
 
 const localForm = reactive({
   id: null,
@@ -209,25 +162,6 @@ const DEFAULT_CONTACT_CONFIG = {
 const contactConfig = reactive({ ...DEFAULT_CONTACT_CONFIG })
 const contactKeywordText = ref(DEFAULT_CONTACT_CONFIG.keywords.join("\n"))
 const contactRegexText = ref("")
-
-const primaryFormatActions = [
-  { key: "bold", label: "加粗", shortLabel: "B", prefix: "<b>", suffix: "</b>", sample: "加粗文字" },
-  { key: "italic", label: "斜体", shortLabel: "I", prefix: "<i>", suffix: "</i>", sample: "斜体文字" },
-  { key: "underline", label: "下划线", shortLabel: "U", prefix: "<u>", suffix: "</u>", sample: "下划线文字" },
-  { key: "strike", label: "删除线", shortLabel: "S", prefix: "<s>", suffix: "</s>", sample: "删除线文字" },
-  { ...monospace, shortLabel: "等宽", label: "等宽（Ctrl+Shift+M）" },
-]
-
-const moreFormatActions = [
-  { key: "spoiler", label: "隐藏剧透", prefix: "<tg-spoiler>", suffix: "</tg-spoiler>", sample: "隐藏文字" },
-  { key: "link", label: "链接模板", prefix: '<a href="https://t.me/username">', suffix: "</a>", sample: "点击联系" },
-  { key: "pre", label: "预格式文本", prefix: "<pre>", suffix: "</pre>", sample: "预格式文本" },
-  { key: "quote", label: "引用", prefix: "<blockquote>", suffix: "</blockquote>", sample: "引用内容" },
-]
-const allFormatActions = [
-  ...primaryFormatActions,
-  ...moreFormatActions,
-]
 
 const contentTitle = computed(() => {
   if (localForm.type === "filter") return "过滤关键词"
@@ -282,67 +216,10 @@ function addItem() {
 
 function removeItem(index) {
   localForm.items.splice(index, 1)
-  delete textareaRefs[index]
 
   if (!localForm.items.length) {
     addItem()
   }
-}
-
-function setTextareaRef(el, index) {
-  if (el) {
-    textareaRefs[index] = el
-  }
-}
-
-function getTextarea(index) {
-  const input = textareaRefs[index]
-  return input?.textarea || input?.$refs?.textarea || null
-}
-
-function applyFormatByKey(index, key) {
-  const action = allFormatActions.find((item) => item.key === key)
-
-  if (action) {
-    applyFormat(index, action)
-  }
-}
-
-function toggleMonospace(event, index) {
-  if (!showRichToolbar.value || event.isComposing || event.repeat) return
-  event.preventDefault()
-  applyFormat(index, monospace)
-}
-
-async function applyFormat(index, action) {
-  const item = localForm.items[index]
-
-  if (!item) return
-
-  const textarea = getTextarea(index)
-  const value = item.content || ""
-  const edit = formatSelection(value, textarea, action)
-  item.content = edit.value
-
-  await nextTick()
-
-  const nextTextarea = getTextarea(index)
-
-  if (nextTextarea) {
-    nextTextarea.focus()
-    nextTextarea.setSelectionRange(edit.start, edit.end)
-  }
-}
-
-async function clearHtmlTags(index) {
-  const item = localForm.items[index]
-
-  if (!item) return
-
-  item.content = (item.content || "").replace(/<\/?[^>]+>/g, "")
-
-  await nextTick()
-  getTextarea(index)?.focus()
 }
 
 function submit() {
@@ -473,8 +350,7 @@ function toPositiveNumber(value, fallback) {
   color: #303133;
 }
 
-.content-actions,
-.rich-toolbar {
+.content-actions {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -483,11 +359,6 @@ function toPositiveNumber(value, fallback) {
 .content-actions {
   flex-wrap: wrap;
   justify-content: flex-end;
-}
-
-.rich-toolbar {
-  flex-wrap: wrap;
-  margin-bottom: 8px;
 }
 
 .weight-input {
@@ -517,11 +388,6 @@ function toPositiveNumber(value, fallback) {
 @media (max-width: 820px) {
   .content-item-head {
     flex-wrap: wrap;
-  }
-
-  .rich-toolbar :deep(.el-button) {
-    min-width: 44px;
-    min-height: 40px;
   }
 
 }

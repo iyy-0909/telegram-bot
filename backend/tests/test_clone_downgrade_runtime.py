@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from auth.tenant import tenant_scope
 from bot import cloner
 from db import crud_users
 from db.models import CloneTask, ListenerTask, UserAccount
@@ -124,7 +125,9 @@ class CloneDowngradeRuntimeTests(unittest.IsolatedAsyncioTestCase):
         raw_text = "original content"
 
         async def paid_processing(_raw_text, _task):
-            crud_users.update_user_access(user_id, plan_tier="free")
+            # Model a concurrent administrator request, separate from the worker.
+            with tenant_scope(999, is_admin=True):
+                crud_users.update_user_access(user_id, plan_tier="free")
             return {
                 "blocked": False,
                 "text": "PAID AI RESULT",
@@ -264,7 +267,9 @@ class CloneDowngradeRuntimeTests(unittest.IsolatedAsyncioTestCase):
         }
 
         async def queue_wait_then_send(sender, *args, **kwargs):
-            crud_users.update_user_access(user_id, plan_tier="free")
+            # Model a concurrent administrator request, separate from the worker.
+            with tenant_scope(999, is_admin=True):
+                crud_users.update_user_access(user_id, plan_tier="free")
             return await sender(
                 *args,
                 task=kwargs["task"],

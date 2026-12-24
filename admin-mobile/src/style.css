@@ -85,6 +85,11 @@ select {
   font: inherit;
 }
 
+/* iOS checks the focused control's font size, including the input inside el-select. */
+:root :is(input, textarea, select, .el-select__input-calculator) {
+  font-size: max(16px, 1em);
+}
+
 .mobile-shell {
   --mobile-header-height: calc(65px + env(safe-area-inset-top));
   min-height: 100vh;
@@ -190,7 +195,6 @@ select {
 }
 
 .data-card,
-.metric-card,
 .empty-state {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -355,8 +359,7 @@ select {
   margin-left: 0;
 }
 
-.inline-actions,
-.rich-actions {
+.inline-actions {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -365,53 +368,20 @@ select {
   margin-bottom: 8px;
 }
 
-.rich-editor {
-  width: 100%;
-  min-width: 0;
-}
-
-.rich-editor .rich-actions {
+.template-editors {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  width: 100%;
 }
 
-@media (min-width: 600px) {
-  .rich-editor .rich-actions {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-  }
-}
-
-.rich-editor .rich-actions .el-button {
+.template-editors .el-button {
   margin: 0;
-  min-height: 44px;
-  padding-inline: 6px;
 }
 
 .media-upload-field {
   display: grid;
   gap: 8px;
-}
-
-.metric-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.metric-card {
-  padding: 12px;
-}
-
-.metric-label {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.metric-value {
-  margin-top: 5px;
-  font-size: 24px;
-  line-height: 30px;
-  font-weight: 800;
 }
 
 .bottom-nav {
@@ -589,7 +559,6 @@ select {
   background: rgba(245, 247, 251, 0.98);
 }
 
-.task-view-tabs .el-tabs__header,
 .channel-view-tabs .el-tabs__header {
   margin-bottom: 0;
 }
@@ -601,7 +570,7 @@ select {
   }
 }
 
-.task-section .search-bar,
+.task-section .search-bar { top: calc(var(--mobile-header-height) + 44px); }
 .channel-section .search-bar {
   top: calc(var(--mobile-header-height) + var(--el-tabs-header-height, 40px));
 }
@@ -612,29 +581,6 @@ select {
 
 .task-log-page {
   padding-top: 12px;
-}
-
-.task-log-page .search-bar {
-  position: static;
-  padding: 0;
-  background: transparent;
-  backdrop-filter: none;
-}
-
-.log-drawer {
-  display: grid;
-  gap: 12px;
-}
-
-.log-drawer .search-bar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  margin: 0;
-}
-
-.log-summary {
-  margin-top: 2px;
 }
 
 .log-list {

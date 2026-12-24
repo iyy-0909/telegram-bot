@@ -114,7 +114,9 @@ class ControlAlertTests(unittest.IsolatedAsyncioTestCase):
                     "listener_task_id": 39,
                 },
             )
-            listener_health._alert_last_sent[alert["alert_key"]] = 123
+            listener_health._alert_last_sent[202, alert["alert_key"]] = 123
+            listener_health._alert_last_sent[203, alert["alert_key"]] = 456
+            self.addCleanup(listener_health._alert_last_sent.pop, (203, alert["alert_key"]), None)
             resolved_count = listener_health.resolve_health_alerts(
                 39,
                 "最新源内容已成功发送",
@@ -133,7 +135,8 @@ class ControlAlertTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(resolved_count, 1)
-        self.assertNotIn(alert["alert_key"], listener_health._alert_last_sent)
+        self.assertNotIn((202, alert["alert_key"]), listener_health._alert_last_sent)
+        self.assertIn((203, alert["alert_key"]), listener_health._alert_last_sent)
         self.assertEqual(resolved["status"], "resolved")
         self.assertEqual(resolved["context"]["resolution_reason"], "最新源内容已成功发送")
         self.assertEqual(reopened["status"], "pending")

@@ -3,6 +3,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from auth.tenant import tenant_scope
 from bot import listener_auto_catchup
 from bot.listener_auto_catchup import catchup_latest_listener_message
 
@@ -28,7 +29,8 @@ class ListenerAutoCatchupTests(unittest.IsolatedAsyncioTestCase):
         listener_auto_catchup._active_catchup_tasks.clear()
 
     async def test_background_worker_is_retained_and_duplicate_start_is_rejected(self):
-        task = SimpleNamespace(id=46)
+        self.enterContext(tenant_scope(1, is_admin=True))
+        task = SimpleNamespace(id=46, owner_user_id=1)
         release = asyncio.Event()
 
         async def wait_for_release(*_args, **_kwargs):
@@ -53,12 +55,23 @@ class ListenerAutoCatchupTests(unittest.IsolatedAsyncioTestCase):
             )
 
             self.assertIs(
-                listener_auto_catchup._active_catchup_tasks[46],
+                listener_auto_catchup._active_catchup_tasks[1, 46],
                 worker,
             )
             self.assertIsNone(duplicate)
-
+            with tenant_scope(2):
+                self.assertFalse(listener_auto_catchup.is_listener_catchup_running(46))
+                with self.assertRaises(PermissionError):
+                    listener_auto_catchup.start_listener_catchup_background(
+                        task, force=False, limit=8, queue_item_id="foreign",
+                    )
+                other = listener_auto_catchup.start_listener_catchup_background(
+                    SimpleNamespace(id=46, owner_user_id=2), force=False, limit=8, queue_item_id="other",
+                )
+                self.assertIsNotNone(other)
+                self.assertIsNot(other, worker)
             release.set()
+            await other
             await worker
             await asyncio.sleep(0)
 

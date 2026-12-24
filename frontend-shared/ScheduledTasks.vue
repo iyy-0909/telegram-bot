@@ -2,14 +2,12 @@
   <section class="schedules" :class="{ compact }">
     <header>
       <div>
-        <h2 v-if="!mobile">定时任务</h2>
         <span class="subtle">北京时间 · UTC+8</span>
       </div>
+      <request-button type="primary" :icon="Plus" :disabled="busy || !!error || !channels.length" @click="createTask()">
+        {{ cloneOnly ? "新增单条克隆" : "新增定时任务" }}
+      </request-button>
       <request-button v-if="!mobile" :icon="Refresh" :loading="loading" :disabled="busy" @click="refresh">刷新</request-button>
-      <request-button type="primary" plain :disabled="busy || !channels.length || !!error"
-        @click="edit(null, true)">单条克隆</request-button>
-      <request-button type="primary" :icon="Plus" :disabled="busy || !channels.length || !!error"
-        @click="edit()">新增任务</request-button>
     </header>
     <el-alert v-if="error" type="error" show-icon :title="error" :closable="false">
       <request-button link type="primary" :disabled="busy" @click="refresh">重新加载</request-button>
@@ -18,7 +16,7 @@
       <el-alert v-if="!loading && !channels.length" type="warning" :closable="false" show-icon
         title="暂无可用频道，请先在「我的频道」启用目标频道并绑定可发帖的 Bot。" />
       <div v-if="rows.length" class="filters">
-        <TableSearch v-model="keyword" placeholder="搜索频道、帖子链接或消息" label="搜索定时任务" />
+        <TableSearch v-model="keyword" :placeholder="cloneOnly ? '搜索频道、任务名或帖子链接' : '搜索频道或消息'" :label="cloneOnly ? '搜索单条克隆' : '搜索定时任务'" />
         <el-select v-model="status" aria-label="任务状态" placeholder="全部状态" clearable>
           <el-option v-for="(item, key) in states" :key="key" :value="key" :label="item.label" />
         </el-select>
@@ -49,7 +47,7 @@
       </template>
       <el-table v-else-if="pageRows.length" :data="pageRows" row-key="id" max-height="560" border>
         <el-table-column prop="channel_title" label="目标频道" min-width="128" show-overflow-tooltip />
-        <el-table-column prop="summary" label="消息内容 / 源帖子" min-width="148" show-overflow-tooltip />
+        <el-table-column prop="summary" :label="cloneOnly ? '源帖子' : '消息内容'" min-width="148" show-overflow-tooltip />
         <el-table-column label="按钮" width="62" align="center">
           <template #default="{ row }">{{ row.buttons.length || '—' }}</template>
         </el-table-column>
@@ -90,11 +88,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue"
 import { Plus, Refresh } from "@element-plus/icons-vue"
 import { ElMessage, ElMessageBox } from "element-plus"
+import { scheduleRows } from "./taskWorkspace.mjs"
 import { searchRows } from "./search.mjs"
 import { intervalLabel, scheduleError } from "./scheduledTasks.mjs"
 import ScheduledTaskEditor from "./ScheduledTaskEditor.vue"
 
-const props = defineProps({ api: { type: Object, required: true }, mobile: Boolean })
+const props = defineProps({ api: { type: Object, required: true }, mobile: Boolean, cloneOnly: Boolean })
 const states = {
   pending: { label: "待发送", type: "primary" },
   paused: { label: "已暂停", type: "info" },
@@ -124,13 +123,28 @@ function notify(message, type = "success") {
   feedback?.close()
   feedback = ElMessage({ message, type, duration: type === "error" ? 4800 : 1900 })
 }
-async function edit(row, clone = false) {
+let pendingList
+async function createTask(channelId) {
+  await pendingList
+  if (!editor.value) return
+  if (acting.value) return notify("请等待当前操作完成", "info")
+  if (error.value || !channels.value.length) {
+    notify(error.value || "请先在「我的频道」启用目标频道并绑定可发帖的 Bot", "warning")
+    return
+  }
+  if (channelId && !channels.value.some(item => item.id === channelId)) {
+    notify("该频道不可用，请先检查频道状态和 Bot 发帖权限", "warning")
+    return
+  }
+  return edit(null, channelId)
+}
+async function edit(row, channelId) {
   feedback?.close()
-  if (!clone && !row?.clone) return editor.value.open(row)
+  if (!props.cloneOnly) return editor.value.open(row, null, channelId)
   acting.value = true
   try {
     const { data } = await props.api.cloneOptions()
-    editor.value.open(row, data)
+    editor.value?.open(row, data, channelId)
   } catch (e) {
     notify(scheduleError(e), "error")
   } finally {
@@ -143,7 +157,8 @@ const filteredRows = computed(() => {
 })
 const pageRows = computed(() => filteredRows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const emptyText = computed(() => rows.value.length ? "未找到符合条件的任务，请调整筛选条件。" :
-  channels.value.length ? "暂无定时任务，点击「新增任务」设置发送频率和时间。" : "频道配置完成后，点击刷新即可新增任务。")
+  !channels.value.length ? "频道配置完成后，点击刷新即可新增任务。" :
+  props.cloneOnly ? "暂无单条克隆，点击「新增单条克隆」开始创建。" : "暂无定时任务，点击「新增定时任务」设置发送频率和时间。")
 
 watch([keyword, status], () => { page.value = 1 })
 watch(() => filteredRows.value.length, count => {
@@ -154,22 +169,26 @@ function reset() {
   status.value = ""
 }
 function frequency(row) {
+  if (row.send_now) return "立即发送 · 仅一次"
   if (row.repeat === "interval") return intervalLabel(row.interval_minutes) + "一次"
   return (row.repeat === "daily" ? "每天" : row.schedule_date) + " " + row.send_time
 }
 function lastRun(row) {
   const label = { sent: "已发送", filtered: "已按规则过滤", failed: "失败", missed: "错过" }[row.last_status]
-  return label + " " + (row.last_run_at || "")
+  return [label + " " + (row.last_run_at || ""), row.last_media_result].filter(Boolean).join(" · ")
 }
 
-async function refresh({ background = false } = {}) {
-  if (loading.value) return
+function refresh(options) {
+  if (!pendingList) pendingList = loadList(options).finally(() => { pendingList = null })
+  return pendingList
+}
+async function loadList({ background = false } = {}) {
   loading.value = true
   error.value = ""
   try {
     const { data } = await props.api.list()
     const names = new Map(data.channels.map(c => [c.id, c.title || c.username || c.chat_id]))
-    rows.value = data.items.map(row => {
+    rows.value = scheduleRows(data.items, props.cloneOnly).map(row => {
       if (!row.clone) return { ...row, summary: row.content }
       return {
         ...row,
@@ -207,9 +226,13 @@ async function perform(row, action) {
   if (action === "编辑" || action === "重新安排") return edit(row)
   acting.value = true
   try {
-    if (action !== "恢复") {
+    if (action === "恢复" && row.send_now) {
+      await ElMessageBox.confirm('恢复后将立即向「' + row.channel_title + '」发送一次。', "恢复单条克隆", {
+        type: "warning", confirmButtonText: "确认发送", cancelButtonText: "取消",
+      })
+    } else if (action !== "恢复") {
       const hint = action === "删除" ? "删除后无法恢复，已发出的消息不会撤回。" : "暂停期间不会发送消息。"
-      await ElMessageBox.confirm(`确认${action}「${row.channel_title}」的定时任务？${hint}`, action + "任务", {
+      await ElMessageBox.confirm(`确认${action}「${row.channel_title}」的${props.cloneOnly ? "单条克隆" : "定时任务"}？${hint}`, action + "任务", {
         type: "warning", confirmButtonText: "确认" + action, cancelButtonText: "取消",
       })
     }
@@ -235,7 +258,7 @@ onUnmounted(() => {
   media.removeEventListener("change", updateWidth)
   window.clearInterval(statusTimer)
 })
-defineExpose({ refresh })
+defineExpose({ refresh, createTask })
 </script>
 
 <style scoped>
@@ -244,7 +267,6 @@ header, .filters, .identity, .actions { display: flex; align-items: center; gap:
 header { margin-bottom: 16px; }
 header > div { flex: 1; }
 header .el-button, .actions .el-button { margin: 0; }
-h2 { margin: 0 0 3px; font-size: 19px; }
 .subtle { color: var(--el-text-color-regular); font-size: var(--el-font-size-small); }
 .failure { color: var(--el-color-danger-dark-2); }
 .schedule-list {
@@ -271,9 +293,8 @@ article p { margin: 6px 0 0; }
 .compact .filters :deep(.el-input__wrapper), .compact .filters :deep(.el-select__wrapper) { min-height: 40px; }
 @media (max-width: 600px) {
   header { gap: 6px; flex-wrap: wrap; }
-  header > div { flex-basis: 100%; }
+  header > div { min-width: max-content; }
   header .el-button { padding-inline: 10px; }
-  h2 { font-size: 17px; }
   .filters .table-search { flex-basis: 100%; }
   .el-pagination { justify-content: center; }
 }

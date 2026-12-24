@@ -1,3 +1,4 @@
+from auth.tenant import current_tenant_user_id
 from db.crud_bot import (
     get_bot,
     get_bot_for_target,
@@ -58,6 +59,9 @@ async def send_prepared_by_bot(target_channel: str, prepared: dict, bot_id=None)
 
     单个目标发送失败时返回 False，不向上抛出，避免整组任务中断。
     """
+    owner = current_tenant_user_id()
+    if owner is None:
+        raise PermissionError("缺少分发任务的所属用户")
     raw_target_channel = target_channel
     target_channel = normalize_target_channel(target_channel)
     bot = None
@@ -114,6 +118,8 @@ async def send_prepared_by_bot(target_channel: str, prepared: dict, bot_id=None)
         prepared["_last_error_target"] = target_channel
         return False
 
+    if bot.owner_user_id != owner:
+        raise PermissionError("分发 Bot 归属不符")
     try:
         logger.info(
             f"Bot 分发开始 | bot_id={bot.id} | bot_name={bot.name} | "

@@ -3,12 +3,16 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+from contextlib import nullcontext
+
+from bot import local_api
 
 import requests
 from requests import exceptions as request_exceptions
 
 from db.crud_bot import normalize_target_channel
 from bot.logger import logger
+from bot.media_timeouts import DEFAULT_TRANSFER, upload_seconds
 from utils.proxy_utils import is_production
 from utils.proxy_utils import normalize_bot_api_proxy_for_runtime
 from utils.redaction import (
@@ -18,8 +22,8 @@ from utils.redaction import (
 )
 
 
-BOT_API_BASE = "https://api.telegram.org"
-REQUEST_TIMEOUT = 180
+BOT_API_BASE = local_api.CLOUD
+REQUEST_TIMEOUT = DEFAULT_TRANSFER
 DEFAULT_BOT_API_PROXY = "http://127.0.0.1:7897"
 
 
@@ -107,7 +111,7 @@ def is_parse_mode_error(error: Exception) -> bool:
 
 def build_url(token: str, method: str) -> str:
     token = (token or "").strip()
-    return f"{BOT_API_BASE}/bot{token}/{method}"
+    return f"{local_api.endpoint(token)}/bot{token}/{method}"
 
 
 def normalize_chat_id(chat_id: str) -> str:
@@ -147,28 +151,46 @@ def describe_request_error(error: Exception, method: str) -> str:
 
 
 def request_post(token: str, method: str, data=None, files=None):
-    url = build_url(token, method)
-    session = requests.Session()
-    session.trust_env = False
-    proxies = get_bot_api_proxies()
+    token = (token or "").strip()
+    timeout = REQUEST_TIMEOUT
+    large = False
+    if files and method in {"sendPhoto", "sendVideo", "sendDocument", "sendMediaGroup"}:
+        try:
+            size = sum(os.fstat(file.fileno()).st_size for file in files.values())
+            large = size > local_api.CLOUD_LIMIT
+            timeout = upload_seconds(size)
+        except (AttributeError, OSError, ValueError):
+            pass  # Non-file inputs have no reliable size.
 
     try:
-        response = session.post(
-            url,
-            data=data or {},
-            files=files,
-            timeout=REQUEST_TIMEOUT,
-            proxies=proxies,
-        )
+        staged = local_api.staged(data or {}, files, method) if large else nullcontext(data or {})
+        with staged as fields:
+            local_api.check_file_fields(data or {})
+            base = local_api.endpoint(token, migrate=large)
+            session = requests.Session()
+            session.trust_env = False
+            response = session.post(
+                f"{base}/bot{token}/{method}",
+                data=fields, files=None if large else files,
+                timeout=(10, timeout) if base == local_api.LOCAL else timeout,
+                proxies={} if base == local_api.LOCAL else get_bot_api_proxies(),
+                allow_redirects=False,
+            )
     except request_exceptions.RequestException as e:
+        if large:
+            raise local_api.LocalApiError("大文件上传未收到回执，请核对频道，不自动重发") from None
         raise BotApiNetworkError(describe_request_error(e, method)) from e
 
     try:
         result = response.json()
     except Exception:
+        if large:
+            raise local_api.LocalApiError("大文件上传回执异常，请核对频道，不自动重发") from None
         safe_body = redact_sensitive_text(response.text)[:1000]
         raise BotApiError(f"Bot API returned non-JSON response: {safe_body}")
 
+    if large and (not isinstance(result, dict) or response.status_code >= 500):
+        raise local_api.LocalApiError("大文件上传结果未知，请核对频道，不自动重发")
     if not result.get("ok"):
         raise bot_api_response_error(result)
 
@@ -188,11 +210,12 @@ def request_get(token: str, method: str):
     url = build_url(token, method)
     session = requests.Session()
     session.trust_env = False
-    proxies = get_bot_api_proxies()
+    proxies = {} if url.startswith(local_api.LOCAL + "/") else get_bot_api_proxies()
 
     try:
         response = session.get(
             url,
+            allow_redirects=False,
             timeout=REQUEST_TIMEOUT,
             proxies=proxies,
         )
@@ -213,6 +236,8 @@ def request_get(token: str, method: str):
 
 def request_file_download(token: str, file_path: str):
     """Download a Telegram file without exposing the token-bearing URL."""
+    if local_api.endpoint(token.strip()) == local_api.LOCAL:
+        return local_api.cached_photo(file_path, token.strip())
     normalized_path = str(file_path or "").strip().lstrip("/")
 
     if not normalized_path:
@@ -221,11 +246,12 @@ def request_file_download(token: str, file_path: str):
     url = f"{BOT_API_BASE}/file/bot{(token or '').strip()}/{normalized_path}"
     session = requests.Session()
     session.trust_env = False
-    proxies = get_bot_api_proxies()
+    proxies = {} if url.startswith(local_api.LOCAL + "/") else get_bot_api_proxies()
 
     try:
         response = session.get(
             url,
+            allow_redirects=False,
             timeout=REQUEST_TIMEOUT,
             proxies=proxies,
         )
@@ -629,6 +655,8 @@ async def bot_send_single_file(
 ):
     chat_id = normalize_chat_id(chat_id)
     media_type = guess_media_type(file_path)
+    if media_type == "photo" and os.path.getsize(file_path) > 10 * local_api.MIB:
+        media_type = "document"
 
     logger.info(
         f"Bot single media send start | chat_id={chat_id} | "
@@ -724,10 +752,11 @@ async def bot_send_album(
         opened_files = []
 
         try:
+            documents = all(guess_media_type(path) == "document" for path in chunk)
             for item_index, file_path in enumerate(chunk):
                 media_type = guess_media_type(file_path)
 
-                if media_type not in ["photo", "video"]:
+                if not documents and media_type not in ["photo", "video"]:
                     raise BotApiError(
                         f"unsupported album media type | "
                         f"file={file_path} | type={media_type}"

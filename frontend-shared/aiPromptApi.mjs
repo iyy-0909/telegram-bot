@@ -38,6 +38,23 @@ export function aiPromptApi(http, base = "") {
   const prompts = base + "/api/ai/prompts"
   const commonRules = base + "/api/ai/common-rules"
   return {
+    readDouyinVideo: (share, signal) => http.post(base + "/api/ai/douyin/source", { share },
+      { responseType: "blob", timeout: 90000, signal }),
+    transcribeDouyin: (audio, signal) => {
+      const form = new FormData()
+      form.append("audio", audio, "speech.pcm")
+      return http.post(base + "/api/ai/douyin/speech", form, { timeout: 270000, signal })
+    },
+    writeDouyinCopy: (sheets, signal, transcript = "", notes = "") =>
+      http.post(base + "/api/ai/douyin/caption", { sheets, transcript, notes }, { timeout: 125000, signal }),
+    douyinChannels: () => http.get(base + "/api/ai/douyin/channels"),
+    publishDouyin: (payload, video) => {
+      const form = new FormData()
+      form.append("payload", JSON.stringify(payload))
+      if (payload.mode === "video") form.append("video", video, "post.mp4")
+      return http.post(base + "/api/ai/douyin/publish", form, { timeout: 360000 })
+    },
+    douyinReceipt: request_id => http.post(base + "/api/ai/douyin/receipt", { request_id }),
     getAiCommonRules: () => http.get(commonRules),
     updateAiCommonRules: data => http.put(commonRules, data),
     getAiPrompts: () => http.get(prompts),

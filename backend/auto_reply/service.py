@@ -143,6 +143,7 @@ class AccountAutoReplyService:
             state = (
                 db.query(AccountAutoReplyState)
                 .filter(
+                    AccountAutoReplyState.owner_user_id == account.owner_user_id,
                     AccountAutoReplyState.account_id == account_id,
                     AccountAutoReplyState.telegram_user_id == telegram_user_id,
                 )
@@ -178,7 +179,8 @@ class AccountAutoReplyService:
                 and is_outside_business_hours(account, now)
                 and away_due
             ):
-                sent = await event.respond(away_text)
+                options = {"parse_mode": "html"} if account.away_is_html else {}
+                sent = await event.respond(away_text, **options)
                 state.away_sent_at = now
                 db.commit()
                 self._record_sent_reply(account, telegram_user_id, sent)

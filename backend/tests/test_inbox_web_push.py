@@ -67,6 +67,14 @@ class InboxPushTest(unittest.TestCase):
             self.assertEqual(send.call_count, 1)
             self.assertEqual(send.call_args.kwargs["subscription_info"]["endpoint"], self.device + "1")
 
+    def test_reused_legacy_account_id_cannot_take_over_another_owners_subscription(self):
+        push.preference(self.account, 1, self.device, self.keys, change=True)
+        other = SimpleNamespace(id=self.account.id, owner_user_id=2)
+        with self.assertRaises(ValueError):
+            push.preference(other, 4, self.device, self.keys, change=True)
+        self.assertTrue(push.preference(self.account, 1, self.device)["enabled"])
+        self.assertFalse(push.preference(other, 4, self.device)["enabled"])
+
     def test_unknown_endpoint_and_expired_subscription(self):
         with self.assertRaises(ValueError):
             push.preference(self.account, 1, "https://localhost/device", self.keys, change=True)

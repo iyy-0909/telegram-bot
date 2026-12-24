@@ -32,6 +32,7 @@ def my_requests(user_id):
 
 def admin_requests():
     with SessionLocal() as db:
+        db.info["review_plans"] = True
         rows = db.query(PlanRequest, UserAccount.username).join(
             UserAccount, UserAccount.id == PlanRequest.owner_user_id,
         ).order_by((PlanRequest.status == "pending").desc(), PlanRequest.id.desc())
@@ -65,6 +66,8 @@ def create_request(user_id, days):
 def decide_request(request_id, action, actor_id, reason=""):
     with SessionLocal.begin() as db:
         lock_access_changes(db)
+        if action in ("approved", "rejected"):
+            db.info["review_plans"] = True
         query = db.query(PlanRequest).filter_by(id=request_id)
         if action == "cancelled":
             query = query.filter_by(owner_user_id=actor_id)

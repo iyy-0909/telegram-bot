@@ -1,6 +1,7 @@
 import asyncio
 import time
 
+from auth.tenant import current_tenant_user_id
 from bot.listener_catchup import (
     MAX_AUTO_CATCHUP_ITEMS,
     build_listener_catchup_plan,
@@ -16,12 +17,16 @@ _active_catchup_tasks = {}
 
 
 def is_listener_catchup_running(task_id):
-    worker = _active_catchup_tasks.get(int(task_id))
+    worker = _active_catchup_tasks.get((current_tenant_user_id(), int(task_id)))
     return bool(worker and not worker.done())
 
 
 def start_listener_catchup_background(task, *, force, limit, queue_item_id, interval_seconds=60, selected_items=None):
     task_id = int(task.id)
+    owner = current_tenant_user_id()
+    if owner is not None and getattr(task, "owner_user_id", None) != owner:
+        raise PermissionError("不能为其他用户补齐任务")
+    key = (owner, task_id)
     if is_listener_catchup_running(task_id):
         return None
 
@@ -35,11 +40,11 @@ def start_listener_catchup_background(task, *, force, limit, queue_item_id, inte
             interval_seconds=interval_seconds,
         )
     )
-    _active_catchup_tasks[task_id] = worker
+    _active_catchup_tasks[key] = worker
 
     def clear_worker(completed):
-        if _active_catchup_tasks.get(task_id) is completed:
-            _active_catchup_tasks.pop(task_id, None)
+        if _active_catchup_tasks.get(key) is completed:
+            _active_catchup_tasks.pop(key, None)
 
     worker.add_done_callback(clear_worker)
     return worker

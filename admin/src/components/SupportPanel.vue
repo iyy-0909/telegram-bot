@@ -168,17 +168,9 @@
         <el-divider content-position="left">欢迎语</el-divider>
 
         <el-form-item label="欢迎文本">
-          <el-input v-model="form.welcome_message" type="textarea" :rows="3" />
-        </el-form-item>
-
-        <el-form-item label="文本类型">
-          <el-select v-model="form.welcome_text_type">
-            <el-option label="纯文本" value="plain" />
-            <el-option label="HTML 富文本" value="html" />
-          </el-select>
-          <div class="field-tip">
-            HTML 富文本支持 b、i、u、s、code、pre、a 等 Telegram Bot API 标签。
-          </div>
+          <TelegramEditor v-model="form.welcome_message" :rows="3" :disabled="saving"
+            switchable :rich="form.welcome_text_type === 'html'"
+            @update:rich="form.welcome_text_type = $event ? 'html' : 'plain'" />
         </el-form-item>
 
         <el-form-item label="欢迎媒体类型">
@@ -222,7 +214,8 @@
         <el-divider content-position="left">非营业时间</el-divider>
 
         <el-form-item label="非营业回复">
-          <el-input v-model="form.off_hours_message" type="textarea" :rows="3" />
+          <TelegramEditor v-model="form.off_hours_message" :rows="3" :disabled="saving"
+            switchable v-model:rich="form.off_hours_is_html" />
         </el-form-item>
 
         <el-form-item label="营业时间">
@@ -252,6 +245,7 @@
 </template>
 
 <script setup>
+import TelegramEditor from "../../../frontend-shared/TelegramEditor.vue"
 import { computed, onMounted, reactive, ref } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import { CircleCheck, Delete, Edit, Plus } from "@element-plus/icons-vue"
@@ -311,6 +305,7 @@ function emptyForm() {
     welcome_text_type: "plain",
     welcome_media_type: "text",
     welcome_media_file_id: "",
+    off_hours_is_html: false,
     off_hours_message: "您好，当前客服不在线，我们会尽快回复您。",
     business_hours_enabled: false,
     business_start_hour: 9,

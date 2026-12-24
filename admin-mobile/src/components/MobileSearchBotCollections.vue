@@ -30,9 +30,10 @@
         <div><span>未提交机器人</span><strong>{{ summary.missingBots }}</strong></div>
       </div>
 
+      <ChannelPager v-bind="pager" :loading="loading" />
       <TableSearch v-model="keyword" label="搜索分组机器人收录" placeholder="搜索机器人 / 频道链接 / 收录状态" :count="filteredRows.length" :total="rows.length" />
       <div v-loading="loading" class="collection-list">
-        <article v-for="row in filteredRows" :key="row.id" class="collection-card">
+        <article v-for="row in pageRows" :key="row.id" class="collection-card">
           <div class="card-head">
             <div>
               <strong>{{ row.name }}</strong>
@@ -90,10 +91,12 @@
 </template>
 
 <script setup>
+import { useLocalPages } from "../../../frontend-shared/useLocalPages.mjs"
+import ChannelPager from "../../../frontend-shared/ChannelPager.vue"
 import { computed, onMounted, ref } from "vue"
 import { ElMessage } from "element-plus"
 import { Refresh } from "@element-plus/icons-vue"
-import { getMyChannels, getSearchBots, getSearchBotSubmissions } from "../api"
+import { getChannelOptions, getSearchBots, getSearchBotSubmissions } from "../api"
 import { getErrorMessage } from "../api/client"
 import EmptyState from "./EmptyState.vue"
 import StatusPill from "./StatusPill.vue"
@@ -164,12 +167,13 @@ const summary = computed(() => ({
   missingBots: rows.value.filter((row) => row.submittedCount === 0).length,
 }))
 
+defineExpose({ loadAll })
 onMounted(loadBaseData)
 
 async function loadBaseData() {
   loading.value = true
   try {
-    const [botResponse, channelResponse] = await Promise.all([getSearchBots(), getMyChannels()])
+    const [botResponse, channelResponse] = await Promise.all([getSearchBots(), getChannelOptions()])
     bots.value = botResponse.data.items || []
     channels.value = channelResponse.data.items || []
   } catch (error) {
@@ -216,6 +220,7 @@ function formatDate(value) {
 function statusLabel(status) {
   return ({ enabled: "正常", disabled: "已停用", error: "异常" })[status] || "未知"
 }
+const { pageRows, pager } = useLocalPages(filteredRows)
 </script>
 
 <style scoped>

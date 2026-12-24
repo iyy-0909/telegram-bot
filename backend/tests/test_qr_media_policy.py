@@ -2,7 +2,13 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from bot.qr_media_policy import filter_qr_media
+from bot.media_policy import filter_media
+
+
+def filter_qr_media(prepared, enabled=True, qr_files=None):
+    if qr_files is not None:
+        prepared = {**prepared, "_qr_code_files": qr_files}
+    return filter_media(prepared, qr_enabled=enabled)
 
 
 class QrMediaPolicyTests(unittest.TestCase):
@@ -15,7 +21,7 @@ class QrMediaPolicyTests(unittest.TestCase):
         source = self.prepared(["cover.jpg", "qr.png", "clip.mp4", "detail.jpg"])
         original = deepcopy(source)
         result = filter_qr_media(source, qr_files=["qr.png"])
-        self.assertFalse(result["_qr_filter_blocked"])
+        self.assertFalse(result["_media_filter_blocked"])
         self.assertEqual(result["files"], ["cover.jpg", "clip.mp4", "detail.jpg"])
         self.assertEqual(result["type"], "album")
         for key in ("text", "entities", "message_ids", "temp_dir"):
@@ -27,7 +33,7 @@ class QrMediaPolicyTests(unittest.TestCase):
                                  qr_files=["qr1.png", "qr2.jpg"])
         self.assertEqual(result["files"], ["clip.mp4"])
         self.assertEqual(result["type"], "single")
-        self.assertFalse(result["_qr_filter_blocked"])
+        self.assertFalse(result["_media_filter_blocked"])
 
     def test_all_qr_becomes_text_when_caption_present(self):
         for count in (1, 2, 3, 5):
@@ -35,7 +41,7 @@ class QrMediaPolicyTests(unittest.TestCase):
                 files = [f"qr{i}.png" for i in range(count)]
                 source = self.prepared(files)
                 result = filter_qr_media(source, qr_files=files)
-                self.assertFalse(result["_qr_filter_blocked"])
+                self.assertFalse(result["_media_filter_blocked"])
                 self.assertEqual(result["files"], [])
                 self.assertEqual(result["type"], "text")
                 self.assertEqual(result["text"], source["text"])
@@ -45,19 +51,19 @@ class QrMediaPolicyTests(unittest.TestCase):
         source = self.prepared(["qr.png", "qr2.jpg"])
         for caption in (None, "", "   \n"):
             result = filter_qr_media({**source, "text": caption}, qr_files=source["files"])
-            self.assertTrue(result["_qr_filter_blocked"])
-            self.assertIn("没有剩余内容", result["_qr_filter_message"])
+            self.assertTrue(result["_media_filter_blocked"])
+            self.assertIn("没有剩余内容", result["_media_filter_message"])
 
     def test_two_media_keep_non_qr_video(self):
         result = filter_qr_media(self.prepared(["qr.png", "clip.mp4"]), qr_files=["qr.png"])
-        self.assertFalse(result["_qr_filter_blocked"])
+        self.assertFalse(result["_media_filter_blocked"])
         self.assertEqual(result["files"], ["clip.mp4"])
         self.assertEqual(result["type"], "single")
 
     def test_documents_and_audio_are_retained(self):
         result = filter_qr_media(self.prepared(["qr.png", "clip.mp4", "a.pdf", "b.mp3"]),
                                  qr_files=["qr.png"])
-        self.assertFalse(result["_qr_filter_blocked"])
+        self.assertFalse(result["_media_filter_blocked"])
         self.assertEqual(result["files"], ["clip.mp4", "a.pdf", "b.mp3"])
 
     def test_disabled_filter_restores_source_for_other_tasks_and_runtime_changes(self):
@@ -66,8 +72,8 @@ class QrMediaPolicyTests(unittest.TestCase):
         disabled = filter_qr_media(enabled, enabled=False)
         self.assertEqual(disabled["files"], source["files"])
         self.assertEqual(disabled["type"], "album")
-        self.assertFalse(disabled["_qr_filter_blocked"])
-        self.assertEqual(disabled["_qr_removed_files"], [])
+        self.assertFalse(disabled["_media_filter_blocked"])
+        self.assertEqual(disabled["_media_removed_files"], [])
         self.assertEqual(filter_qr_media(disabled)["files"], enabled["files"])
         disabled["files"].clear()
         self.assertEqual(len(source["files"]), 3)
@@ -77,7 +83,7 @@ class QrMediaPolicyTests(unittest.TestCase):
             with self.subTest(files=files):
                 source = self.prepared(files)
                 result = filter_qr_media(source, qr_files=[])
-                self.assertFalse(result["_qr_filter_blocked"])
+                self.assertFalse(result["_media_filter_blocked"])
                 self.assertEqual(result["files"], files)
                 self.assertEqual(result["type"], source["type"])
 
@@ -92,7 +98,7 @@ class QrMediaPolicyTests(unittest.TestCase):
         source = self.prepared([Path("qr.png"), Path("a.jpg"), Path("v.mp4")])
         result = filter_qr_media(source, qr_files=["qr.png", "v.mp4", "missing.jpg"])
         self.assertEqual(result["files"], [Path("a.jpg"), Path("v.mp4")])
-        self.assertEqual(result["_qr_removed_files"], [Path("qr.png")])
+        self.assertEqual(result["_media_removed_files"], [Path("qr.png")])
 
 
 if __name__ == "__main__":

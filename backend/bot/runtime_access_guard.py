@@ -195,9 +195,7 @@ async def reconcile_runtime_access_once():
         list(account_manager.clients.keys())
     )
     for account_id, reason in denied_accounts.items():
-        client = account_manager.clients.pop(account_id, None)
-        if client:
-            await account_manager._disconnect_safely(client)
+        await account_manager.disconnect_account(account_id)
         result["reasons"][f"account:{account_id}"] = reason
     result["disconnected_account_ids"] = list(denied_accounts.keys())
 

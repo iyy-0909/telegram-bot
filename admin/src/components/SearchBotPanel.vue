@@ -25,7 +25,7 @@
         </div>
 
         <el-table
-          :data="visibleBots"
+          :data="visibleBotPage"
           v-loading="botLoading"
           row-key="id"
           border
@@ -82,6 +82,7 @@
             </template>
           </el-table-column>
         </el-table>
+        <ChannelPager v-bind="botPager" :loading="botLoading" />
       </el-tab-pane>
 
       <el-tab-pane label="频道提交记录" name="submissions">
@@ -103,7 +104,7 @@
         </div>
 
         <el-table
-          :data="visibleSubmissions"
+          :data="visibleSubmissionPage"
           v-loading="submissionLoading"
           row-key="id"
           border
@@ -140,6 +141,7 @@
             </template>
           </el-table-column>
         </el-table>
+        <ChannelPager v-bind="recordPager" :loading="submissionLoading" />
       </el-tab-pane>
     </el-tabs>
 
@@ -297,7 +299,7 @@
               v-model="submitForm.manual_account_id"
               inputmode="numeric"
               maxlength="20"
-              placeholder="填写 Telegram 数字 ID，例如 5397112677"
+              placeholder="填写 Telegram 数字 ID，例如 1234567890"
               @input="submitFormRef?.clearValidate('manual_account_id')"
             />
           </el-form-item>
@@ -427,6 +429,8 @@
 </template>
 
 <script setup>
+import { useLocalPages } from "../../../frontend-shared/useLocalPages.mjs"
+import ChannelPager from "../../../frontend-shared/ChannelPager.vue"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { nextSubmission, permissionPrompt } from '../../../frontend-shared/searchSubmission.mjs'
 import SubmissionStatusFields, { submissionStatusFields } from '../../../frontend-shared/SubmissionStatusFields.vue'
@@ -809,6 +813,8 @@ function historyChangeLabel(changes) {
 }
 
 defineExpose({ openSubmitForChannel, openSubmissionEdit, openPermissionEdit })
+const { pageRows: visibleBotPage, pager: botPager } = useLocalPages(visibleBots)
+const { pageRows: visibleSubmissionPage, pager: recordPager } = useLocalPages(visibleSubmissions)
 </script>
 
 <style scoped>

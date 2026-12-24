@@ -1,5 +1,7 @@
 from datetime import datetime
 
+from sqlalchemy.exc import IntegrityError
+
 from db.database import SessionLocal
 from db.models import Account, NotificationAccountSetting
 from notification.bark_client import validate_destination
@@ -59,7 +61,8 @@ def list_notification_settings():
             db.query(Account, NotificationAccountSetting)
             .outerjoin(
                 NotificationAccountSetting,
-                NotificationAccountSetting.account_id == Account.id,
+                (NotificationAccountSetting.account_id == Account.id)
+                & (NotificationAccountSetting.owner_user_id == Account.owner_user_id),
             )
             .order_by(Account.id.asc())
             .all()
@@ -69,17 +72,21 @@ def list_notification_settings():
         db.close()
 
 
+def _setting_for_account(db, account):
+    # The notification worker runs without a request tenant. Old SQLite
+    # databases may still have settings for a different owner at this ID.
+    return db.query(NotificationAccountSetting).filter_by(
+        account_id=account.id, owner_user_id=account.owner_user_id,
+    ).first()
+
+
 def get_notification_setting(account_id: int, *, include_secret=False):
     db = SessionLocal()
     try:
         account = db.query(Account).filter(Account.id == account_id).first()
         if not account:
             return None
-        setting = (
-            db.query(NotificationAccountSetting)
-            .filter(NotificationAccountSetting.account_id == account_id)
-            .first()
-        )
+        setting = _setting_for_account(db, account)
         return notification_setting_to_dict(account, setting, include_secret=include_secret)
     finally:
         db.close()
@@ -96,13 +103,9 @@ def upsert_notification_setting(
         if not account:
             return None
 
-        setting = (
-            db.query(NotificationAccountSetting)
-            .filter(NotificationAccountSetting.account_id == account_id)
-            .first()
-        )
+        setting = _setting_for_account(db, account)
         if not setting:
-            setting = NotificationAccountSetting(account_id=account_id)
+            setting = NotificationAccountSetting(account_id=account_id, owner_user_id=account.owner_user_id)
             db.add(setting)
 
         if provider == "bark":
@@ -132,7 +135,11 @@ def upsert_notification_setting(
         setting.provider = provider
         setting.enabled = bool(enabled)
         setting.updated_at = datetime.utcnow()
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise ValueError("账号通知配置冲突，请刷新后重试，仍有冲突请联系管理员") from exc
         db.refresh(setting)
         return notification_setting_to_dict(account, setting)
     finally:
@@ -146,11 +153,10 @@ def update_notification_test_result(
 ):
     db = SessionLocal()
     try:
-        setting = (
-            db.query(NotificationAccountSetting)
-            .filter(NotificationAccountSetting.account_id == account_id)
-            .first()
-        )
+        account = db.query(Account).filter(Account.id == account_id).first()
+        if not account:
+            return None
+        setting = _setting_for_account(db, account)
         if not setting:
             return None
 
@@ -160,7 +166,6 @@ def update_notification_test_result(
         setting.updated_at = datetime.utcnow()
         db.commit()
         db.refresh(setting)
-        account = db.query(Account).filter(Account.id == account_id).first()
-        return notification_setting_to_dict(account, setting) if account else None
+        return notification_setting_to_dict(account, setting)
     finally:
         db.close()

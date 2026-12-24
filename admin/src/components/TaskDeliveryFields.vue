@@ -12,13 +12,17 @@
       </el-form-item>
       <el-form-item label="目标频道" required :error="errors.target_channels">
         <ChannelSelect v-model="targets" multiple allow-create :load-options="channelOptionsEnabled"
+          :initial-channels="initialChannels"
           placeholder="选择或输入目标频道" />
+        <span v-if="!isEdit" class="binding-note">
+          请先在「{{ channelOptionsEnabled ? '我的频道' : 'Bot 管理 → 目标频道绑定' }}」为每个目标频道绑定 Bot
+        </span>
       </el-form-item>
       <el-form-item :label="listener ? '监听账号' : defaultAccount ? '采集账号（可选）' : '采集账号'"
         :required="listener || !defaultAccount" :error="errors.account_id">
         <AccountSelect v-model="account" :accounts="accounts" :placeholder="accountPlaceholder" />
       </el-form-item>
-      <el-form-item label="分发 Bot">
+      <el-form-item v-if="isEdit" label="分发 Bot">
         <BotSelect v-model="bot" :bots="bots" placeholder="留空按目标频道绑定分发" />
       </el-form-item>
     </div>
@@ -38,6 +42,8 @@ const props = defineProps({
   accounts: { type: Array, default: () => [] },
   bots: { type: Array, default: () => [] },
   channelOptionsEnabled: Boolean,
+  initialChannels: Function,
+  isEdit: Boolean,
 })
 const name = defineModel("name")
 const account = defineModel("account")
@@ -69,6 +75,7 @@ defineExpose({ validate })
 </script>
 
 <style scoped>
+.binding-note { color: var(--el-text-color-regular); font-size: 12px; line-height: 1.6; margin-top: 4px; }
 .title { margin-bottom: 10px; font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); }
 .delivery-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
 .wide { grid-column: 1 / -1; }

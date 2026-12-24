@@ -44,8 +44,8 @@ from bot.sender import (
 from bot.bot_distributor import send_prepared_by_bot
 from bot.logger import logger
 from bot.notifier import notify_error, notify_task_event
-from bot.qr_filter import find_qr_code_files
-from bot.qr_media_policy import filter_qr_media, is_empty_caption
+from bot.video_policy import send_with_video_refresh, video_pending, video_enabled
+from bot.media_policy import filter_task_media, is_empty_caption, media_filter_enabled, scan_task_media
 from db.crud_listener import sync_clone_task_to_listener_tasks
 from db.crud_my_channels import update_my_channel_clone_status
 from db.database import SessionLocal
@@ -91,7 +91,7 @@ def _clone_content_policy_signature(task):
     return (
         bool(getattr(task, "_runtime_content_processing_enabled", True)),
         *(getattr(task, field, None) for field in FREE_PLAN_TASK_OVERRIDES
-          if field != "filter_dates_holidays"),
+          if field not in {"filter_dates_holidays", "filter_chat_screenshot", "video_watermark"}),
     )
 
 
@@ -340,19 +340,6 @@ def build_processed_text_payload(result):
     return payload
 
 
-def should_filter_qr_code(task) -> bool:
-    return bool(getattr(task, "filter_qr_code", True))
-
-
-async def _ensure_qr_scan(prepared, task):
-    """Keep original files available for cleanup and runtime policy changes."""
-    if should_filter_qr_code(task) and "_qr_code_files" not in prepared:
-        files = prepared.get("_qr_original_files", prepared.get("files")) or []
-        prepared["_qr_code_files"] = (
-            await asyncio.to_thread(find_qr_code_files, files) if files else []
-        )
-
-
 def _record_clone_content_filter(task, targets, mid, group, reason):
     for target in targets:
         add_clone_send_event(
@@ -362,7 +349,7 @@ def _record_clone_content_filter(task, targets, mid, group, reason):
         )
 
 
-def _record_clone_qr_filter(task, target, payload, source_message_id, grouped_id):
+def _record_clone_media_filter(task, target, payload, source_message_id, grouped_id):
     add_clone_send_event(
         task_id=task.id,
         target=target,
@@ -377,20 +364,8 @@ def _record_clone_qr_filter(task, target, payload, source_message_id, grouped_id
         bot_id=getattr(task, "bot_id", None),
         event_type="filtered",
         status="filtered",
-        message=payload.get("_qr_filter_message") or "二维码消息已过滤",
+        message=payload.get("_media_filter_message") or "图片已过滤",
     )
-
-
-def describe_qr_filter(qr_files):
-    if not qr_files:
-        return "二维码过滤：检测到二维码"
-
-    names = [
-        str(path).replace("\\", "/").rsplit("/", 1)[-1]
-        for path in qr_files[:3]
-    ]
-    suffix = " 等" if len(qr_files) > 3 else ""
-    return f"二维码过滤：检测到二维码文件 {', '.join(names)}{suffix}"
 
 
 def describe_clone_content_filter(result, *, album=False):
@@ -647,7 +622,7 @@ def _build_clone_target_payload(
     else:
         target_prepared.pop("parse_mode", None)
 
-    return filter_qr_media(target_prepared, enabled=should_filter_qr_code(task))
+    return filter_task_media(target_prepared, task)
 
 
 async def _send_clone_prepared_with_runtime_guard(
@@ -664,11 +639,11 @@ async def _send_clone_prepared_with_runtime_guard(
     current_task = _refresh_clone_send_state(state.get("task") or task, state)
     if current_task is None:
         return False
-    source_prepared = state.get("qr_source_prepared") or target_prepared
-    await _ensure_qr_scan(source_prepared, current_task)
-    current_task = _refresh_clone_send_state(current_task, state)
-    if current_task is None:
-        return False
+    source_prepared = state.get("source_prepared") or target_prepared
+    while await scan_task_media(source_prepared, current_task, include_video=False):
+        current_task = _refresh_clone_send_state(current_task, state)
+        if current_task is None:
+            return False
     if isinstance(current_task, CloneTask) and target not in get_targets(current_task):
         logger.warning(
             "clone target removed before send; skipped | "
@@ -685,6 +660,9 @@ async def _send_clone_prepared_with_runtime_guard(
     if blocked:
         return {"filtered": True, "content_filter": describe_clone_content_filter(blocked, album=bool(album))}
 
+    if video_pending(source_prepared, current_task):
+        return {"filtered": True, "reprepare_video": True, "message": "视频设置已更新，重新处理"}
+
     actual_payload = _build_clone_target_payload(
         source_prepared,
         source_payload,
@@ -696,8 +674,8 @@ async def _send_clone_prepared_with_runtime_guard(
     )
     target_prepared.clear()
     target_prepared.update(actual_payload)
-    if target_prepared.get("_qr_filter_blocked"):
-        return {"filtered": True, "message": target_prepared.get("_qr_filter_message")}
+    if target_prepared.get("_media_filter_blocked"):
+        return {"filtered": True, "message": target_prepared.get("_media_filter_message")}
     if (
         getattr(current_task, "selected_link_template_group_id", None)
         and not target_prepared.get("files")
@@ -813,7 +791,7 @@ async def send_to_targets(
             )
             return False
 
-        state["qr_source_prepared"] = prepared
+        state["source_prepared"] = prepared
 
         # Media preparation can download for a long time. Refresh task, owner,
         # plan and targets immediately after that await.
@@ -826,28 +804,27 @@ async def send_to_targets(
             logger.warning(f"目标频道为空 | task_id={task.id}")
             return False
 
-        await _ensure_qr_scan(prepared, task)
-        current_task = _refresh_clone_send_state(state.get("task") or task, state)
-        if current_task is None:
-            return False
-        task = current_task
+        while await scan_task_media(prepared, task):
+            task = _refresh_clone_send_state(task, state)
+            if task is None:
+                return False
         targets = get_targets(task) if isinstance(task, CloneTask) else targets
         if not targets:
             return False
-        qr_payload = filter_qr_media(prepared, enabled=should_filter_qr_code(task))
-        if empty_album_reason and not qr_payload["_qr_removed_files"]:
+        media_payload = filter_task_media(prepared, task)
+        if empty_album_reason and not (media_payload["_media_removed_files"] or media_payload.get("_video_processed")):
             _record_clone_content_filter(task, targets, source_message_id, grouped_id, empty_album_reason)
             mark_message_sent(task.id, source_message_id, grouped_id)
             return "filtered"
-        if qr_payload.get("_qr_filter_blocked"):
+        if media_payload.get("_media_filter_blocked"):
             mark_message_sent(
                 task_id=task.id,
                 source_message_id=source_message_id,
                 grouped_id=grouped_id if message_type == "album" else None,
             )
             for target in targets:
-                _record_clone_qr_filter(
-                    task, target, qr_payload, source_message_id, grouped_id,
+                _record_clone_media_filter(
+                    task, target, media_payload, source_message_id, grouped_id,
                 )
             return "filtered"
 
@@ -855,7 +832,7 @@ async def send_to_targets(
         scheduled_targets = set(targets)
         for index, target in enumerate(targets):
             target_label = "主目标" if index == 0 else "附加目标"
-            target_prepared = qr_payload
+            target_prepared = media_payload
 
             try:
                 if should_stop(stop_event):
@@ -906,7 +883,8 @@ async def send_to_targets(
                     passthrough=bool(state.get("passthrough")),
                 )
 
-                send_result = await send_queue.send(
+                send_result = await send_with_video_refresh(
+                    send_queue, prepared,
                     _send_clone_prepared_with_runtime_guard,
                     target,
                     target_prepared,
@@ -963,7 +941,7 @@ async def send_to_targets(
                             message=send_result["message"],
                         )
                         continue
-                    _record_clone_qr_filter(
+                    _record_clone_media_filter(
                         task, target, target_prepared, source_message_id, grouped_id,
                     )
                     continue
@@ -1008,8 +986,8 @@ async def send_to_targets(
                         status="success",
                         message=(
                             "Bot API 已成功发送到目标频道"
-                            + (f"；{target_prepared['_qr_filter_message']}"
-                               if target_prepared.get("_qr_removed_files") else "")
+                            + (f"；{target_prepared['_media_filter_message']}"
+                               if target_prepared.get("_media_filter_message") else "")
                         ),
                     )
 
@@ -1348,6 +1326,11 @@ async def clone_task(task, stop_event=None, *, restoring=False):
                         logger.warning(f"目标频道为空 | task_id={task.id}")
                         return
 
+                    if is_empty_caption(result, raw_text) and video_enabled(task) and (
+                        getattr(message, "video", None)
+                        or str(getattr(getattr(message, "file", None), "mime_type", "")).startswith("video/")
+                    ):
+                        result = {**result, "blocked": False, "text": ""}
                     if result.get("blocked"):
                         reason = result.get("reason") or "filtered"
                         skip_message = describe_clone_content_filter(result)
@@ -1448,9 +1431,9 @@ async def clone_task(task, stop_event=None, *, restoring=False):
                         return
 
                     # Albums are processed before download. Defer the empty-caption
-                    # decision until we know whether a mixed album has QR images.
+                    # decision until we know whether the image filters matched.
                     empty_album_reason = None
-                    if is_empty_caption(result, raw_text) and should_filter_qr_code(task):
+                    if is_empty_caption(result, raw_text) and media_filter_enabled(task):
                         empty_album_reason = describe_clone_content_filter(result, album=True)
                     elif result.get("blocked"):
                         reason = result.get("reason") or "filtered"

@@ -4,10 +4,10 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from bot import bot_sender, cloner, handlers
+from bot import bot_sender, cloner, handlers, media_policy
 
 
-def task_view(task_id=1, *, enabled=True):
+def task_view(task_id=1, *, enabled=True, chat=False):
     return SimpleNamespace(
         id=task_id,
         name=f"qr-task-{task_id}",
@@ -16,6 +16,7 @@ def task_view(task_id=1, *, enabled=True):
         source_channel="@source",
         target_channels='["@target"]',
         filter_qr_code=enabled,
+        filter_chat_screenshot=chat,
     )
 
 
@@ -55,7 +56,7 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         with ExitStack() as stack:
             scan = stack.enter_context(patch.object(
-                handlers, "find_qr_code_files", side_effect=scan_files,
+                media_policy, "find_qr_code_files", side_effect=scan_files,
             ))
             process = stack.enter_context(patch.object(
                 handlers, "process_content_async",
@@ -99,8 +100,10 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         with ExitStack() as stack:
             scan = stack.enter_context(patch.object(
-                cloner, "find_qr_code_files", side_effect=scan_files,
+                media_policy, "find_qr_code_files", side_effect=scan_files,
             ))
+            stack.enter_context(patch.object(cloner, "delivered_targets", return_value=set()))
+            stack.enter_context(patch.object(cloner, "update_my_channel_clone_status", return_value=0))
             stack.enter_context(patch.object(cloner, "is_album_sent", return_value=False))
             stack.enter_context(patch.object(cloner, "is_message_sent", return_value=False))
             stack.enter_context(patch.object(cloner, "prepare_album", AsyncMock(return_value=prepared)))
@@ -142,6 +145,138 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         return SimpleNamespace(result=result, payloads=sent_payloads, scan=scan,
                                mark=mark, events=events, cleanup=cleanup, network=network)
+
+    async def test_share_video_variant_preserve_caption_and_other_media(self):
+        source = media_payload(["qr.jpg", "a.mp4", "b.png"])
+        tasks = [task_view(i) for i in range(1, 4)]
+        for task in tasks[:2]:
+            task.video_watermark = {"enabled": True}
+        with patch("bot.video_policy.transform", return_value=1) as worker:
+            out = await self.run_listener(source, tasks)
+        worker.assert_awaited_once()
+        output = str(worker.call_args.args[1])
+        self.assertEqual(source["files"], ["qr.jpg", "a.mp4", "b.png"])
+        self.assertEqual([p["files"] for p in out.payloads], [
+            [output, "b.png"], [output, "b.png"], ["a.mp4", "b.png"],
+        ])
+        self.assertIn("视频已处理", out.payloads[0]["_media_filter_message"])
+        self.assertIn("二维码", out.payloads[0]["_media_filter_message"])
+        self.assertEqual(out.payloads[0]["text"], "改写说明")
+
+    async def test_video_settings_changed_in_queue_only_transcode_outside_lock(self):
+        active = False
+        async def transform(*args):
+            self.assertFalse(active)
+            return 2
+        for runner in (self.run_listener, self.run_clone):
+            task = task_view(enabled=False)
+            def enable():
+                task.video_watermark = {"enabled": True}
+            async def guard(queue, *args, **kwargs):
+                nonlocal active
+                from bot.video_policy import send_with_video_refresh
+                async def checked(*a, **kw):
+                    nonlocal active
+                    active = True
+                    try:
+                        return await queue.send(*a, **kw)
+                    finally:
+                        active = False
+                return await send_with_video_refresh(SimpleNamespace(send=checked), *args, **kwargs)
+
+            module = handlers if runner == self.run_listener else cloner
+            arg = [task] if module is handlers else task
+            with (patch("bot.video_policy.transform", side_effect=transform) as worker,
+                  patch.object(module, "send_with_video_refresh", new=guard)):
+                out = await runner(media_payload(["clip.mp4"]), arg, before_queue=enable)
+                out.network.assert_awaited_once()
+                self.assertEqual(out.payloads[0]["files"], [str(worker.call_args.args[1])])
+                self.assertEqual(out.payloads[0]["text"], "改写说明")
+                restored = await runner(media_payload(["clip.mp4"]), arg,
+                                        before_queue=lambda: setattr(task, "video_watermark", None))
+                self.assertEqual(restored.payloads[0]["files"], ["clip.mp4"])
+                self.assertEqual(worker.await_count, 2)
+
+    async def test_captionless_video_and_failures_keep_independent_filters(self):
+        task = task_view(enabled=False)
+        task.video_watermark = {"enabled": True}
+        with patch("bot.video_policy.transform", return_value=0):
+            solo = await self.run_listener(media_payload(["clip.mov"], ""), [task],
+                process_result={"blocked": True, "reason": "empty_after_process"})
+            self.assertEqual(solo.payloads[0]["files"], ["clip.mov"])
+            album = await self.run_clone(media_payload(["clip.mov", "image.jpg"], ""), task, from_history=True)
+            self.assertEqual(album.payloads[0]["files"], ["clip.mov", "image.jpg"])
+            rejected = await self.run_listener(media_payload(["clip.mov"], ""), [task],
+                process_result={"blocked": True, "reason": "required_keyword_missing"})
+            rejected.network.assert_not_awaited()
+        with patch("bot.video_policy.transform", side_effect=RuntimeError("hidden")):
+            skipped = await self.run_listener(media_payload(["clip.mp4"], ""), [task])
+            skipped.network.assert_not_awaited()
+            self.assertIn("跳过视频", skipped.events.call_args.kwargs["message"])
+            mixed = await self.run_clone(media_payload(["clip.mp4", "keep.jpg"]), task)
+            self.assertEqual(mixed.payloads[0]["files"], ["keep.jpg"])
+            self.assertEqual(mixed.payloads[0]["type"], "single")
+            self.assertNotIn("hidden", mixed.payloads[0]["_media_filter_message"])
+            task.video_watermark["failure"] = "original"
+            fallback = await self.run_clone(media_payload(["clip.mp4"]), task)
+            self.assertEqual(fallback.payloads[0]["files"], ["clip.mp4"])
+
+    async def test_four_independent_policies_for_one_download(self):
+        files = ["qr.jpg", "chat.jpg", "both.jpg", "photo.png", "video.mp4"]
+        prepared = media_payload(files)
+        tasks = [task_view(1, enabled=False, chat=True), task_view(2),
+                 task_view(3, chat=True), task_view(4, enabled=False)]
+        with patch.object(media_policy, "find_chat_screenshot_files", return_value=files[1:3]) as scan:
+            outcome = await self.run_listener(prepared, tasks, qr_files=[files[0], files[2]])
+        scan.assert_called_once_with(files)
+        outcome.scan.assert_called_once_with(files)
+        self.assertEqual(prepared["files"], files)
+        self.assertEqual([p["files"] for p in outcome.payloads], [
+            [files[0], *files[3:]], [files[1], *files[3:]], files[3:], files,
+        ])
+        self.assertEqual(outcome.payloads[2]["_media_removed_files"], files[:3])
+        self.assertIn("1 张含二维码的聊天记录图片", outcome.payloads[2]["_media_filter_message"])
+        self.assertNotIn("二维码", outcome.payloads[0]["_media_filter_message"])
+
+    async def test_chat_alone_skips_empty_or_sends_processed_caption(self):
+        task = task_view(enabled=False, chat=True)
+        with patch.object(media_policy, "find_chat_screenshot_files", return_value=["chat.png"]):
+            filtered = await self.run_listener(media_payload(["chat.png"], ""), [task])
+            clone = await self.run_clone(media_payload(["chat.png"]), task)
+            history = await self.run_clone(media_payload(["chat.png", "video.mp4"], ""), task, from_history=True)
+        filtered.scan.assert_not_called()
+        filtered.process.assert_not_awaited()
+        filtered.network.assert_not_awaited()
+        self.assertIn("聊天记录图片", filtered.events.call_args.kwargs["message"])
+        self.assertEqual(clone.payloads[0]["type"], "text")
+        self.assertEqual(clone.payloads[0]["text"], "改写说明")
+        self.assertEqual(history.payloads[0]["files"], ["video.mp4"])
+        self.assertEqual(history.payloads[0]["type"], "single")
+
+    async def test_queue_rechecks_chat_switch_without_restoring_old_text(self):
+        task = task_view(enabled=False)
+        with patch.object(media_policy, "find_chat_screenshot_files", return_value=["chat.jpg"]) as scan:
+            result = await self.run_listener(media_payload(["chat.jpg"]), [task],
+                before_queue=lambda: setattr(task, "filter_chat_screenshot", True))
+            restored = await self.run_clone(media_payload(["chat.jpg"]), task,
+                before_queue=lambda: setattr(task, "filter_chat_screenshot", False))
+            disabled = await self.run_listener(media_payload(["chat.jpg"]), [task])
+        self.assertEqual(scan.call_count, 2)
+        self.assertEqual(result.payloads[0]["files"], [])
+        self.assertEqual(restored.payloads[0]["files"], ["chat.jpg"])
+        self.assertEqual(disabled.payloads[0]["files"], ["chat.jpg"])
+        for outcome in (result, restored, disabled):
+            self.assertEqual(outcome.payloads[0]["text"], "改写说明")
+
+    async def test_switching_filters_during_scan_only_applies_latest_policy(self):
+        task = task_view()
+        def switch():
+            task.filter_qr_code = False
+            task.filter_chat_screenshot = True
+        with patch.object(media_policy, "find_chat_screenshot_files", return_value=["chat.jpg"]) as scan:
+            outcome = await self.run_clone(media_payload(["qr.jpg", "chat.jpg"]), task, during_scan=switch)
+        self.assertEqual(outcome.payloads[0]["files"], ["qr.jpg"])
+        scan.assert_called_once()
 
     async def test_listener_mixed_album_preserves_shared_media_for_disabled_task(self):
         original = ["qr.jpg", "photo.jpg", "video.mp4"]
@@ -246,7 +381,7 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(outcome.payloads[0]["files"], original)
         self.assertEqual(outcome.payloads[0]["text"], "原始说明")
-        self.assertFalse(outcome.payloads[0]["_qr_removed_files"])
+        self.assertFalse(outcome.payloads[0]["_media_removed_files"])
 
     async def test_clone_mixed_album_removes_qr_and_cleans_all_original_files(self):
         original = ["qr.jpg", "qr2.jpg", "video.mp4"]
@@ -327,7 +462,7 @@ class QrDeliveryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(outcome.result)
         self.assertEqual(outcome.payloads[0]["files"], original)
         self.assertEqual(outcome.payloads[0]["text"], "原始说明")
-        self.assertFalse(outcome.payloads[0]["_qr_removed_files"])
+        self.assertFalse(outcome.payloads[0]["_media_removed_files"])
 
     async def test_listener_disable_during_scan_does_not_filter_stale_task_policy(self):
         task = task_view()

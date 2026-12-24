@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session, with_loader_criteria
 
@@ -5,6 +7,11 @@ from auth.tenant import current_tenant_is_admin, current_tenant_user_id
 
 
 _registered = False
+
+
+def _reviewing_plans(session):
+    # Only the dedicated review session may see other users' applications.
+    return current_tenant_is_admin() and session.info.get("review_plans") is True
 
 
 _OWNED_REFERENCE_RULES = {
@@ -63,6 +70,11 @@ _OWNED_REFERENCE_RULES = {
         ("my_channel_id", "MyChannel"),
         ("account_id", "Account"),
     ),
+    "SearchBotSubmissionEvent": (
+        ("submission_id", "SearchBotChannelSubmission"),
+        ("search_bot_id", "SearchBot"),
+        ("my_channel_id", "MyChannel"),
+    ),
     "SupportBot": (("bot_id", "BotAccount"),),
     "SupportCustomer": (("support_bot_id", "SupportBot"),),
     "SupportConversation": (("support_bot_id", "SupportBot"), ("customer_id", "SupportCustomer")),
@@ -101,7 +113,9 @@ def _referenced_owner_ids(session, instance):
     model_map = _model_map()
     owner_ids = set()
     missing = []
-    database_inspector = inspect(session.get_bind())
+    # Reuse the transaction that may have just flushed a referenced row.
+    # Opening an inspector on a shared SQLite engine can roll it back.
+    database_inspector = inspect(session.connection())
     strict = current_tenant_user_id() is not None
     for field_name, referenced_model_name in reference_rules:
         reference_id = getattr(instance, field_name, None)
@@ -127,44 +141,69 @@ def _referenced_owner_ids(session, instance):
     return owner_ids, missing
 
 
+@lru_cache(maxsize=64)
+def _read_scope(owner_user_id, review_plans, models):
+    # Immutable SQL expressions only. Never cache a session, query result or user object.
+    # The model tuple also invalidates this cache if new mappers are registered.
+    from db.models import DailyAdvertisementDelivery, PlanRequest
+
+    return tuple(
+        with_loader_criteria(model, model.owner_user_id == owner_user_id, include_aliases=True)
+        for model in models if model is not PlanRequest or not review_plans
+    ) + (with_loader_criteria(
+        DailyAdvertisementDelivery, DailyAdvertisementDelivery.user_id == owner_user_id, include_aliases=True,
+    ),)
+
+
 def _apply_tenant_scope(execute_state):
     owner_user_id = current_tenant_user_id()
-    if owner_user_id is None or current_tenant_is_admin():
+    if owner_user_id is None:
         return
+
+    from db.models import DailyAdvertisementDelivery
 
     statement = execute_state.statement
     if execute_state.is_select:
-        for model in _owned_models():
-            statement = statement.options(
-                with_loader_criteria(
-                    model,
-                    model.owner_user_id == owner_user_id,
-                    include_aliases=True,
-                )
-            )
-        execute_state.statement = statement
-        return
-
-    if execute_state.is_update or execute_state.is_delete:
+        criteria = _read_scope(owner_user_id, _reviewing_plans(execute_state.session), _owned_models())
+        execute_state.statement = statement.options(*criteria)
+    elif execute_state.is_update or execute_state.is_delete:
         table = getattr(statement, "table", None)
-        if table is not None and "owner_user_id" in table.c:
-            execute_state.statement = statement.where(
-                table.c.owner_user_id == owner_user_id
-            )
+        if table is None:
+            return
+        field = "user_id" if table.name == DailyAdvertisementDelivery.__tablename__ else "owner_user_id"
+        if field in table.c:
+            if execute_state.is_update and any(
+                getattr(key, "key", key) == field for key in (getattr(statement, "_values", None) or {})
+            ):
+                raise PermissionError("不能批量转移数据归属")
+            execute_state.statement = statement.where(table.c[field] == owner_user_id)
 
 
 def _assign_and_protect_owner(session, _flush_context, _instances):
+    from db.models import DailyAdvertisementDelivery, PlanRequest
+
     owner_user_id = current_tenant_user_id()
-    is_admin = current_tenant_is_admin()
     if owner_user_id is not None:
-        for instance in session.new:
-            if not hasattr(type(instance), "owner_user_id"):
+        # The ORM unit of work can flush objects loaded before the scope was
+        # bound. Row filters on SELECT/UPDATE alone do not protect that path.
+        for instance in (*session.new, *session.dirty, *session.deleted):
+            field = "user_id" if isinstance(instance, DailyAdvertisementDelivery) else "owner_user_id"
+            if not hasattr(type(instance), field):
                 continue
-            assigned_owner = getattr(instance, "owner_user_id", None)
-            if assigned_owner is None:
-                instance.owner_user_id = owner_user_id
-            elif not is_admin and int(assigned_owner) != owner_user_id:
-                raise PermissionError("不能为其他用户创建资源")
+            assigned_owner = getattr(instance, field)
+            if instance in session.new:
+                if assigned_owner is None:
+                    setattr(instance, field, owner_user_id)
+                elif int(assigned_owner) != owner_user_id:
+                    raise PermissionError("不能为其他用户创建资源")
+                continue
+            if inspect(instance).attrs[field].history.has_changes():
+                raise PermissionError("不能转移数据归属")
+            if assigned_owner != owner_user_id and not (
+                isinstance(instance, PlanRequest) and instance in session.dirty
+                and instance not in session.deleted and _reviewing_plans(session)
+            ):
+                raise PermissionError("不能修改或删除其他用户的数据")
 
     for instance in tuple(session.new) + tuple(session.dirty):
         if not hasattr(type(instance), "owner_user_id"):
@@ -182,16 +221,6 @@ def _assign_and_protect_owner(session, _flush_context, _instances):
             )
         if referenced_owners and referenced_owners != {int(assigned_owner)}:
             raise PermissionError("不能跨账号关联资源")
-
-    if owner_user_id is None or is_admin:
-        return
-
-    for instance in session.dirty:
-        if not hasattr(type(instance), "owner_user_id"):
-            continue
-        owner_state = inspect(instance).attrs.owner_user_id
-        if owner_state.history.has_changes() and getattr(instance, "owner_user_id", None) != owner_user_id:
-            raise PermissionError("不能转移其他用户资源")
 
 
 def register_tenant_scope():

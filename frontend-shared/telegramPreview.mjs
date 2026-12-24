@@ -23,7 +23,7 @@ function decodeText(value) {
 }
 
 /** Safe display tree; source attributes and URLs are deliberately never returned. */
-export function parseTelegramPreview(value) {
+export function parseTelegramPreview(value, styled = false) {
   const source = String(value ?? "")
   const root = { children: [] }
   const stack = [{ sourceTag: "", node: root }]
@@ -75,6 +75,7 @@ export function parseTelegramPreview(value) {
       if (index > 0) stack.length = index
     } else if (stack.length <= MAX_DEPTH) {
       const node = { type: "element", tag, children: [] }
+      if (styled && tag === "span" && sourceTag !== "span") node.kind = sourceTag
       stack[stack.length - 1].node.children.push(node)
       if (!selfClosing) stack.push({ sourceTag, node })
     }
@@ -88,18 +89,18 @@ export function createTelegramTextPreview({ defineComponent, h }) {
   function renderNodes(nodes) {
     return nodes.map((node) => node.type === "text"
       ? node.text
-      : h(node.tag, null, renderNodes(node.children)))
+      : h(node.tag, node.kind ? { class: "preview-" + node.kind } : null, renderNodes(node.children)))
   }
   return defineComponent({
     name: "TelegramTextPreview",
-    props: { text: { type: String, default: "" } },
+    props: { text: { type: String, default: "" }, styled: Boolean },
     setup(props) {
       return () => h("div", {
         class: "telegram-text-preview",
         role: "region",
         "aria-label": "排版预览",
         tabindex: 0,
-      }, renderNodes(parseTelegramPreview(props.text)))
+      }, renderNodes(parseTelegramPreview(props.text, props.styled)))
     },
   })
 }

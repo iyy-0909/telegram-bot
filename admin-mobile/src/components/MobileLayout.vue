@@ -67,7 +67,6 @@ import {
   Lock,
   MoreFilled,
   Refresh,
-  Switch,
   SwitchButton,
 } from "@element-plus/icons-vue"
 
@@ -79,7 +78,7 @@ const props = defineProps({
   },
   navKeys: {
     type: Array,
-    default: () => ["home", "listeners", "clones", "channels", "inbox", "more"],
+    default: () => ["home", "tasks", "channels", "inbox", "more"],
   },
   previewChannel: Boolean,
   user: {
@@ -111,8 +110,7 @@ onBeforeUnmount(() => headerObserver?.disconnect())
 
 const allNavItems = [
   { key: "home", label: "首页", title: PRODUCT_NAME, icon: House },
-  { key: "listeners", label: "监听", title: "监听任务", icon: Switch },
-  { key: "clones", label: "克隆", title: "克隆任务", icon: Collection },
+  { key: "tasks", label: "任务", title: "任务管理", icon: Collection },
   { key: "channels", label: "频道", title: "我的频道", icon: Grid },
   { key: "inbox", label: "账号", title: "账号私信", icon: ChatDotRound },
   { key: "more", label: "更多", title: "更多功能", icon: MoreFilled },
@@ -163,6 +161,7 @@ const currentTitle = computed(() => activeItem.value.title)
 .top-actions {
   display: flex;
   flex: 0 0 auto;
+  align-items: center;
   gap: 6px;
 }
 
@@ -175,7 +174,7 @@ const currentTitle = computed(() => activeItem.value.title)
   color: var(--primary);
 }
 
-.top-actions :deep(.el-button) {
+.top-actions :deep(.el-button.is-circle) {
   width: 44px;
   height: 44px;
   margin-left: 0;

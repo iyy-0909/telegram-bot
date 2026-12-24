@@ -1,18 +1,19 @@
 import asyncio
+import hashlib
 import ipaddress
 import os
 import re
 import secrets
 import threading
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated, List, Optional, Literal
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from bot.watermark_config import WatermarkSettings
 from pydantic import BaseModel, Field
 from db.scheduled_clone_config import CloneContentOptions
 from sqlalchemy.exc import IntegrityError
@@ -61,7 +62,7 @@ from bot.clone_manager import clone_manager
 
 from db import crud_users as user_store
 from db import plan_requests
-from db.crud_bot import get_bot, get_bot_for_target
+from db.crud_bot import get_bot, get_bot_for_target, validate_new_task_bindings
 from bot.bot_sender import (
     BotApiError,
     BotApiNetworkError,
@@ -94,9 +95,9 @@ from bot.profile_photo import (
 
 from bot.notifier import send_control_alert
 from bot.message_links import parse_message_url
-from bot.clone_send_events import get_clone_send_events
-from bot.listener_events import get_listener_send_events
-from db.task_overview import event_overview, listener_states
+from api.channel_pages import ChannelPageQuery, channel_page
+from api.task_history import HistoryQuery, query_history
+from db.task_overview import dashboard_summary, event_overview, listener_states
 from db.operations import operations_snapshot
 from bot.bulk_replace import execute_bulk_replace, preview_bulk_replace
 from bot.account_login import account_login_manager
@@ -122,7 +123,6 @@ from db.crud_users import (
     UsernameAlreadyExists,
     create_user_session,
     get_single_active_admin,
-    get_user_by_id,
     get_user_by_session_token,
     get_user_by_username,
     list_users,
@@ -137,6 +137,10 @@ from accounts.manager import account_manager
 from branding import PRODUCT_NAME
 from api.telegram_admin import router as telegram_admin_router
 from api.scheduled_tasks import router as scheduled_tasks_router
+from api.douyin_copy import router as douyin_copy_router
+from api.douyin_publish import router as douyin_publish_router
+from api.watermark_preview import router as watermark_preview_router
+from api.watermark_source import router as watermark_source_router
 from account_inbox import account_inbox_service
 from account_inbox.preferences import MAX_PHRASE_MEDIA, get_preferences, save_preferences, phrase_file, store_phrase_file
 from auto_reply.greetings import account_greetings, validate_greetings
@@ -259,16 +263,19 @@ from db.crud_bot import (
     update_bot_error,
     delete_bot,
     get_all_bindings,
+    get_binding,
     create_binding,
     update_binding,
     delete_binding,
 )
 
 from db.crud_my_channels import (
+    channel_bots,
     create_my_channel,
     delete_my_channel,
     get_channel_collections,
     get_my_channel,
+    list_channel_options,
     list_my_channels,
     my_channel_to_dict,
     set_my_channel_check_result,
@@ -313,6 +320,10 @@ from db.crud_templates import (
 app = FastAPI(title=f"{PRODUCT_NAME} API")
 app.include_router(telegram_admin_router)
 app.include_router(scheduled_tasks_router)
+app.include_router(douyin_copy_router)
+app.include_router(douyin_publish_router)
+app.include_router(watermark_preview_router)
+app.include_router(watermark_source_router)
 
 
 ADMIN_PASSWORD = (os.getenv("ADMIN_PASSWORD") or "").strip()
@@ -335,6 +346,8 @@ _ADMIN_ONLY_API_RULES = (
     (_READ_METHODS, re.compile(r"^/api/logs$")),
 )
 _CONTENT_PROCESSING_API_PATTERNS = (
+    re.compile(r"^/api/ai/douyin/(?:source|caption|speech|channels|publish|receipt)$"),
+    re.compile(r"^/api/video-watermark/(?:preview|source)$"),
     re.compile(r"^/api/content-templates(?:/.*)?$"),
     re.compile(r"^/api/content-template-rules(?:/.*)?$"),
     re.compile(r"^/api/settings/ai$"),
@@ -342,6 +355,11 @@ _CONTENT_PROCESSING_API_PATTERNS = (
     re.compile(r"^/api/ai/common-rules$"),
 )
 _API_FEATURE_RULES = (
+    (frozenset({"POST"}), re.compile(r"^/api/ai/douyin/(?:source|caption|speech|publish|receipt)$"), frozenset({"ai_settings"})),
+    (_READ_METHODS, re.compile(r"^/api/ai/douyin/channels$"), frozenset({"ai_settings"})),
+    (frozenset({"POST"}), re.compile(r"^/api/video-watermark/source$"), frozenset({"clone_tasks"})),
+    (frozenset({"POST"}), re.compile(r"^/api/video-watermark/preview$"),
+     frozenset({"listener_tasks", "clone_tasks"})),
     (_READ_METHODS, re.compile(r"^/api/status$"), frozenset({"dashboard"})),
     (
         _READ_METHODS,
@@ -583,63 +601,31 @@ def request_user_plan(request: Request) -> str:
     return normalize_plan_tier(current_user.get("plan_tier"))
 
 
-def task_owner_plan(task, request: Request) -> str:
-    current_user = getattr(request.state, "current_user", None) or {}
-    if not is_admin_user(current_user):
-        return request_user_plan(request)
-    owner_user_id = getattr(task, "owner_user_id", None)
-    if owner_user_id:
-        owner = get_user_by_id(owner_user_id)
-        if owner:
-            return normalize_plan_tier(owner.get("plan_tier"))
-    return request_user_plan(request)
-
-
 def require_task_owner(task, request: Request):
-    if not task:
-        raise HTTPException(status_code=404, detail="任务不存在")
-    current_user = getattr(request.state, "current_user", None) or {}
-    if is_admin_user(current_user):
-        return task
-    if getattr(task, "owner_user_id", None) != current_user.get("id"):
+    user = getattr(request.state, "current_user", None) or {}
+    if not user.get("id") or getattr(task, "owner_user_id", None) != user["id"]:
         raise HTTPException(status_code=404, detail="任务不存在")
     return task
 
 
 def visible_tasks(tasks, request: Request):
-    current_user = getattr(request.state, "current_user", None) or {}
-    if is_admin_user(current_user):
-        return tasks
-    current_user_id = current_user.get("id")
+    user = getattr(request.state, "current_user", None) or {}
     return [
-        task
-        for task in tasks
-        if getattr(task, "owner_user_id", None) == current_user_id
+        task for task in tasks
+        if user.get("id") and getattr(task, "owner_user_id", None) == user["id"]
     ]
 
 
 def prepare_task_payload(data: dict, request: Request, existing_task=None) -> dict:
-    payload = dict(data or {})
-    current_user = getattr(request.state, "current_user", None) or {}
+    if existing_task is not None:
+        require_task_owner(existing_task, request)
+    owner = request.state.current_user["id"]
+    payload = apply_plan_task_constraints(dict(data or {}), request_user_plan(request))
+    payload.pop("owner_user_id", None)
     if existing_task is None:
-        plan_tier = request_user_plan(request)
-        if not is_admin_user(current_user):
-            payload["owner_user_id"] = current_user.get("id")
-    else:
-        plan_tier = task_owner_plan(existing_task, request)
-        if (
-            not getattr(existing_task, "owner_user_id", None)
-            and not is_admin_user(current_user)
-        ):
-            payload["owner_user_id"] = current_user.get("id")
-    payload = apply_plan_task_constraints(payload, plan_tier)
-    expected_owner_user_id = (
-        getattr(existing_task, "owner_user_id", None)
-        if existing_task is not None
-        else current_user.get("id")
-    )
-    validate_task_resource_ownership(payload, expected_owner_user_id)
-    with tenant_scope(expected_owner_user_id):
+        payload["owner_user_id"] = owner
+    validate_task_resource_ownership(payload, owner)
+    with tenant_scope(owner):
         validate_delivery_changes(payload, existing_task)
     return payload
 
@@ -657,7 +643,13 @@ def validate_delivery_changes(payload, existing=None):
 
     previous = getattr(existing, "target_channels", None)
     targets = normalize_channel_list(payload.get("target_channels", previous))
-    if not targets and (existing is None or "target_channels" in payload):
+    if existing is None:
+        try:
+            validate_new_task_bindings(targets, payload.get("bot_id"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return
+    if not targets and "target_channels" in payload:
         raise HTTPException(status_code=400, detail="请至少选择一个目标频道")
     previous_bot = getattr(existing, "bot_id", None)
     bot_id = payload.get("bot_id", previous_bot)
@@ -839,8 +831,10 @@ def require_access_admin(request: Request):
 
 
 async def call_next_with_tenant(request, call_next, current_user):
+    if not current_user.get("id"):
+        return api_auth_error(401, "AUTH_REQUIRED", "当前登录身份无效")
     tokens = bind_tenant(
-        current_user.get("id"),
+        current_user["id"],
         is_admin=is_admin_user(current_user),
     )
     try:
@@ -973,6 +967,7 @@ class UserAccessUpdate(BaseModel):
     access_expires_at: Optional[datetime] = None
     status: Optional[str] = None
     advertisement_text: Optional[str] = None
+    advertisement_is_html: Optional[bool] = None
     advertisement_send_time: Optional[str] = None
 
 
@@ -1019,6 +1014,8 @@ class ListenerTaskCreate(BaseModel):
     footer: str = ""
     remove_contact_lines: bool = True
     filter_qr_code: bool = True
+    filter_chat_screenshot: bool = False
+    video_watermark: Optional[WatermarkSettings] = None
     ai_rewrite_enabled: bool = False
     ai_rewrite_provider: str = "grok"
     ai_rewrite_model: str = ""
@@ -1058,6 +1055,8 @@ class ListenerTaskUpdate(BaseModel):
     footer: Optional[str] = None
     remove_contact_lines: Optional[bool] = None
     filter_qr_code: Optional[bool] = None
+    filter_chat_screenshot: bool = False
+    video_watermark: Optional[WatermarkSettings] = None
     ai_rewrite_enabled: Optional[bool] = None
     ai_rewrite_provider: Optional[str] = None
     ai_rewrite_model: Optional[str] = None
@@ -1145,6 +1144,7 @@ class AccountCreate(BaseModel):
     greeting_messages: Optional[List[GreetingMessage]] = Field(default=None, max_length=10)
     away_enabled: bool = False
     away_message: str = ""
+    away_is_html: bool = False
     business_start_time: str = "09:00"
     business_end_time: str = "18:00"
     away_repeat_hours: int = 12
@@ -1163,6 +1163,7 @@ class AccountUpdate(BaseModel):
     greeting_messages: Optional[List[GreetingMessage]] = Field(default=None, max_length=10)
     away_enabled: bool = False
     away_message: str = ""
+    away_is_html: bool = False
     business_start_time: str = "09:00"
     business_end_time: str = "18:00"
     away_repeat_hours: int = 12
@@ -1244,6 +1245,8 @@ class CloneTaskUpdate(BaseModel):
 
     remove_contact_lines: Optional[bool] = None
     filter_qr_code: Optional[bool] = None
+    filter_chat_screenshot: bool = False
+    video_watermark: Optional[WatermarkSettings] = None
     ai_rewrite_enabled: Optional[bool] = None
     ai_rewrite_provider: Optional[str] = None
     ai_rewrite_model: Optional[str] = None
@@ -1313,6 +1316,7 @@ class SupportBotCreate(BaseModel):
     welcome_media_type: str = "text"
     welcome_media_file_id: str = ""
     off_hours_message: str = ""
+    off_hours_is_html: bool = False
     business_hours_enabled: bool = False
     business_start_hour: int = 9
     business_end_hour: int = 22
@@ -1331,6 +1335,7 @@ class SupportBotUpdate(BaseModel):
     welcome_text_type: Optional[str] = None
     welcome_media_type: Optional[str] = None
     welcome_media_file_id: Optional[str] = None
+    off_hours_is_html: Optional[bool] = None
     off_hours_message: Optional[str] = None
     business_hours_enabled: Optional[bool] = None
     business_start_hour: Optional[int] = None
@@ -1600,6 +1605,8 @@ def clone_task_to_dict(task):
         "footer": task.footer,
         "remove_contact_lines": getattr(task, "remove_contact_lines", True),
         "filter_qr_code": getattr(task, "filter_qr_code", True),
+        "filter_chat_screenshot": bool(getattr(task, "filter_chat_screenshot", False)),
+        "video_watermark": getattr(task, "video_watermark", None),
         "ai_rewrite_enabled": getattr(task, "ai_rewrite_enabled", False),
         "ai_rewrite_provider": getattr(task, "ai_rewrite_provider", "grok") or "grok",
         "ai_rewrite_model": getattr(task, "ai_rewrite_model", "") or "",
@@ -1832,6 +1839,8 @@ def listener_task_to_dict(task):
         "footer": task.footer,
         "remove_contact_lines": task.remove_contact_lines,
         "filter_qr_code": getattr(task, "filter_qr_code", True),
+        "filter_chat_screenshot": bool(getattr(task, "filter_chat_screenshot", False)),
+        "video_watermark": getattr(task, "video_watermark", None),
         "ai_rewrite_enabled": getattr(task, "ai_rewrite_enabled", False),
         "ai_rewrite_provider": getattr(task, "ai_rewrite_provider", "grok") or "grok",
         "ai_rewrite_model": getattr(task, "ai_rewrite_model", "") or "",
@@ -1890,6 +1899,7 @@ def account_to_dict(account):
         "greeting_messages": account_greetings(account),
         "away_enabled": bool(getattr(account, "away_enabled", False)),
         "away_message": getattr(account, "away_message", "") or "",
+        "away_is_html": bool(getattr(account, "away_is_html", False)),
         "business_start_time": getattr(account, "business_start_time", "09:00") or "09:00",
         "business_end_time": getattr(account, "business_end_time", "18:00") or "18:00",
         "away_repeat_hours": int(getattr(account, "away_repeat_hours", 12) or 12),
@@ -1975,7 +1985,9 @@ def visible_account_clients():
 def require_visible_account(account_id: int):
     db = user_store.SessionLocal()
     try:
-        account = db.query(Account).filter(Account.id == int(account_id)).first()
+        account = db.query(Account).filter_by(
+            id=int(account_id), owner_user_id=current_tenant_user_id(),
+        ).first()
         if not account:
             raise HTTPException(status_code=404, detail="Telegram account not found")
         return account
@@ -2832,6 +2844,7 @@ def api_admin_update_user_access(
             plan_tier=plan_tier,
             advertisement_text=advertisement_text,
             advertisement_text_provided=advertisement_text_provided,
+            advertisement_is_html=updates.get("advertisement_is_html", False),
             advertisement_send_time=advertisement_send_time,
             advertisement_send_time_provided=advertisement_send_time_provided,
             access_expires_at=access_expires_at,
@@ -2869,24 +2882,22 @@ def status():
 @app.get("/api/runtime/listener-handlers")
 def api_runtime_listener_handlers(request: Request):
     listener_tasks = get_all_listener_tasks()
-    current_user = getattr(request.state, "current_user", None)
-    admin_view = is_admin_user(current_user)
-    visible_task_ids = {int(task.id) for task in listener_tasks}
-    registered_groups = get_registered_listener_snapshot()
-    if not admin_view:
-        filtered_groups = []
-        for group in registered_groups:
-            task_ids = [
-                int(task_id)
-                for task_id in group.get("task_ids", [])
-                if int(task_id) in visible_task_ids
-            ]
-            if not task_ids:
-                continue
-            filtered_group = dict(group)
-            filtered_group["task_ids"] = task_ids
-            filtered_groups.append(filtered_group)
-        registered_groups = filtered_groups
+    visible = {task.id: task for task in listener_tasks}
+    registered_groups = []
+    for group in get_registered_listener_snapshot():
+        members = [
+            visible[task_id] for task_id in group.get("task_ids", ())
+            if task_id in visible and visible[task_id].account_id == group.get("account_id")
+            and visible[task_id].source_channel == group.get("source")
+        ]
+        if members:
+            registered_groups.append({
+                "account_id": group["account_id"], "source": group["source"],
+                "task_ids": [task.id for task in members],
+                "targets": list(dict.fromkeys(
+                    target for task in members for target in parse_listener_targets(task.target_channels)
+                )),
+            })
     registered_task_ids = {
         task_id
         for group in registered_groups
@@ -2998,7 +3009,18 @@ async def api_check_clone_delivery(task_id: int, data: DeliveryCheck, request: R
 
 
 @app.get("/api/runtime/dashboard")
-def api_runtime_dashboard(request: Request):
+def api_runtime_dashboard(request: Request, summary: bool = False):
+    if summary:
+        features = {key for key in ("accounts", "listener_tasks", "clone_tasks")
+                    if user_has_feature(request.state.current_user, key)}
+        with user_store.SessionLocal() as db:
+            return dashboard_summary(
+                db, features, account_manager.clients,
+                get_registered_listener_snapshot() if "listener_tasks" in features else [],
+                set(clone_manager.snapshot()["running_task_ids"]) if "clone_tasks" in features else set(),
+            )
+
+    # Preserve the existing contract for clients that still use the queue view.
     queue_snapshot = runtime_queue_state.snapshot()
     listener_tasks = get_all_listener_tasks()
     clone_snapshot = clone_manager.snapshot()
@@ -3038,7 +3060,7 @@ def api_runtime_dashboard(request: Request):
         "recent": [],
         "stats": queue_stats,
     }
-    public_clone_workers = clone_snapshot if admin_view else {
+    public_clone_workers = {
         "running_task_ids": visible_running_clone_ids,
         "total_running": len(visible_running_clone_ids),
     }
@@ -3058,19 +3080,24 @@ def api_runtime_dashboard(request: Request):
     }
 
 
-def channel_task_snapshot(request, channel_ids):
+def channel_task_snapshot(request, channel_ids, *, compact=False):
     user = getattr(request.state, "current_user", None)
     permissions = {
         "include_listener": user_has_feature(user, "listener_tasks"),
         "include_clone": user_has_feature(user, "clone_tasks"),
     }
     activity = channel_task_activity(
-        channel_ids, **permissions,
+        channel_ids, **permissions, use_runtime_view=compact,
         registrations=get_registered_listener_snapshot() if permissions["include_listener"] else [],
         client_for_account=account_manager.get_client,
         workers=set(clone_manager.snapshot()["running_task_ids"]) if permissions["include_clone"] else set(),
     )
     return permissions, activity
+
+
+@app.get("/api/my-channels/options")
+def api_channel_options(bot_id: Optional[int] = None):
+    return {"items": list_channel_options(bot_id)}
 
 
 @app.get("/api/my-channels")
@@ -3106,17 +3133,29 @@ def api_get_my_channels(
             if collections[channel.id]["collection_status"] == expected_collection_status
         ]
     from db.crud_managed_channels import enrich_channels
+    bots = channel_bots(channels)
     items = enrich_channels(channels, [
-        {**my_channel_to_dict(channel), **collections[channel.id]}
+        {**my_channel_to_dict(channel, bots=bots), **collections[channel.id]}
         for channel in channels
     ], account_id=managed_account_id, role=managed_role, account_manager=account_manager)
-    permissions, activity = channel_task_snapshot(request, [item["id"] for item in items])
+    add_channel_task_counts(request, items)
+    return {"items": items}
+
+
+def add_channel_task_counts(request, items, *, compact=False):
+    permissions, activity = channel_task_snapshot(request, [item["id"] for item in items], compact=compact)
     for item in items:
         item["running_task_count"] = (
             sum(state["is_running"] for state in activity.get(item["id"], {}).values())
             if any(permissions.values()) else None
         )
-    return {"items": items}
+
+
+@app.get("/api/my-channels/page")
+def api_channel_page(request: Request, filters: Annotated[ChannelPageQuery, Query()]):
+    result = channel_page(filters, account_manager)
+    add_channel_task_counts(request, result["items"], compact=filters.compact)
+    return result
 
 
 class ManagedChannelImport(BaseModel):
@@ -3728,35 +3767,19 @@ def edit_rule(rule_id: int, data: RuleUpdate):
 
 @app.get("/api/logs")
 def get_logs(limit: int = 200):
-    log_file = Path("logs/clonebot.log")
+    from db.business_logs import recent_activity
 
-    if not log_file.exists():
-        return {
-            "logs": [],
-        }
-
-    lines = log_file.read_text(
-        encoding="utf-8",
-        errors="ignore",
-    ).splitlines()
-
-    return {
-        "logs": [redact_sensitive_text(line) for line in lines[-limit:]],
-    }
+    return {"logs": recent_activity(limit)}
 
 
 @app.get("/api/clone-send-events")
-def api_get_clone_send_events(limit: int = 20, task_id: Optional[int] = None):
-    return {
-        "events": redact_sensitive_data(get_clone_send_events(limit, task_id=task_id)),
-    }
+def api_get_clone_send_events(filters: Annotated[HistoryQuery, Query()]):
+    return query_history(filters, listener=False)
 
 
 @app.get("/api/listener-send-events")
-def api_get_listener_send_events(limit: int = 200, task_id: Optional[int] = None):
-    return {
-        "events": redact_sensitive_data(get_listener_send_events(limit, task_id=task_id)),
-    }
+def api_get_listener_send_events(filters: Annotated[HistoryQuery, Query()]):
+    return query_history(filters, listener=True)
 
 
 @app.get("/api/support/conversations")
@@ -4509,6 +4532,7 @@ def add_account(data: AccountCreate):
         **greeting_updates(data),
         away_enabled=data.away_enabled,
         away_message=data.away_message,
+        away_is_html=data.away_is_html,
         business_start_time=data.business_start_time,
         business_end_time=data.business_end_time,
         away_repeat_hours=data.away_repeat_hours,
@@ -4555,12 +4579,23 @@ async def api_account_login_verify(data: AccountLoginVerify):
     return result
 
 
+def private_inbox_response(request: Request, data):
+    # Validate ownership and build the current representation before comparing the client's tag.
+    response = JSONResponse(data)
+    tag = 'W/"' + hashlib.sha256(response.body).hexdigest() + '"'
+    headers = {"ETag": tag, "Cache-Control": "private, no-store"}
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
+    return response
+
+
 @app.get("/api/accounts/{account_id}/private-chats")
-def api_account_private_chats(account_id: int):
+def api_account_private_chats(account_id: int, request: Request):
     result = get_private_chat_list(account_id, current_tenant_user_id())
     if result is None:
         raise HTTPException(status_code=404, detail="Telegram 账号不存在或无权访问")
-    return result
+    return private_inbox_response(request, result)
 
 
 def owned_inbox_account(account_id: int):
@@ -4635,16 +4670,31 @@ async def api_upload_phrase_media(account_id: int, file: UploadFile = File(...))
 
 
 @app.get("/api/accounts/{account_id}/private-chats/{peer_id}/messages")
-async def api_account_private_messages(account_id: int, peer_id: int, limit: int = PRIVATE_HISTORY_LIMIT):
+async def api_account_private_messages(account_id: int, peer_id: int, request: Request,
+                                       limit: int = PRIVATE_HISTORY_LIMIT, polling: bool = False):
     result = await account_inbox_service.load_messages_for_view(
         account_id,
         peer_id,
         current_tenant_user_id(),
-        limit=limit,
+        limit=limit, polling=polling,
     )
     if result is None:
         raise HTTPException(status_code=404, detail="私信联系人不存在或无权访问")
-    return result
+    return private_inbox_response(request, result)
+
+
+class InboxRead(BaseModel):
+    message_id: int = Field(gt=0)
+
+
+@app.post("/api/accounts/{account_id}/private-chats/{peer_id}/read")
+async def api_acknowledge_private_message(account_id: int, peer_id: int, data: InboxRead):
+    ok = await account_inbox_service.acknowledge_visible_message(
+        account_id, peer_id, data.message_id, current_tenant_user_id(),
+    )
+    if ok is None:
+        raise HTTPException(status_code=404, detail="收到的私信不存在或无权访问")
+    return {"ok": ok}
 
 
 @app.post("/api/accounts/{account_id}/private-chats/{peer_id}/messages")
@@ -4789,14 +4839,11 @@ def edit_account(account_id: int, data: AccountUpdate):
     )
 
     if not account:
-        return {
-            "message": "account not found",
-        }
+        raise HTTPException(status_code=404, detail="账号不存在")
 
     return account_to_dict(account)
 
 
-@app.delete("/api/accounts/{account_id}")
 def remove_account(account_id: int):
     impact = account_impact(account_id)
     if impact["listeners"] or impact["clones"] or impact["search_bots"]:
@@ -4807,6 +4854,13 @@ def remove_account(account_id: int):
     return {
         "message": "ok",
     }
+
+
+@app.delete("/api/accounts/{account_id}")
+async def api_remove_account(account_id: int):
+    result = await asyncio.to_thread(remove_account, account_id)
+    await account_manager.disconnect_account(account_id)
+    return result
 
 
 @app.get("/api/notification-settings")
@@ -5075,8 +5129,6 @@ def api_reset_clone_task(task_id: int, request: Request):
 def api_clone_workers(request: Request):
     """查看当前真实运行中的 clone worker"""
     snapshot = clone_manager.snapshot()
-    if is_admin_user(getattr(request.state, "current_user", None)):
-        return snapshot
     visible_ids = {int(task.id) for task in get_all_clone_tasks()}
     running_ids = [
         int(task_id)
@@ -5657,10 +5709,32 @@ def api_get_bot_bindings():
     ]
 
 
+def validate_channel_binding(values, existing=None):
+    target = channel_identifier_key(values.get("target_channel", getattr(existing, "target_channel", None)))
+    if not target:
+        raise HTTPException(status_code=400, detail="请填写目标频道")
+    if "target_channel" in values:
+        values["target_channel"] = target
+    enabled = values.get("enabled", getattr(existing, "enabled", True))
+    bot_id = values.get("bot_id", getattr(existing, "bot_id", None))
+    if not enabled and existing and bot_id == existing.bot_id:
+        return
+    bot = get_bot(bot_id)
+    if not bot or not bot.enabled or not (bot.token or "").strip():
+        raise HTTPException(status_code=400, detail="请选择当前账号已启用的 Bot")
+    if not enabled:
+        return
+    if any(row.enabled and row.id != getattr(existing, "id", None)
+           and channel_identifier_key(row.target_channel) == target for row in get_all_bindings()):
+        raise HTTPException(status_code=400, detail="该频道已有启用的绑定，请编辑原绑定")
+
+
 @app.post("/api/bot-bindings")
 def api_create_bot_binding(data: BotBindingCreate):
     """创建目标频道 Bot 绑定"""
-    binding = create_binding(data.dict())
+    values = data.dict()
+    validate_channel_binding(values)
+    binding = create_binding(values)
 
     return bot_binding_to_dict(binding)
 
@@ -5670,6 +5744,10 @@ def api_update_bot_binding(binding_id: int, data: BotBindingUpdate):
     """更新目标频道 Bot 绑定"""
     update_data = data.dict(exclude_unset=True)
 
+    existing = get_binding(binding_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="未找到频道绑定")
+    validate_channel_binding(update_data, existing)
     binding = update_binding(binding_id, update_data)
 
     if not binding:

@@ -129,6 +129,8 @@ FREE_PLAN_TASK_OVERRIDES = {
     "footer": "",
     "remove_contact_lines": False,
     "filter_qr_code": False,
+    "filter_chat_screenshot": False,
+    "video_watermark": None,
     "filter_dates_holidays": False,
     "ai_rewrite_enabled": False,
     "ai_rewrite_provider": "grok",
