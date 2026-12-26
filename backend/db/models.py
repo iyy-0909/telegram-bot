@@ -582,6 +582,8 @@ class ScheduledTask(Base):
     content_is_html = Column(Boolean, default=False, server_default="0", nullable=False)
     content = Column(Text, nullable=False)
     buttons = Column(JSON, nullable=False, default=list)
+    # init_db adds the nullable column after backing up and verifying the SQLite file.
+    video = Column(JSON(none_as_null=True), nullable=True)
     clone_config = Column(JSON, nullable=True)
     repeat = Column(String(8), nullable=False)
     interval_minutes = Column(Integer, nullable=True)

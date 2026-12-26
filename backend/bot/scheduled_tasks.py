@@ -6,7 +6,8 @@ from sqlalchemy import and_, or_
 
 from auth.runtime_access import get_owner_runtime_access
 from auth.tenant import tenant_scope
-from bot.bot_sender import bot_send_text, BotApiNetworkError
+from bot.bot_sender import BotApiNetworkError, bot_send_single_file, bot_send_text
+from bot.scheduled_video import video_path
 from bot.logger import logger
 from db.crud_scheduled_tasks import BEIJING, repeat_period, resolve_target, validate_clone, window_length
 from db.crud_users import lock_access_changes
@@ -98,6 +99,8 @@ def _claim(owner, task_id, now):
         try:
             _, bot, target = resolve_target(db, owner, task.my_channel_id, task.target_channel)
             if task.clone_config:
+                if task.video is not None:
+                    raise ValueError("单条克隆不能附带定时视频，请重新编辑")
                 validate_clone(db, task, now)
         except ValueError as exc:
             _record(db, task, now, "failed", str(exc), pause=True)
@@ -107,7 +110,8 @@ def _claim(owner, task_id, now):
         task.updated_at = now
         task.next_run_at = slot
         markup = {"inline_keyboard": [[button] for button in task.buttons]} if task.buttons else None
-        return now, bot.token, target, task.content, task.content_is_html, markup, task.my_channel_id, task.clone_config
+        return (now, bot.token, target, task.content, task.content_is_html, markup,
+                task.my_channel_id, task.clone_config, task.video)
 
 
 def _renew_claim(owner, task_id, claimed_at, now=None):
@@ -144,7 +148,7 @@ async def dispatch_task(owner, task_id, *, now=None):
         delivery = await asyncio.to_thread(_claim, owner, task_id, now)
         if not delivery:
             return
-        claimed_at, token, target, content, content_is_html, markup, channel_id, clone = delivery
+        claimed_at, token, target, content, content_is_html, markup, channel_id, clone, video = delivery
         if clone:
             from bot.scheduled_clone import CloneError, deliver
 
@@ -169,10 +173,16 @@ async def dispatch_task(owner, task_id, *, now=None):
             return
         error, message_id = "", None
         try:
-            response = await bot_send_text(
-                token, target, content, reply_markup=markup,
-                parse_mode="HTML" if content_is_html else None,
-            )
+            mode = "HTML" if content_is_html else None
+            if video is not None:
+                # One request carries both the video and caption. A missing file
+                # or uncertain receipt must never fall back to sending the text.
+                path = await asyncio.to_thread(video_path, owner, video)
+                response = await bot_send_single_file(
+                    token, target, str(path), caption=content, parse_mode=mode, reply_markup=markup,
+                )
+            else:
+                response = await bot_send_text(token, target, content, reply_markup=markup, parse_mode=mode)
             result = response.get("result") if isinstance(response, dict) else None
             if isinstance(result, dict):
                 message_id = result.get("message_id")
@@ -180,6 +190,8 @@ async def dispatch_task(owner, task_id, *, now=None):
                 error = UNCERTAIN
         except BotApiNetworkError:
             error = UNCERTAIN
+        except OSError:
+            error = "视频附件读取失败，请检查附件并核对频道" if video is not None else UNCERTAIN
         except Exception as exc:
             error = redact_sensitive_text(str(exc).replace(token, "<hidden>"))[:500] or "发送失败，请检查频道和 Bot 权限"
         await asyncio.to_thread(_finish, owner, task_id, claimed_at, now, message_id, error)

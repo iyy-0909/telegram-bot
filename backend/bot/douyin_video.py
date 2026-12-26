@@ -16,6 +16,22 @@ _SHARE = re.compile(
     r"/?(?=[?#\s，。！、,;；)）】]|$)", re.I,
 )
 _VIDEO_PATH = re.compile(r"/(?:share/)?video/(\d{10,22})/?")
+_LINK = re.compile(
+    r"(?:https?://|www\.|(?:v\.|m\.)?(?:iesdouyin|douyin)\.com/)"
+    r"[^\s，。！？、,;；：)）】》”]+", re.I,
+)
+_SHARE_BOILERPLATE = re.compile(
+    r"(?:复制(?:此|这条|该)?(?:链接|口令|内容)?[\s，,]*(?:打开|到)抖音(?:极速版)?"
+    r"|打开抖音(?=(?:搜索)?[\s，,]*(?:看看【|直接观看)))"
+    r"(?:搜索)?[\s，,]*(?:直接观看(?:完整)?视频[！!。]?)?"
+    r"|看看【[^【】\n]{1,80}的作品】|复制(?:此|这条|该)(?:链接|口令)"
+)
+# Only drop dates paired with a Douyin copy code. Standalone dates may be part of the story.
+_SHARE_CODE = re.compile(
+    r"(?<!\S)(?:\d{1,2}/\d{1,2}\s+)?"
+    r"(?:[a-zA-Z]{3}:/|[a-zA-Z]@[a-zA-Z]\.[a-zA-Z]{2}|[a-zA-Z]\.[a-zA-Z]{2}@[a-zA-Z])"
+    r"(?:\s+\d{1,2}/\d{1,2})?(?=\s|$)"
+)
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
                   "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
@@ -47,6 +63,21 @@ def share_url(text):
     return f"https://www.iesdouyin.com/share/video/{_VIDEO_PATH.fullmatch(url.path)[1]}/"
 
 
+def clean_post_text(text: str) -> str:
+    """Keep editorial text and topic words, never the links or share instructions."""
+    text = _SHARE_BOILERPLATE.sub(" ", _LINK.sub(" ", text))
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", "", text)
+    text = "\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
+    text = re.sub(r" (?=[，。！？；：、])", "", text)
+    return re.sub(r"，[，,]+", "，", text).strip(" ，,；;")
+
+
+def clean_share_text(text: str) -> str:
+    text = _SHARE_CODE.sub(" ", text)
+    text = re.sub(r"^\s*\d{1,2}\.\d{1,2}\s+(?=复制打开抖音)", "", text)
+    return clean_post_text(text)
+
+
 def checked_url(value, *, media):
     url = URL(value, encoded=True)
     host = url.raw_host or ""
@@ -66,19 +97,46 @@ def checked_url(value, *, media):
     return url
 
 
-def playback_url(page, page_url):
+def _first_text(*values):
+    for value in values:
+        if isinstance(value, str) and (text := clean_post_text(value)):
+            return text
+    return ""
+
+
+def _post_metadata(item):
+    share = item.get("share_info")
+    if not isinstance(share, dict):
+        share = {}
+    title = _first_text(item.get("title"), item.get("item_title"),
+                        item.get("preview_title"), share.get("share_title"))
+    description = _first_text(item.get("desc"), item.get("caption"),
+                              item.get("description"), share.get("share_desc"))
+    return title[:1024], description[:8000]
+
+
+def _playback_details(page, page_url):
     match = _VIDEO_PATH.fullmatch(page_url.path)
     marker = re.search(r"window\._ROUTER_DATA\s*=\s*", page)
     if match and marker:
         data, _ = json.JSONDecoder().raw_decode(page, marker.end())
         for block in data["loaderData"].values():
-            info = (block or {}).get("videoInfoRes") or {}
-            for item in info.get("item_list") or ():
-                if str(item.get("aweme_id")) == match[1]:
-                    for url in item["video"]["play_addr"]["url_list"]:
-                        if isinstance(url, str) and url.startswith("https://"):
-                            return url
+            info = block.get("videoInfoRes") if isinstance(block, dict) else None
+            items = info.get("item_list") if isinstance(info, dict) else None
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict) or str(item.get("aweme_id")) != match[1]:
+                    continue
+                # Keep text and playback URL tied to the same item, never to a recommendation.
+                for url in item["video"]["play_addr"]["url_list"]:
+                    if isinstance(url, str) and url.startswith("https://"):
+                        return url, *_post_metadata(item)
     raise VideoUnavailable("分享页没有可读取的视频，请确认作品公开或选择本地视频")
+
+
+def playback_url(page, page_url):
+    return _playback_details(page, page_url)[0]
 
 
 async def _read(session, value, *, media):
@@ -105,7 +163,7 @@ async def _read(session, value, *, media):
     raise VideoUnavailable("分享链接跳转过多，请重新复制链接")
 
 
-async def fetch_video(text):
+async def fetch_video_with_metadata(text: str) -> tuple[bytes, str, str]:
     start = share_url(text)
     try:
         async with aiohttp.ClientSession(
@@ -114,10 +172,15 @@ async def fetch_video(text):
             auto_decompress=False, timeout=aiohttp.ClientTimeout(total=40, sock_connect=8),
         ) as session:
             page, final = await _read(session, start, media=False)
-            media = playback_url(page.decode("utf-8"), final)
+            media, title, description = _playback_details(page.decode("utf-8"), final)
             body, _ = await _read(session, media, media=True)
-            return body
+            return body, title, description
     except VideoUnavailable:
         raise
     except (aiohttp.ClientError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
         raise VideoUnavailable("无法读取抖音分享页，请重新复制链接或选择本地视频") from exc
+
+
+async def fetch_video(text):
+    video, _, _ = await fetch_video_with_metadata(text)
+    return video

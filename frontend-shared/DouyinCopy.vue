@@ -1,11 +1,12 @@
 <template>
-  <request-button type="primary" plain class="douyin-entry" @click="open = true">抖音文案</request-button>
+  <request-button type="primary" plain native-type="button" class="douyin-entry"
+    :disabled="disabled" @click="show">抖音文案</request-button>
   <el-dialog v-model="open" title="抖音视频生成文案" class="form-dialog douyin-dialog"
     width="min(560px, calc(100vw - 24px))" align-center append-to-body
-    :close-on-click-modal="false" @close="cancel">
-    <el-form label-position="top" :disabled="busy" @submit.prevent="generate">
+    :close-on-click-modal="false" :close-on-press-escape="!applying" :show-close="!applying" @close="cancel">
+    <el-form label-position="top" :disabled="busy || applying || disabled" @submit.stop.prevent="generate">
       <el-form-item v-if="!file" label="抖音分享链接" :error="inputError">
-        <el-input v-model="share" type="textarea" :rows="3" maxlength="4096" resize="none"
+        <el-input v-model="share" type="textarea" :rows="3" resize="none"
           placeholder="粘贴视频链接或整段抖音分享文字" @input="inputError = ''" />
       </el-form-item>
       <div class="source-choice">
@@ -13,40 +14,53 @@
         <span v-if="file">{{ file.name }}</span>
         <span v-else>链接读取失败时</span>
         <el-button v-if="file" type="primary" link @click="file = null">改用链接</el-button>
-        <el-button v-else type="primary" link @click="picker.click()">选择本地视频</el-button>
+        <el-button v-if="!file || applyDraft" type="primary" link @click="picker.click()">
+          {{ file ? "更换视频" : "选择本地视频" }}
+        </el-button>
       </div>
-      <p class="copy-note">支持 5 分钟以内的视频。云帆用本地 Whisper 转写人声，DeepSeek 根据画面、字幕和转写稿生成文案，可能产生模型费用。生成后由你确认是否发送。</p>
-      <el-collapse v-if="ready || error" class="sources">
+      <p class="copy-note">
+        支持 5 分钟以内的视频。云帆在本地转写人声，DeepSeek 结合画面、字幕、转写稿和补充说明{{ file ? "" : "，以及可用的标题、原配文和分享文字" }}，保留原意并根据素材补充细节。生成可能产生模型费用。
+        {{ applyDraft ? "保存并启用任务后才会按计划发送。" : "生成后由你确认是否发送。" }}
+      </p>
+      <el-collapse v-if="source || error" class="sources">
         <el-collapse-item name="materials" title="查看转写稿与补充说明">
-          <el-form-item label="语音转写">
-            <el-input v-model="transcript" type="textarea" :rows="4" maxlength="8000" placeholder="没有转写内容，可手动补充视频中的对白" />
+          <div v-if="media?.metadata?.title" class="material"><strong>作品标题</strong>{{ media.metadata.title }}</div>
+          <div v-if="media?.metadata?.description" class="material"><strong>原配文</strong>{{ media.metadata.description }}</div>
+          <el-form-item v-if="media" label="语音转写">
+            <el-input v-model="transcript" type="textarea" :rows="4" placeholder="没有转写内容，可手动补充视频中的对白" />
           </el-form-item>
           <el-form-item label="补充说明（选填）">
-            <el-input v-model="notes" type="textarea" :rows="2" maxlength="500" placeholder="例如场所名称、视频主题或需要保留的事实" />
+            <el-input v-model="notes" type="textarea" :rows="2" placeholder="例如场所名称、视频主题或需要保留的事实" />
           </el-form-item>
-          <span>修改后请重新生成文案。</span>
+          <span v-if="media">修改后请重新生成文案。</span>
         </el-collapse-item>
       </el-collapse>
       <p v-if="speechHint" class="copy-note" role="status">{{ speechHint }}</p>
-      <el-alert v-if="error" type="error" :title="error" show-icon :closable="false" />
+      <el-alert v-if="materialError || error" type="error" :title="materialError || error" show-icon :closable="false" />
       <p v-if="busy" class="copy-note" role="status">{{ stage }}</p>
       <div v-if="hasResult" class="copy-result">
         <div class="result-label"><strong>{{ changed ? "上一条文案" : "文案草稿" }}</strong>
-          <span>{{ draft.length }} 字</span>
+          <span>{{ draft.trim().length }} 字符</span>
         </div>
         <el-input v-model="draft" type="textarea" aria-label="文案草稿" :rows="7" />
-        <p class="copy-note">{{ changed ? "来源已更换，重新生成将替换上方草稿。" : "可直接编辑，请核对事实。复制时只包含正文。" }}</p>
+        <p v-if="lengthHint" class="copy-note limit-hint" role="status">{{ lengthHint }}</p>
+        <p class="copy-note">{{ changed ? "素材已修改，请重新生成。仍可复制上一次的草稿。" : applyDraft ? "可直接编辑，请核对内容后填入任务。" : "可直接编辑，请核对事实。复制时只包含正文。" }}</p>
       </div>
     </el-form>
     <template #footer>
       <request-button v-if="busy" @click="cancel">取消等待</request-button>
-      <request-button :loading="busy" :type="hasResult && !changed ? 'default' : 'primary'" @click="generate">
+      <request-button :loading="busy" :disabled="applying || disabled || !!materialError"
+        :type="hasResult && !changed ? 'default' : 'primary'" @click="generate">
         {{ busy ? "处理中" : hasResult ? "重新生成" : "生成文案" }}
       </request-button>
-      <request-button v-if="hasResult && !busy" type="default" :disabled="!draft.trim()" @click="copy">
+      <request-button v-if="hasResult && !busy" native-type="button" :disabled="applying || !draft.trim()" @click="copy">
         复制文案
       </request-button>
-      <DouyinPublish v-if="hasResult && !changed && !busy" :api="api" :video="resultVideo" :text="draft" />
+      <template v-if="applyDraft && hasResult && !busy && !changed">
+        <request-button native-type="button" :disabled="!canApply || draft.trim().length > 1024" @click.stop.prevent="apply(true)">文案和视频一起填入</request-button>
+        <request-button native-type="button" :disabled="!canApply" type="primary" @click.stop.prevent="apply(false)">填入文案</request-button>
+      </template>
+      <DouyinPublish v-if="!applyDraft && hasResult && !changed && !busy" :api="api" :video="resultVideo" :text="draft" />
     </template>
   </el-dialog>
 </template>
@@ -56,9 +70,17 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import { copyText } from "./clipboard.mjs"
 import DouyinPublish from "./DouyinPublish.vue"
-import { audioTrack, readableError, shareLink, videoSheets } from "./douyinCopy.mjs"
+import {
+  audioTrack, captionMetadata, draftLengthHint, materialIssue, readDouyinSource, readableError, shareLink, videoSheets,
+} from "./douyinCopy.mjs"
 
-const props = defineProps({ api: { type: Object, required: true } })
+const props = defineProps({
+  api: { type: Object, required: true },
+  applyDraft: Function,
+  initialFile: File,
+  hasTaskVideo: Boolean,
+  disabled: Boolean,
+})
 const open = ref(false)
 const share = ref("")
 const file = shallowRef(null)
@@ -69,23 +91,61 @@ const stage = ref("")
 const draft = ref("")
 const original = ref("")
 const source = computed(() => file.value || shareLink(share.value))
-const lastSource = shallowRef(null)
+const input = computed(() => file.value || share.value.trim())
+const lastInput = shallowRef(null)
 const hasResult = computed(() => !!original.value)
-const changed = computed(() => lastSource.value !== source.value || lastVideo.value !== resultVideo.value)
-const lastVideo = shallowRef(null)
 const busy = computed(() => Boolean(stage.value))
-const resultVideo = shallowRef(null)
+const media = shallowRef(null)
+const resultVideo = computed(() => media.value?.video)
 const transcript = ref("")
 const notes = ref("")
+const materialError = computed(() => materialIssue(input.value, transcript.value, notes.value))
+const lengthHint = computed(() => draftLengthHint(draft.value, props.hasTaskVideo))
+const changed = computed(() => lastInput.value?.input !== input.value ||
+  lastInput.value?.transcript !== transcript.value || lastInput.value?.notes !== notes.value)
 const speechHint = ref("")
-const ready = ref(false)
-let sheets
+const applying = ref(false)
+const canApply = computed(() => !!props.applyDraft && open.value && !props.disabled && !applying.value &&
+  !busy.value && hasResult.value && !changed.value && !!draft.value.trim() &&
+  draft.value.trim().length <= (props.hasTaskVideo ? 1024 : 4096))
 let controller
-watch(source, () => {
-  ready.value = false
-  sheets = null
-  transcript.value = notes.value = speechHint.value = error.value = ""
+watch(input, () => {
+  cancel()
+  error.value = ""
 }, { flush: "sync" })
+watch(source, () => {
+  media.value = null
+  lastInput.value = null
+  transcript.value = notes.value = speechHint.value = ""
+}, { flush: "sync" })
+
+// A task attachment is the default source. Reopening the dialog should preserve edits
+// unless the attachment was changed outside it.
+let previousFile
+function show() {
+  if (props.disabled || applying.value) return
+  if (props.applyDraft && previousFile !== props.initialFile) {
+    previousFile = props.initialFile
+    file.value = previousFile || null
+    share.value = ""
+    inputError.value = ""
+  }
+  open.value = true
+}
+
+async function apply(withVideo) {
+  if (!canApply.value || (withVideo && draft.value.trim().length > 1024)) return
+  applying.value = true
+  error.value = ""
+  try {
+    const accepted = await props.applyDraft(draft.value.trim(), withVideo ? resultVideo.value : null)
+    if (accepted === true) open.value = false
+  } catch (e) {
+    if (e !== "cancel" && e !== "close") error.value = await readableError(e)
+  } finally {
+    applying.value = false
+  }
+}
 
 function choose(event) {
   const item = event.target.files?.[0]
@@ -104,10 +164,10 @@ function cancel() {
 onBeforeUnmount(cancel)
 
 async function generate() {
-  if (busy.value) return
-  const current = source.value
+  if (!open.value || props.disabled || applying.value || busy.value || materialError.value) return
+  const current = input.value
   inputError.value = error.value = ""
-  if (!current) {
+  if (!source.value) {
     inputError.value = "请粘贴一条抖音视频分享链接"
     return
   }
@@ -117,15 +177,16 @@ async function generate() {
         confirmButtonText: "继续生成", cancelButtonText: "保留草稿",
       })
     } catch { return }
-    if (!open.value || busy.value || source.value !== current) return
+    if (!open.value || props.disabled || applying.value || busy.value || input.value !== current) return
   }
   controller = new AbortController()
   const { signal } = controller
   try {
-    if (!ready.value) {
+    if (!media.value) {
       stage.value = "正在读取视频…"
-      const video = file.value || (await props.api.readDouyinVideo(current, signal)).data
+      const material = await readDouyinSource(props.api, source.value, signal)
       signal.throwIfAborted()
+      const { video } = material
       stage.value = "正在提取视频画面…"
       const images = await videoSheets(video, signal)
       signal.throwIfAborted()
@@ -142,20 +203,18 @@ async function generate() {
         hint = "音轨无法识别，本次使用画面和字幕，可手动补充对白。"
       }
       signal.throwIfAborted()
-      sheets = images
       transcript.value = speech
       speechHint.value = hint
-      resultVideo.value = video
-      ready.value = true
+      media.value = { ...material, sheets: images }
     }
     stage.value = "DeepSeek 正在生成文案…"
-    const { data } = await props.api.writeDouyinCopy(sheets, signal, transcript.value, notes.value)
+    const metadata = captionMetadata(current, media.value)
+    const { data } = await props.api.writeDouyinCopy(media.value.sheets, signal, transcript.value, notes.value, metadata)
     signal.throwIfAborted()
     if (typeof data?.text !== "string" || !data.text.trim()) throw Error("未获得有效文案，请重试")
     draft.value = original.value = data.text.trim()
-    lastSource.value = current
-    lastVideo.value = resultVideo.value
-    ElMessage.success("文案已生成，可编辑后复制")
+    lastInput.value = { input: current, transcript: transcript.value, notes: notes.value }
+    ElMessage.success(props.applyDraft ? "文案已生成，可编辑后填入任务" : "文案已生成，可编辑后复制")
   } catch (err) {
     const message = await readableError(err)
     if (!signal.aborted) error.value = message
@@ -175,6 +234,9 @@ async function copy() {
 .source-choice span { min-width: 0; overflow-wrap: anywhere; }
 .copy-note, .source-choice span, .result-label span { font-size: var(--el-font-size-small); color: var(--el-text-color-regular); }
 .copy-note { margin: 8px 0; line-height: 1.65; }
+.limit-hint { color: var(--el-color-warning-dark-2); }
+.material { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 12px; max-height: 8em; overflow: auto; }
+.material strong { display: block; }
 .copy-result { border-top: 1px solid var(--el-border-color-lighter); margin-top: 14px; padding-top: 14px; }
 .result-label { margin-bottom: 8px; }
 </style>

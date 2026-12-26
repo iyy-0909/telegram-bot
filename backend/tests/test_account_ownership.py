@@ -3,6 +3,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -116,6 +117,48 @@ class AccountOwnershipTests(unittest.IsolatedAsyncioTestCase):
         listing = await self.request(2, "GET", path, etag=tags[path])
         self.assertEqual(listing["items"][0]["unread_count"], 0)
 
+    async def test_latest_inbox_account_includes_read_and_outgoing_messages(self):
+        older, latest = datetime(2026, 1, 1), datetime(2026, 1, 2)
+        with self.sessions.begin() as db:
+            for account_id in (1, 2, 3):
+                db.add(Account(id=account_id, owner_user_id=1, name="own", session_path=str(account_id)))
+            for account_id, peer_id, unread, stamp in (
+                (1, 11, 2, older), (1, 12, 1, older), (2, 21, 0, latest), (2, 22, 0, older), (3, 31, 0, older),
+            ):
+                db.add(AccountPrivatePeer(owner_user_id=1, account_id=account_id, telegram_user_id=str(peer_id),
+                                          unread_count=unread, last_message_at=stamp))
+        path = "accounts/1/private-chats"
+        listing = await self.request(1, "GET", path)
+        self.assertEqual(listing["latest_account_id"], 2)
+        self.assertEqual(listing["unread_by_account"], {"1": 3})
+        tag = self.response_headers[b"etag"]
+
+        # A same-second outgoing message wins by account id and changes only the suggested account.
+        crud_account_inbox.upsert_private_message(
+            account=crud_account_inbox.get_owned_account(3, 1), telegram_user_id=31,
+            telegram_message_id=1, direction="outgoing", sent_at=latest,
+        )
+        updated = await self.request(1, "GET", path, etag=tag)
+        self.assertEqual(updated, {**listing, "latest_account_id": 3})
+
+    async def test_latest_inbox_account_excludes_disabled_foreign_and_undated_peers(self):
+        stamp = datetime(2026, 1, 2)
+        with self.sessions.begin() as db:
+            for account_id, owner, enabled in ((1, 1, True), (2, 1, False), (3, 2, True)):
+                db.add(Account(id=account_id, owner_user_id=owner, enabled=enabled, name="account",
+                               session_path=str(account_id)))
+            for account_id, owner, peer_id in ((2, 1, 21), (3, 2, 31), (3, 1, 32), (1, 2, 12)):
+                db.add(AccountPrivatePeer(owner_user_id=owner, account_id=account_id, telegram_user_id=str(peer_id),
+                                          unread_count=1, last_message_at=stamp))
+            db.add(AccountPrivatePeer(owner_user_id=1, account_id=1, telegram_user_id="11"))
+        admin = await self.request(1, "GET", "accounts/1/private-chats")
+        self.assertIsNone(admin["latest_account_id"])
+        self.assertEqual(admin["unread_by_account"], {})
+        self.assertEqual([row["telegram_user_id"] for row in admin["items"]], ["11"])
+        member = await self.request(2, "GET", "accounts/3/private-chats")
+        self.assertEqual(member["latest_account_id"], 3)
+        self.assertEqual(member["unread_by_account"], {"3": 1})
+
     async def test_delete_then_another_owner_logs_in_to_the_same_identity(self):
         old_id = await self.login(1)
         previous = self.runtime.get_client(old_id)
@@ -181,7 +224,8 @@ class AccountOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(crud_notification.get_notification_setting(4, include_secret=True)["configured"])
         self.assertFalse(crud_notification.list_notification_settings()[0]["has_setting"])
         self.assertIsNone(crud_notification.update_notification_test_result(4, "failed", "test"))
-        self.assertEqual(crud_account_inbox.get_private_chat_list(4, 2)["items"], [])
+        self.assertEqual(crud_account_inbox.get_private_chat_list(4, 2),
+                         {"items": [], "unread_by_account": {}, "latest_account_id": None})
         self.assertIsNone(crud_account_inbox.get_private_peer(4, 7, 2))
         with tenant_scope(2), self.assertRaisesRegex(ValueError, "配置冲突"):
             crud_notification.upsert_notification_setting(4, "new", True)

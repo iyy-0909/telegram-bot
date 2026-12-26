@@ -5,7 +5,7 @@
     <el-icon v-else><Setting /></el-icon>
   </request-button>
   <ReplyPhraseDrawer ref="drawer" v-if="visible" mobile :api="api" :account-id="accountId" :account-label="accountLabel"
-    :conversation="conversation" :draft="draft" :rich-draft="richDraft" :has-file="hasFile"
+    :conversation="conversation" :draft="draft" :has-file="hasFile"
     :prompt-example="shanghaiExample ? shanghaiPrompt : ''"
     @insert="emit('insert', $event)" @closed="visible = false">
     <slot />
@@ -25,7 +25,6 @@ defineProps({
   shanghaiExample: Boolean,
   disabled: Boolean,
   draft: { type: String, default: "" },
-  richDraft: Boolean,
   hasFile: Boolean,
 })
 const emit = defineEmits(["insert"])

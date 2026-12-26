@@ -74,8 +74,28 @@ export function buttonUrlValid(value) {
   }
 }
 
-export function schedulePayload(draft) {
+export function videoFileError(file) {
+  if (!file) return ""
+  if (!/\.mp4$/i.test(file.name)) return "请选择 MP4 格式的视频"
+  if (!file.size) return "视频文件为空，请重新选择"
+  if (file.size > 50 * 1024 ** 2) return "视频不能超过 50 MB，请压缩后重新选择"
+  return ""
+}
+
+export function scheduleContentLimit(withVideo) {
+  return withVideo ? 1024 : 4096
+}
+
+export function scheduleContentError(content, withVideo) {
+  const label = withVideo ? "视频文案" : "消息内容"
+  if (!content?.trim()) return "请填写" + label
+  const max = scheduleContentLimit(withVideo)
+  return content.length > max ? `${label}最多 ${max} 个字符，请缩短内容` : ""
+}
+
+export function schedulePayload(draft, removeVideo = false) {
   const { channelIds, intervalValue, intervalUnit, send_now, ...payload } = draft
+  if (removeVideo && !draft.clone) payload.remove_video = true
   if (!payload.content_is_html || payload.clone) delete payload.content_is_html
   if (sendsImmediately(draft)) {
     payload.send_now = true
@@ -90,6 +110,7 @@ export function schedulePayload(draft) {
   }
   if (draft.clone) {
     const [first, ...rest] = channelIds
+    payload.content = ""
     payload.my_channel_id = first
     payload.clone = { ...draft.clone, source_url: draft.clone.source_url.trim(), additional_channel_ids: rest }
     for (const kind of ["head", "body", "footer"]) {
@@ -106,9 +127,11 @@ export function schedulePayload(draft) {
   }
 }
 
-export function scheduleError(error) {
+export function scheduleError(error, withVideo = false) {
   const detail = error?.response?.data?.detail
   if (typeof detail === "string" && detail) return detail
+  if (error?.response?.status === 413) return "视频太大，请选择 50 MB 以内的 MP4 文件"
+  if (withVideo && error?.response?.status === 422) return "请检查视频文件、文案和发送计划"
   if (error?.response?.status === 422) return "请检查源链接、采集账号和内容处理设置"
   if (error?.response?.status === 403) return "当前账号没有定时任务权限"
   return "请求失败，请检查网络后重试"
@@ -120,7 +143,7 @@ export function cloneDraft(row, accounts) {
     // Reopening an immediate task must never opt the user into sending again.
     ...scheduleDraft(row?.send_now ? { ...row, schedule_date: null, send_time: null } : row),
     send_now: false,
-    channelIds: row ? [row.my_channel_id, ...clone.additional_channel_ids] : [],
+    channelIds: row ? [row.my_channel_id, ...(clone.additional_channel_ids || [])] : [],
     clone: {
       source_url: "", name: "", account_id: accounts.find(a => a.is_default)?.id ?? accounts[0]?.id,
       target_delay: 2, filter_dates_holidays: false, blocked_keywords: "[]", replace_words: "{}",
@@ -141,4 +164,32 @@ export function cloneDraft(row, accounts) {
 export function validSource(value) {
   const match = /^(?:https?:\/\/)?(?:t\.me|telegram\.me)\/(?:(?:s\/)?[a-z][a-z0-9_]{3,31}|c\/[1-9]\d{0,13})\/([1-9]\d{0,9})\/?(?:\?(?:single|t=\d+|embed=1))?$/i.exec(value.trim())
   return !!match && Number(match[1]) <= 2147483647
+}
+
+export function scheduleRows(items, channels, canClone) {
+  const names = new Map(channels.map(c => [c.id, c.title || c.username || c.chat_id]))
+  return items.filter(row => canClone || !row.clone).map(row => {
+    if (!row.clone) return {
+      ...row, kind: row.video ? "自编消息 · 视频" : "自编消息", summary: row.content,
+    }
+    const extra = (row.clone.additional_channel_ids || []).map(id => names.get(id) || "频道不可用")
+    return {
+      ...row, kind: "单条克隆",
+      summary: [row.clone.name, row.clone.source_url].filter(Boolean).join(" · "),
+      channel_title: [row.channel_title, ...extra].join("、"),
+    }
+  })
+}
+
+// Both modes share the schedule and buttons. Keep the inactive draft local to this editor.
+export function switchScheduleSource(draft, clone) {
+  if (clone) {
+    const extra = (draft.channelIds || []).slice(1).filter(id => id !== draft.my_channel_id)
+    draft.channelIds = draft.my_channel_id ? [draft.my_channel_id, ...extra] : []
+    draft.clone = clone
+  } else {
+    draft.my_channel_id = draft.channelIds[0] ?? null
+    delete draft.clone
+  }
+  draft.send_now = false
 }

@@ -425,16 +425,16 @@ export function acknowledgePrivateMessage(accountId, peerId, messageId) {
   return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/read`, { message_id: messageId })
 }
 
-export function sendAccountPrivateMessage(accountId, peerId, text, format = "text", media = null) {
-  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/messages`, { text, format, media },
+export function sendAccountPrivateMessage(accountId, peerId, text, media = null) {
+  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/messages`, { text, format: "text", media },
     media ? { timeout: 120000 } : {})
 }
 
-export function sendAccountPrivateMedia(accountId, peerId, file, caption = "", rich = false) {
+export function sendAccountPrivateMedia(accountId, peerId, file, caption = "") {
   const formData = new FormData()
   formData.append("file", file)
   formData.append("caption", caption)
-  formData.append("rich", String(rich))
+  formData.append("rich", "false")
   return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/media`, formData, {
     headers: {
       "Content-Type": "multipart/form-data",
@@ -449,6 +449,6 @@ export function getAccountPrivateMessageMedia(accountId, peerId, messageId, sign
   })
 }
 
-export function generateAccountPrivateAiReply(accountId, peerId) {
-  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/ai-reply`, null, { timeout: 300000 })
+export function generateAccountPrivateAiReply(accountId, peerId, signal) {
+  return http.post(`/api/accounts/${accountId}/private-chats/${peerId}/ai-reply`, null, { timeout: 300000, signal })
 }

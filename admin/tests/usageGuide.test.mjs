@@ -64,6 +64,15 @@ test("按功能名、错误码、用户常用说法和正文找到对应章节",
   assert.deepEqual(searchGuide(items, "  "), items)
 })
 
+test("双端教程说明抖音扩写素材、长稿去向、定时附件与手机私信入口", () => {
+  for (const mobile of [false, true]) {
+    const guide = id => text(chapter(id, { mobile }))
+    assert.match(guide("douyin"), /保留原意.*原配文.*4096.*1024.*复制全文/)
+    assert.match(guide("schedule"), /填入文案.*保留已有附件.*文案和视频一起填入.*不会发送/)
+    assert.match(guide("reply"), /空白输入框按空格.*核对/)
+  }
+})
+
 test("区分编辑、试写、队列投递和真实发送", () => {
   assert.match(text(chapter("single")), /确认发送.*立即加入队列/)
   assert.match(text(chapter("schedule")), /北京时间/)

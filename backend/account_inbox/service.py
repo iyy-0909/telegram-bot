@@ -380,8 +380,9 @@ class AccountInboxService:
         body, entities = html.parse(text.strip()) if rich else (text.strip(), None)
         if not body.strip():
             raise ValueError("富文本消息不能为空")
-        result = await client.send_message(int(peer.telegram_user_id), body,
-                                           **({"formatting_entities": entities, "parse_mode": None} if rich else {}))
+        result = await client.send_message(
+            int(peer.telegram_user_id), body, parse_mode=None, formatting_entities=entities,
+        )
         message_id = getattr(result, "id", None)
         if not message_id:
             raise ValueError("Telegram 未返回消息编号，消息可能未发送")
@@ -424,7 +425,7 @@ class AccountInboxService:
                 str(path),
                 caption=body or None,
                 attributes=[types.DocumentAttributeFilename(filename)],
-                **({"formatting_entities": entities, "parse_mode": None} if rich else {}),
+                parse_mode=None, formatting_entities=entities,
             )
         except Exception:
             with suppress(Exception):

@@ -1,5 +1,6 @@
 """Exercise the scheduler routes through the real ASGI auth and tenant middleware."""
 import asyncio
+import io
 import json
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from api import server
+from bot import scheduled_video
 from db import crud_scheduled_tasks, crud_users
 from db.database import Base
 from db.models import Account, AiPromptTemplate, ContentTemplate, BotAccount, MyChannel, ScheduledTask, UserAccount, UserSession
@@ -20,6 +22,8 @@ from db.models import Account, AiPromptTemplate, ContentTemplate, BotAccount, My
 class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.videos = Path(directory) / "videos"
+        self.enterContext(patch.object(scheduled_video, "ROOT", self.videos))
         path = Path(directory) / "schedule.db"
         engine = create_engine(f"sqlite:///{path.as_posix()}", connect_args={"check_same_thread": False})
         self.addCleanup(engine.dispose)
@@ -57,9 +61,17 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
         }
 
     async def request(self, method="GET", suffix="", data=None, *, user=1, expected=200,
-                      path="/api/scheduled-tasks"):
+                      path="/api/scheduled-tasks", upload=None):
         # In-process ASGI requests keep the test offline and avoid an httpx dependency.
-        headers = [(b"content-type", b"application/json")]
+        body = json.dumps(data).encode() if data else b""
+        if upload is None:
+            headers = [(b"content-type", b"application/json")]
+        else:
+            headers = [(b"content-type", b"multipart/form-data; boundary=upload-video")]
+            body = (b'--upload-video\r\nContent-Disposition: form-data; name="payload"\r\n\r\n'
+                    + body + b'\r\n--upload-video\r\nContent-Disposition: form-data; name="video"; '
+                    b'filename="clip.mp4"\r\nContent-Type: video/mp4\r\n\r\n'
+                    + upload + b'\r\n--upload-video--\r\n')
         if user:
             headers.append((b"authorization", f"Bearer {self.tokens[user]}".encode()))
         scope = {
@@ -69,7 +81,7 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
             "client": ("127.0.0.1", 9000),
         }
         incoming = asyncio.Queue()
-        incoming.put_nowait({"type": "http.request", "body": json.dumps(data).encode() if data else b""})
+        incoming.put_nowait({"type": "http.request", "body": body})
         messages = []
 
         async def send(message):
@@ -79,11 +91,145 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
         raw = b"".join(m.get("body", b"") for m in messages)
         self.assertNotIn(b"private-test-", raw)
         self.assertEqual(messages[0]["status"], expected, raw[:300])
-        if path == "/api/video-watermark/source" and expected == 200:
+        video_preview = path == "/api/video-watermark/source" or (method == "GET" and suffix.endswith("/video"))
+        if video_preview and expected == 200:
             self.assertIn(b"no-store", dict(messages[0]["headers"])[b"cache-control"])
             self.assertEqual(dict(messages[0]["headers"])[b"content-type"], b"video/mp4")
             return raw
         return json.loads(raw)
+
+    @staticmethod
+    def video_bytes():
+        import av
+        buf = io.BytesIO()
+        with av.open(buf, "w", format="mp4") as container:
+            stream = container.add_stream("mpeg4", rate=10)
+            stream.width = stream.height = 64
+            frame = av.VideoFrame(64, 64, "yuv420p")
+            for plane in frame.planes:
+                plane.update(bytes(plane.buffer_size))
+            for packet in stream.encode(frame) + stream.encode():
+                container.mux(packet)
+        return buf.getvalue()
+
+    async def test_ordinary_video_round_trip_preserve_replace_remove_delete(self):
+        clip = self.video_bytes()
+        values = dict(self.payload, content="<b>测试</b>", content_is_html=True, enabled=False)
+        item = (await self.request("POST", "/video", values, upload=clip))["item"]
+        path = f"/{item['id']}"
+        self.assertIsNone(item["clone"])
+        self.assertEqual(item["status"], "paused")
+        self.assertIsNone(item["next_run_at"])
+        self.assertEqual(item["video"], {"name": "clip.mp4", "size": len(clip)})
+        self.assertTrue(item["content_is_html"])
+        self.assertEqual(item["buttons"], values["buttons"])
+        self.assertEqual((await self.request())["items"], [item])
+        self.assertEqual(await self.request(suffix=path + "/video"), clip)
+        old, = self.videos.rglob("*.mp4")
+        changes = dict(values, content="🙂"*512, repeat="interval", interval_minutes=30, end_time=None)
+        saved = (await self.request("PUT", path, changes))["item"]
+        self.assertEqual(saved["video"], item["video"])
+        self.assertTrue(old.exists())
+        await self.request("PUT", path, dict(changes, content="🙂"*513), expected=400)
+        await self.request("PUT", path + "/video", values, upload=clip)
+        self.assertFalse(old.exists())
+        replacement, = self.videos.rglob("*.mp4")
+        await self.request("PATCH", path + "/enabled", {"enabled": True})
+        self.assertEqual((await self.request())["items"][0]["status"], "pending")
+        deleted = await self.request("PUT", path, dict(values, remove_video=True, content="a"*4096))
+        self.assertIsNone(deleted["item"]["video"])
+        self.assertFalse(replacement.exists())
+        await self.request(suffix=path + "/video", expected=404)
+        await self.request("PUT", path + "/video", values, upload=clip)
+        await self.request("DELETE", path)
+        self.assertEqual(list(self.videos.rglob("*.mp4")), [])
+
+    async def test_video_edit_without_enabled_preserves_current_state(self):
+        clip = self.video_bytes()
+        item = (await self.request("POST", data=dict(self.payload, enabled=False)))["item"]
+        path = f"/{item['id']}"
+        values = self.payload.copy()
+        del values["enabled"]
+        for suffix, payload, file in [
+            ("/video", values, clip), ("", dict(values, content="更正文案"), None),
+            ("/video", values, clip), ("", dict(values, remove_video=True), None),
+        ]:
+            saved = (await self.request("PUT", path + suffix, payload, upload=file))["item"]
+            self.assertEqual(saved["status"], "paused")
+            self.assertFalse(saved["enabled"])
+            self.assertIsNone(saved["next_run_at"])
+            self.assertEqual(saved["video"] is None, bool(payload.get("remove_video")))
+        await self.request("PATCH", path + "/enabled", {"enabled": True})
+        active = (await self.request("PUT", path + "/video", values, upload=clip))["item"]
+        self.assertEqual(active["status"], "pending")
+        self.assertIsNotNone(active["next_run_at"])
+
+    async def test_video_scope_authorization_and_busy_guard(self):
+        clip = self.video_bytes()
+        item = (await self.request("POST", "/video", self.payload, upload=clip))["item"]
+        path = f"/{item['id']}/video"
+        for user, status in ((None, 401), (3, 403), (2, 404)):
+            await self.request(suffix=path, user=user, expected=status)
+            await self.request("PUT", path, dict(self.payload, my_channel_id=21),
+                               upload=clip, user=user, expected=status)
+        with self.Session.begin() as db:
+            db.get(ScheduledTask, item["id"]).status = "sending"
+        await self.request("PUT", path, self.payload, upload=clip, expected=409)
+        await self.request("POST", "/video", dict(self.payload, my_channel_id=21), upload=clip, expected=400)
+        self.assertEqual(len(list(self.videos.rglob("*.mp4"))), 1)
+
+    async def test_access_revoked_during_video_processing_keeps_original(self):
+        clip = self.video_bytes()
+        original = (await self.request("POST", "/video", dict(self.payload, enabled=False), upload=clip))["item"]
+        old, = self.videos.rglob("*.mp4")
+
+        def revoke_after_upload(*args):
+            video = scheduled_video.store_video(*args)
+            with self.Session.begin() as db:
+                db.get(UserAccount, 1).plan_tier = "free"
+            return video
+
+        with patch.object(crud_scheduled_tasks, "store_video", side_effect=revoke_after_upload):
+            await self.request("PUT", f"/{original['id']}/video", self.payload, upload=clip, expected=403)
+        self.assertEqual(list(self.videos.rglob("*.mp4")), [old])
+        with self.Session.begin() as db:
+            db.get(UserAccount, 1).plan_tier = "paid"
+        self.assertEqual((await self.request())["items"], [original])
+
+    async def test_permissions_rechecked_under_lock_for_all_schedule_writes(self):
+        original = (await self.request("POST", data=self.payload))["item"]
+        path = f"/{original['id']}"
+        # Simulate permission loss after the request passed the auth middleware.
+        with patch.object(crud_scheduled_tasks, "owner_has_runtime_access", return_value=False):
+            await self.request("POST", data=self.payload, expected=403)
+            await self.request("PUT", path, dict(self.payload, content="更新"), expected=403)
+            for enabled in (True, False):
+                await self.request("PATCH", path + "/enabled", {"enabled": enabled}, expected=403)
+            await self.request("DELETE", path, expected=403)
+        self.assertEqual((await self.request())["items"], [original])
+
+    async def test_video_upload_failure_keeps_previous_file_and_schedule(self):
+        clip = self.video_bytes()
+        values = dict(self.payload, enabled=False)
+        item = (await self.request("POST", "/video", values, upload=clip))["item"]
+        path = f"/{item['id']}"
+        old, = self.videos.rglob("*.mp4")
+        clone = dict(values, content="", clone={"account_id": 1, "source_url": "https://t.me/example/123"})
+        await self.request("PUT", path, clone, expected=400)
+        for bad in (clone, dict(values, content=""), dict(values, remove_video=True),
+                    dict(values, content="🙂"*513), dict(values, schedule_date="2000-01-01")):
+            await self.request("PUT", path + "/video", bad, upload=clip, expected=400)
+        await self.request("PUT", path + "/video", values, upload=b"fake", expected=400)
+        forged = dict(values, video={"key": "forged-key"})
+        await self.request("PUT", path + "/video", forged, upload=clip, expected=422)
+        await self.request("PUT", path, forged, expected=422)
+        self.assertEqual(list(self.videos.rglob("*.mp4")), [old])
+        self.assertEqual((await self.request())["items"], [item])
+        old.unlink()
+        await self.request("PATCH", path + "/enabled", {"enabled": True}, expected=400)
+        await self.request("PUT", path, self.payload, expected=400)
+        self.assertEqual((await self.request())["items"], [item])
+        await self.request("PUT", path + "/video", values, upload=clip)
 
     async def source_video(self, *, user=1, expected=200, account_id=1, link="https://t.me/example/123"):
         with patch("api.watermark_source.SessionLocal", self.Session):
@@ -235,6 +381,32 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(field=next(iter(change))):
                 await self.request("POST", data={**self.payload, **change}, expected=400)
         self.assertEqual((await self.request())["items"], [])
+
+    async def test_mixed_schedule_list_preserves_order_and_checks_clone_access_on_existing_rows(self):
+        text = (await self.request("POST", data=self.payload))["item"]
+        values = dict(self.payload, clone={"account_id": 1, "source_url": "https://t.me/example/123"})
+        del values["content"]
+        clone = (await self.request("POST", data=values))["item"]
+        path = f"/{clone['id']}"
+        self.assertEqual(clone["content"], "")
+        self.assertEqual((await self.request())["items"], [clone, text])
+        with patch.object(crud_scheduled_tasks, "owner_has_runtime_access", return_value=False):
+            self.assertEqual((await self.request())["items"], [text])
+            await self.request("PUT", path, self.payload, expected=404)
+            await self.request("PATCH", path + "/enabled", {"enabled": False}, expected=404)
+            await self.request("DELETE", path, expected=404)
+        self.assertEqual((await self.request())["items"], [clone, text])
+
+    async def test_existing_schedule_source_is_not_replaced_by_other_editor(self):
+        manual = dict(self.payload, enabled=False)
+        clone = dict(manual, content="", clone={"account_id": 1, "source_url": "https://t.me/example/123"})
+        text_item = (await self.request("POST", data=manual))["item"]
+        clone_item = (await self.request("POST", data=clone))["item"]
+        await self.request("PUT", f"/{text_item['id']}", clone, expected=400)
+        await self.request("PUT", f"/{clone_item['id']}", manual, expected=400)
+        await self.request("PUT", f"/{clone_item['id']}/video", manual, upload=self.video_bytes(), expected=400)
+        self.assertEqual(list(self.videos.rglob("*.mp4")), [])
+        self.assertEqual((await self.request())["items"], [clone_item, text_item])
 
     async def test_single_post_options_and_resource_isolation(self):
         opts = await self.request(suffix="/clone-options")

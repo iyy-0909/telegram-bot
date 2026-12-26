@@ -5,7 +5,7 @@
         <span class="subtle">北京时间 · UTC+8</span>
       </div>
       <request-button type="primary" :icon="Plus" :disabled="busy || !!error || !channels.length" @click="createTask()">
-        {{ cloneOnly ? "新增单条克隆" : "新增定时任务" }}
+        新增定时任务
       </request-button>
       <request-button v-if="!mobile" :icon="Refresh" :loading="loading" :disabled="busy" @click="refresh">刷新</request-button>
     </header>
@@ -16,11 +16,15 @@
       <el-alert v-if="!loading && !channels.length" type="warning" :closable="false" show-icon
         title="暂无可用频道，请先在「我的频道」启用目标频道并绑定可发帖的 Bot。" />
       <div v-if="rows.length" class="filters">
-        <TableSearch v-model="keyword" :placeholder="cloneOnly ? '搜索频道、任务名或帖子链接' : '搜索频道或消息'" :label="cloneOnly ? '搜索单条克隆' : '搜索定时任务'" />
+        <TableSearch v-model="keyword" placeholder="搜索频道、文案、视频或帖子链接" label="搜索定时任务" />
+        <el-select v-if="canClone" v-model="source" aria-label="内容来源" placeholder="全部来源" clearable>
+          <el-option label="自编消息" value="manual" />
+          <el-option label="单条克隆" value="clone" />
+        </el-select>
         <el-select v-model="status" aria-label="任务状态" placeholder="全部状态" clearable>
           <el-option v-for="(item, key) in states" :key="key" :value="key" :label="item.label" />
         </el-select>
-        <request-button :disabled="!keyword && !status" @click="reset">重置</request-button>
+        <request-button :disabled="!keyword && !source && !status" @click="reset">重置</request-button>
         <span class="subtle" role="status">共 {{ filteredRows.length }} 条</span>
       </div>
       <el-empty v-if="!loading && !filteredRows.length" :image-size="84" :description="emptyText" />
@@ -30,7 +34,7 @@
             <strong>{{ row.channel_title }}</strong>
             <el-tag :type="states[row.status].type">{{ states[row.status].label }}</el-tag>
           </div>
-          <div class="message">{{ row.summary }}</div>
+          <div class="message"><span class="kind">{{ row.kind }}</span>{{ row.summary }}</div>
           <p class="subtle">
             {{ frequency(row) }}
             <template v-if="row.end_time"> · 补发截止 {{ row.end_time }}</template>
@@ -47,7 +51,12 @@
       </template>
       <el-table v-else-if="pageRows.length" :data="pageRows" row-key="id" max-height="560" border>
         <el-table-column prop="channel_title" label="目标频道" min-width="128" show-overflow-tooltip />
-        <el-table-column prop="summary" :label="cloneOnly ? '源帖子' : '消息内容'" min-width="148" show-overflow-tooltip />
+        <el-table-column label="内容" min-width="176" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div class="subtle">{{ row.kind }}</div>
+            <div class="summary">{{ row.summary }}</div>
+          </template>
+        </el-table-column>
         <el-table-column label="按钮" width="62" align="center">
           <template #default="{ row }">{{ row.buttons.length || '—' }}</template>
         </el-table-column>
@@ -80,7 +89,8 @@
       <el-pagination v-if="filteredRows.length > pageSize" v-model:current-page="page"
         layout="prev, pager, next" :pager-count="5" :total="filteredRows.length" :page-size="pageSize" />
     </div>
-    <ScheduledTaskEditor ref="editor" :api="api" :channels="channels" :mobile="mobile" :refresh="refresh" @saved="notify" />
+    <ScheduledTaskEditor ref="editor" :api="api" :channels="channels" :mobile="mobile" :refresh="refresh"
+      :can-clone="canClone" :douyin-api="douyinApi" @saved="notify" />
   </section>
 </template>
 
@@ -88,12 +98,16 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue"
 import { Plus, Refresh } from "@element-plus/icons-vue"
 import { ElMessage, ElMessageBox } from "element-plus"
-import { scheduleRows } from "./taskWorkspace.mjs"
 import { searchRows } from "./search.mjs"
-import { intervalLabel, scheduleError } from "./scheduledTasks.mjs"
+import { intervalLabel, scheduleError, scheduleRows } from "./scheduledTasks.mjs"
 import ScheduledTaskEditor from "./ScheduledTaskEditor.vue"
 
-const props = defineProps({ api: { type: Object, required: true }, mobile: Boolean, cloneOnly: Boolean })
+const props = defineProps({
+  api: { type: Object, required: true },
+  mobile: Boolean,
+  canClone: Boolean,
+  douyinApi: Object,
+})
 const states = {
   pending: { label: "待发送", type: "primary" },
   paused: { label: "已暂停", type: "info" },
@@ -115,6 +129,7 @@ const channels = ref([])
 const rows = ref([])
 const keyword = ref("")
 const status = ref("")
+const source = ref("")
 const page = ref(1)
 const pageSize = 10
 let feedback
@@ -136,37 +151,28 @@ async function createTask(channelId) {
     notify("该频道不可用，请先检查频道状态和 Bot 发帖权限", "warning")
     return
   }
-  return edit(null, channelId)
-}
-async function edit(row, channelId) {
-  feedback?.close()
-  if (!props.cloneOnly) return editor.value.open(row, null, channelId)
-  acting.value = true
-  try {
-    const { data } = await props.api.cloneOptions()
-    editor.value?.open(row, data, channelId)
-  } catch (e) {
-    notify(scheduleError(e), "error")
-  } finally {
-    acting.value = false
-  }
+  editor.value.open(null, channelId)
 }
 const filteredRows = computed(() => {
-  const selected = status.value ? rows.value.filter(row => row.status === status.value) : rows.value
-  return searchRows(selected, keyword.value, ["channel_title", "summary", "buttons"])
+  const selected = rows.value.filter(row =>
+    (!row.clone || props.canClone) &&
+    (!status.value || row.status === status.value) &&
+    (!source.value || !!row.clone === (source.value === "clone")))
+  return searchRows(selected, keyword.value, ["channel_title", "kind", "summary", "buttons"], row => [row.video?.name])
 })
 const pageRows = computed(() => filteredRows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const emptyText = computed(() => rows.value.length ? "未找到符合条件的任务，请调整筛选条件。" :
   !channels.value.length ? "频道配置完成后，点击刷新即可新增任务。" :
-  props.cloneOnly ? "暂无单条克隆，点击「新增单条克隆」开始创建。" : "暂无定时任务，点击「新增定时任务」设置发送频率和时间。")
+  "暂无定时任务，点击「新增定时任务」开始创建。")
 
-watch([keyword, status], () => { page.value = 1 })
+watch([keyword, source, status], () => { page.value = 1 })
 watch(() => filteredRows.value.length, count => {
   page.value = Math.min(page.value, Math.ceil(count / pageSize) || 1)
 })
 function reset() {
   keyword.value = ""
   status.value = ""
+  source.value = ""
 }
 function frequency(row) {
   if (row.send_now) return "立即发送 · 仅一次"
@@ -187,15 +193,7 @@ async function loadList({ background = false } = {}) {
   error.value = ""
   try {
     const { data } = await props.api.list()
-    const names = new Map(data.channels.map(c => [c.id, c.title || c.username || c.chat_id]))
-    rows.value = scheduleRows(data.items, props.cloneOnly).map(row => {
-      if (!row.clone) return { ...row, summary: row.content }
-      return {
-        ...row,
-        summary: ["单条克隆", row.clone.name, row.clone.source_url].filter(Boolean).join(" · "),
-        channel_title: [row.channel_title, ...row.clone.additional_channel_ids.map(id => names.get(id) || "频道不可用")].join("、"),
-      }
-    })
+    rows.value = scheduleRows(data.items, data.channels, props.canClone)
     channels.value = data.channels
   } catch (e) {
     if (background && ![401, 403].includes(e.response?.status)) return
@@ -223,7 +221,7 @@ function actions(row) {
 }
 async function perform(row, action) {
   if (busy.value || row.status === "sending") return
-  if (action === "编辑" || action === "重新安排") return edit(row)
+  if (action === "编辑" || action === "重新安排") return editor.value.open(row)
   acting.value = true
   try {
     if (action === "恢复" && row.send_now) {
@@ -232,7 +230,7 @@ async function perform(row, action) {
       })
     } else if (action !== "恢复") {
       const hint = action === "删除" ? "删除后无法恢复，已发出的消息不会撤回。" : "暂停期间不会发送消息。"
-      await ElMessageBox.confirm(`确认${action}「${row.channel_title}」的${props.cloneOnly ? "单条克隆" : "定时任务"}？${hint}`, action + "任务", {
+      await ElMessageBox.confirm(`确认${action}「${row.channel_title}」的定时任务（${row.kind}）？${hint}`, action + "任务", {
         type: "warning", confirmButtonText: "确认" + action, cancelButtonText: "取消",
       })
     }
@@ -284,6 +282,8 @@ article:last-child { padding-bottom: 0; }
 .identity { justify-content: space-between; }
 .identity .el-tag { flex-shrink: 0; }
 article p { margin: 6px 0 0; }
+.kind { margin-right: 8px; color: var(--el-color-primary-dark-2); font-size: var(--el-font-size-small); }
+.summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .message { margin-top: 8px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .actions { margin-top: 12px; }
 .actions .el-button { flex: 1; min-height: 40px; }
@@ -295,7 +295,11 @@ article p { margin: 6px 0 0; }
   header { gap: 6px; flex-wrap: wrap; }
   header > div { min-width: max-content; }
   header .el-button { padding-inline: 10px; }
+  .filters { gap: 8px 6px; }
   .filters .table-search { flex-basis: 100%; }
+  .filters .el-select { flex: 1; width: 0; min-width: 106px; }
+  .filters :deep(.el-select__wrapper) { padding-inline: 8px; gap: 4px; }
+  .filters .el-button { padding-inline: 8px; }
   .el-pagination { justify-content: center; }
 }
 </style>

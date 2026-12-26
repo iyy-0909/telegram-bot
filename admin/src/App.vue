@@ -91,9 +91,9 @@
         :catchup-busy="catchupVisible || catchupCheckingId !== null"
         :request-actions="{ 'add': () => createByType('rules'), 'edit': openEditListenerTaskDialog, 'delete': deleteListenerTaskHandler, 'start': startListenerTaskHandler, 'stop': stopListenerTaskHandler, 'catchup': checkListenerCatchupHandlerV2 }"
       />
-      <ScheduledTasks v-if="activeMenu === 'single-clone' || activeMenu === 'scheduled-tasks'"
-        ref="scheduledPage" :key="currentUser.id + ':' + activeMenu"
-        :api="scheduledTasks" :clone-only="activeMenu === 'single-clone'" />
+      <ScheduledTasks v-if="activeMenu === 'scheduled-tasks'" ref="scheduledPage" :key="currentUser.id"
+        :api="scheduledTasks" :can-clone="hasFeature('clone_tasks')"
+        :douyin-api="hasFeature('ai_settings') ? aiPromptsApi : null" />
     </TaskWorkspace>
 
     <div v-if="activeMenu === 'settings'">
@@ -348,7 +348,7 @@ const ListenerTaskDialog = defineAsyncComponent(loadListenerDialog)
 import ScheduledTasks from "../../frontend-shared/ScheduledTasks.vue"
 import TaskTypePicker from "../../frontend-shared/TaskTypePicker.vue"
 import TaskWorkspace from "../../frontend-shared/TaskWorkspace.vue"
-import { taskTabs } from "../../frontend-shared/taskWorkspace.mjs"
+import { normalizeTaskKey, taskTabs } from "../../frontend-shared/taskWorkspace.mjs"
 import { scheduledTasks } from "./api/scheduledTasks"
 const AiConfigWorkspace = defineAsyncComponent(() => import("./components/AiConfigWorkspace.vue"))
 import AiPromptDialog from "../../frontend-shared/AiPromptDialog.vue"
@@ -468,6 +468,7 @@ import {
 } from "./api/runtime"
 
 import {
+  aiPromptsApi,
   getAiPrompts,
   getAiPromptPresets,
   createAiPrompt,
@@ -597,10 +598,9 @@ purgeLegacyTaskLogCache()
 
 const MENU_FEATURES = {
   home: "dashboard",
-  rules: "listener_tasks",
-  clone: "clone_tasks",
-  "single-clone": "scheduled_tasks",
   "scheduled-tasks": "scheduled_tasks",
+  clone: "clone_tasks",
+  rules: "listener_tasks",
   bots: "bots",
   "my-channels": "channels",
   "bulk-replace": "bulk_replace",
@@ -641,14 +641,13 @@ function hasFeature(featureKey) {
 
 function canOpenMenu(menu) {
   return VALID_MENUS.includes(menu) && hasFeature(MENU_FEATURES[menu])
-    && (menu !== "single-clone" || hasFeature("clone_tasks"))
 }
 
 const availableMenus = computed(() => VALID_MENUS.filter(canOpenMenu))
 const planFocus = ref("")
 const previewMenus = computed(() => {
   const previews = paidPreviews(currentUser.value)
-  return VALID_MENUS.filter(menu => menu !== "single-clone" && previews.some(feature => feature.key === MENU_FEATURES[menu]))
+  return VALID_MENUS.filter(menu => previews.some(feature => feature.key === MENU_FEATURES[menu]))
 })
 const previewMenu = computed(() => activeMenu.value === "plan"
   && previewMenus.value.find(menu => MENU_FEATURES[menu] === planFocus.value))
@@ -670,13 +669,13 @@ const accessNotice = computed(() => {
 })
 
 function getSavedActiveMenu() {
-  const queryMenu = new URLSearchParams(window.location.search).get("menu")
+  const queryMenu = normalizeTaskKey(new URLSearchParams(window.location.search).get("menu"))
   if (queryMenu === "notifications") return "accounts"
   if (VALID_MENUS.includes(queryMenu)) {
     return queryMenu
   }
 
-  const saved = window.localStorage.getItem(MENU_STORAGE_KEY)
+  const saved = normalizeTaskKey(window.localStorage.getItem(MENU_STORAGE_KEY))
   if (saved === "notifications") return "accounts"
 
   if (VALID_MENUS.includes(saved)) {
@@ -702,7 +701,7 @@ async function createByType(menu, channel) {
   if (activeMenu.value !== menu && !await handleMenuChange(menu)) return
   await nextTick()
   if (activeMenu.value !== menu || !canOpenMenu(menu)) return
-  if (menu === "single-clone" || menu === "scheduled-tasks") {
+  if (menu === "scheduled-tasks") {
     return scheduledPage.value?.createTask(channel?.id)
   }
   taskTable.value?.showList()
@@ -1225,6 +1224,7 @@ function navigateFromGuide(menu) {
 }
 
 async function handleMenuChange(menu, options = {}) {
+  menu = normalizeTaskKey(menu)
   const generation = getAuthGeneration()
   planFocus.value = previewMenus.value.includes(menu) ? MENU_FEATURES[menu] : ""
   if (planFocus.value) {

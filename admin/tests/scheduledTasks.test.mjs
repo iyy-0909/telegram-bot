@@ -151,3 +151,93 @@ test("only a one-off clone can opt in to sending immediately without stale times
     assert.ok(schedulePayload(other).send_time)
   }
 })
+
+test("普通定时任务保留原视频与暂停状态，只有明确移除才提交移除标记", async () => {
+  const { cloneDraft } = await import("../../frontend-shared/scheduledTasks.mjs")
+  const stored = { status: "paused", my_channel_id: 2, video: { name: "聚会.mp4", size: 1024 }, content: "上海" }
+  const draft = scheduleDraft(stored)
+  draft.content += " 🎤"
+  const payload = schedulePayload(draft)
+  assert.equal(payload.enabled, false)
+  assert.equal(payload.repeat, "once")
+  assert.equal(payload.content, "上海 🎤")
+  assert.equal("video" in payload, false)
+  assert.equal("remove_video" in payload, false)
+  assert.deepEqual(schedulePayload(draft, true), { ...payload, remove_video: true })
+  assert.equal("remove_video" in schedulePayload(cloneDraft(null, []), true), false)
+})
+
+test("检查 MP4 文件大小、UTF-16 视频文案边界和上传错误", async () => {
+  const { videoFileError, scheduleContentError } = await import("../../frontend-shared/scheduledTasks.mjs")
+  const max = 50 * 1024 ** 2
+  assert.equal(videoFileError(null), "")
+  assert.equal(videoFileError({ name: "视频.MP4", size: max }), "")
+  assert.match(videoFileError({ name: "视频.mp4", size: max + 1 }), /50 MB/)
+  assert.match(videoFileError({ name: "空.mp4", size: 0 }), /为空/)
+  assert.match(videoFileError({ name: "视频.mp4.txt", size: 128 }), /MP4/)
+  assert.equal(scheduleContentError("🎤".repeat(512), true), "")
+  assert.match(scheduleContentError("🎤".repeat(512) + "字", true), /1024/)
+  assert.match(scheduleContentError("    ", true), /视频文案/)
+  assert.equal(scheduleContentError("🎤".repeat(2048), false), "")
+  assert.match(scheduleContentError("🎤".repeat(2048) + "字", false), /4096/)
+  assert.match(scheduleError({ response: { status: 413 } }, true), /50 MB/)
+  assert.match(scheduleError({ response: { status: 422 } }, true), /视频文件/)
+  assert.match(scheduleError({ response: { status: 403 } }, true), /权限/)
+})
+
+test("长稿在附件及来源切换后保留全文，超限时提供对应的修改提示", async () => {
+  const { cloneDraft, scheduleContentError, scheduleContentLimit, switchScheduleSource } =
+    await import("../../frontend-shared/scheduledTasks.mjs")
+  const full = "正文🎤".repeat(375) + "结尾"
+  const draft = scheduleDraft({ content: full, my_channel_id: 7, status: "paused" })
+  assert.equal(scheduleContentLimit(true), 1024)
+  assert.match(scheduleContentError(draft.content, true), /视频文案最多 1024/)
+  switchScheduleSource(draft, cloneDraft(null, [{ id: 1 }]).clone)
+  assert.equal(schedulePayload(draft).content, "")
+  switchScheduleSource(draft, null)
+  assert.equal(scheduleContentLimit(false), 4096)
+  assert.equal(scheduleContentError(draft.content, false), "")
+  assert.equal(schedulePayload(draft, true).content, full)
+  assert.equal(schedulePayload(draft, true).enabled, false)
+  assert.match(scheduleContentError(full.repeat(3), false), /消息内容最多 4096/)
+})
+
+test("同一个列表按原顺序展示自编、视频、单条克隆，按克隆权限过滤", async () => {
+  const { scheduleRows } = await import("../../frontend-shared/scheduledTasks.mjs")
+  const rows = [
+    { id: 5, content: "公告" },
+    { id: 4, channel_title: "首页", clone: { name: "晨报", source_url: "https://t.me/demo/88", additional_channel_ids: [7] } },
+    { id: 3, content: "视频介绍", video: { name: "demo.mp4" } },
+  ]
+  const merged = scheduleRows(rows, [{ id: 7, title: "副频道" }], true)
+  assert.deepEqual(merged.map(row => row.kind), ["自编消息", "单条克隆", "自编消息 · 视频"])
+  assert.equal(merged[1].channel_title, "首页、副频道")
+  assert.match(merged[1].summary, /晨报.*demo\/88/)
+  assert.equal(rows[1].channel_title, "首页")
+  assert.deepEqual(scheduleRows(rows, [], false).map(row => row.id), [5, 3])
+})
+
+test("切换内容来源保留计划和本地草稿，提交时只发送当前来源", async () => {
+  const { switchScheduleSource, cloneDraft } = await import("../../frontend-shared/scheduledTasks.mjs")
+  const draft = scheduleDraft()
+  Object.assign(draft, { my_channel_id: 5, content: "<b>自编</b>", content_is_html: true, enabled: false })
+  const original = schedulePayload(draft)
+  const { clone } = cloneDraft(null, [{ id: 1 }])
+  clone.source_url = "https://t.me/demo/88"
+  switchScheduleSource(draft, clone)
+  draft.channelIds.push(7)
+  draft.send_now = true
+  const immediate = schedulePayload(draft, true)
+  assert.equal(immediate.content, "")
+  assert.equal(immediate.content_is_html, undefined)
+  assert.equal(immediate.remove_video, undefined)
+  assert.equal(immediate.send_now, true)
+  assert.deepEqual(immediate.clone.additional_channel_ids, [7])
+  switchScheduleSource(draft, null)
+  assert.deepEqual(schedulePayload(draft), original)
+  draft.my_channel_id = 7
+  switchScheduleSource(draft, clone)
+  assert.deepEqual(draft.channelIds, [7])
+  assert.equal(schedulePayload(draft).send_now, undefined)
+  assert.equal(schedulePayload(draft).clone.source_url, clone.source_url)
+})

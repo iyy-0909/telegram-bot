@@ -113,7 +113,7 @@ const emit = useRequestEmit(rawEmit, props)
 
 const targets = computed(() => ({
   accounts: "账号管理", bots: "Bot 管理", "my-channels": "频道管理", bindings: "目标频道绑定",
-  home: "首页", rules: "监听任务", clone: "多条克隆", "single-clone": "单条克隆",
+  home: "首页", rules: "监听任务", clone: "多条克隆",
   "scheduled-tasks": "定时任务", "ai-settings": props.mobile ? "AI 改写" : "AI 配置",
   "content-settings": "内容规则", settings: props.mobile ? "发送设置" : "系统设置",
   inbox: "账号私信", plan: "我的套餐",
@@ -147,7 +147,7 @@ const action = computed(() => {
   // A basic task or account page can be available without these extra controls.
   const processing = paid && (page === "rules" || page === "clone")
   const available = (!processing || props.contentProcessingEnabled) && (id !== "push" || props.canNotify)
-  if (available && canOpen(page)) return page
+  if (available && canOpen(page) && (id !== "single" || canOpen("clone"))) return page
   return paid && canOpen("plan") ? "plan" : ""
 })
 function canOpen(page) {

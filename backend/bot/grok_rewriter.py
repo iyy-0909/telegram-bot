@@ -706,7 +706,7 @@ def resolve_chat_target(provider_name, api_key, model):
     return os.getenv(provider["base_url_env"], provider["default_url"]), model
 
 
-async def _request_completion(api_url, api_key, payload):
+async def _request_completion(api_url, api_key, payload, *, require_stop=False):
     routed = api_key.startswith("sk-or-")
     if routed and api_url != OPENROUTER_CHAT_URL:
         return "", "OpenRouter 密钥与当前接口不匹配，已取消请求"
@@ -733,10 +733,13 @@ async def _request_completion(api_url, api_key, payload):
         if isinstance(error, dict) and error.get("code") in (401, 402, 403, 404, 429):
             return "", f"HTTP {error['code']}"
         return "", "模型接口返回错误"
-    content = (
-        ((data.get("choices") or [{}])[0].get("message") or {}).get("content")
-        or ""
-    )
+    choice = (data.get("choices") or [{}])[0]
+    # A 200 response can contain only a prefix. Only opt in for callers whose
+    # provider guarantees a finish reason, leaving legacy endpoints unchanged.
+    if require_stop and choice.get("finish_reason") != "stop":
+        reason = choice.get("finish_reason")
+        return "", reason if reason in ("length", "content_filter", "insufficient_system_resource") else "incomplete"
+    content = (choice.get("message") or {}).get("content") or ""
     return content, None
 
 

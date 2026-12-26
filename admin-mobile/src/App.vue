@@ -167,9 +167,9 @@
         </div>
       </div>
 
-      <ScheduledTasks v-else-if="activeTab === 'singles' || activeTab === 'schedules'"
-        ref="scheduledPage" :key="currentUser.id + ':' + activeTab" :api="scheduledTasks"
-        :clone-only="activeTab === 'singles'" class="page" mobile />
+      <ScheduledTasks v-else-if="activeTab === 'schedules'" ref="scheduledPage" :key="currentUser.id"
+        :api="scheduledTasks" :can-clone="hasFeature(currentUser, 'clone_tasks')"
+        :douyin-api="hasFeature(currentUser, 'ai_settings') ? aiPromptsApi : null" class="page" mobile />
     </TaskWorkspace>
 
     <div v-else-if="activeTab === 'channels'" class="channel-section">
@@ -449,7 +449,7 @@ const NotificationPanel = defineAsyncComponent(() => import("../../frontend-shar
 import ScheduledTasks from "../../frontend-shared/ScheduledTasks.vue"
 import TaskTypePicker from "../../frontend-shared/TaskTypePicker.vue"
 import TaskWorkspace from "../../frontend-shared/TaskWorkspace.vue"
-import { taskTabs } from "../../frontend-shared/taskWorkspace.mjs"
+import { normalizeTaskKey, taskTabs } from "../../frontend-shared/taskWorkspace.mjs"
 import GreetingEditor from "../../frontend-shared/GreetingEditor.vue"
 import { greetingDrafts, greetingPayload } from "../../frontend-shared/greetings.mjs"
 import MobileBotProfileEditor from "./components/MobileBotProfileEditor.vue"
@@ -472,6 +472,7 @@ import {
 } from "./api/client"
 import {
   notifications,
+  aiPromptsApi,
   scheduledTasks,
   catchupListenerTask,
   checkListenerCatchup,
@@ -564,12 +565,9 @@ const featureKeys = computed(() => currentUser.value?.available === false ? [] :
 const mobileNavKeys = computed(() => {
   const items = []
   if (hasFeature(currentUser.value, "dashboard")) items.push("home")
-  if (hasFeature(currentUser.value, "listener_tasks")) items.push("listeners")
-  if (hasFeature(currentUser.value, "clone_tasks")) {
-    items.push("clones")
-    if (hasFeature(currentUser.value, "scheduled_tasks")) items.push("singles")
-  }
   if (hasFeature(currentUser.value, "scheduled_tasks")) items.push("schedules")
+  if (hasFeature(currentUser.value, "clone_tasks")) items.push("clones")
+  if (hasFeature(currentUser.value, "listener_tasks")) items.push("listeners")
   if (hasFeature(currentUser.value, "channels")) items.push("channels")
   if (hasFeature(currentUser.value, "accounts")) items.push("inbox")
   items.push("more")
@@ -591,7 +589,18 @@ function notificationTarget() {
   const match = /^#inbox\/(\d+)\/(\d+)$/.exec(location.hash)
   return match ? { account: Number(match[1]), peer: Number(match[2]) } : null
 }
-const activeTab = ref(openLegacyNotifications ? "more" : notificationTarget() ? "inbox" : initialChannelId ? "channels" : (window.localStorage.getItem("mobile_active_tab") || "home"))
+function initialTab() {
+  if (openLegacyNotifications) return "more"
+  if (notificationTarget()) return "inbox"
+  if (initialChannelId) return "channels"
+  const requested = normalizeTaskKey(initialQuery.get("menu") || initialQuery.get("tab"), true)
+  if (requested === "schedules") return requested
+  const saved = window.localStorage.getItem("mobile_active_tab")
+  const tab = normalizeTaskKey(saved, true)
+  if (tab !== saved) window.localStorage.setItem("mobile_active_tab", tab)
+  return tab || "home"
+}
+const activeTab = ref(initialTab())
 const availableTaskTabs = computed(() => taskTabs(mobileNavKeys.value, true))
 const isTaskPage = computed(() => availableTaskTabs.value.some(tab => tab.key === activeTab.value))
 const taskPicker = ref(null)
@@ -726,14 +735,16 @@ const inboxHeader = computed(() => {
   const peer = inboxPeer.value
   if (!peer) return { title: "", subtitle: "" }
 
+  const sender = accounts.value.find(account => account.id === inboxAccountId.value)
+  const from = sender ? `发送账号 · ${sender.name || sender.username || "#" + sender.id}` : ""
   const username = (peer.username || "").trim().replace(/^@+/, "")
   const handle = username ? `@${username}` : ""
   const fullName = [peer.first_name, peer.last_name].filter(Boolean).join(" ").trim()
   const name = fullName || (peer.display_name || "").trim()
   if (name && !/^\d+$/.test(name) && name.replace(/^@/, "").toLowerCase() !== username.toLowerCase()) {
-    return { title: name, subtitle: handle }
+    return { title: name, subtitle: [from, handle].filter(Boolean).join(" · ") }
   }
-  return { title: handle || "私信", subtitle: "" }
+  return { title: handle || "私信", subtitle: from }
 })
 const botProfileVisible = ref(false)
 const botProfileTarget = ref(null)
@@ -888,11 +899,12 @@ async function createByType(tab, channel) {
   else if (tab === "clones") cloneView.value = "tasks"
   await nextTick()
   if (activeTab.value !== tab || !isTaskPage.value) return
-  if (tab === "singles" || tab === "schedules") return scheduledPage.value?.createTask(channel?.id)
+  if (tab === "schedules") return scheduledPage.value?.createTask(channel?.id)
   return openCreate(tab === "listeners" ? "listener" : "clone", "", channel)
 }
 
 function changeTab(tab) {
+  tab = normalizeTaskKey(tab, true)
   if (tab === "tasks") tab = isTaskPage.value ? activeTab.value : availableTaskTabs.value[0]?.key
   const showChannels = tab === "channels" && previewChannel.value
   if (showChannels) tab = "more"
@@ -910,6 +922,9 @@ function changeTab(tab) {
   planFocus.value = ""
   if (tab === "more") morePage.value = "menu"
   if (tab === "channels") return
+  if (tab === "inbox" && accountInboxRef.value && accounts.value.length && !inboxPeer.value) {
+    return accountInboxRef.value.selectLatestAccount()
+  }
   return loadActive()
 }
 
@@ -1143,7 +1158,7 @@ async function loadActive() {
   if (activeTab.value === "clones" && hasFeature(currentUser.value, "clone_tasks")) {
     return cloneView.value === "logs" ? undefined : loadClones()
   }
-  if (["singles", "schedules"].includes(activeTab.value)) return scheduledPage.value?.refresh()
+  if (activeTab.value === "schedules") return scheduledPage.value?.refresh()
   if (activeTab.value === "channels" && hasFeature(currentUser.value, "channels")) {
     if (!selectedChannelId.value && channelView.value === "collections") return collectionPanel.value?.loadAll()
     if (!selectedChannelId.value && channelView.value === "search-bots") return searchBotPanelRef.value?.loadAll()

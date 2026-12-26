@@ -6,6 +6,64 @@ export function shareLink(value) {
   return urls?.length === 1 ? urls[0] : ""
 }
 
+// Material limits count Unicode characters. Telegram delivery limits count UTF-16 units.
+export function materialIssue(input, transcript, notes) {
+  if (typeof input === "string" && [...input].length > 4096) return "分享文字最多 4096 个字符，请精简后重试"
+  if ([...transcript].length > 8000) return "语音转写最多 8000 个字符，请精简后重试"
+  if ([...notes].length > 500) return "补充说明最多 500 个字符，请精简后重试"
+  return ""
+}
+
+export function draftLengthHint(text, hasVideo = false) {
+  const size = text.trim().length
+  if (size > 4096) return "超过纯文字上限 4096，视频配文上限为 1024。可复制全文，或编辑后再使用。"
+  if (size <= 1024) return ""
+  return hasVideo ? "当前任务有视频，配文上限为 1024。可复制全文，或精简后填入。"
+    : "超过视频配文上限 1024，仍可使用纯文字或复制全文。"
+}
+
+export async function readDouyinSource(api, source, signal) {
+  if (source instanceof Blob) return { video: source }
+  const { data, headers } = await api.readDouyinVideo(source, signal)
+  signal.throwIfAborted()
+  const invalid = "视频数据不完整，请重试或选择本地视频"
+  if (!(data instanceof Blob) || !data.size) throw Error(invalid)
+  // Older servers return the MP4 directly, without title or description.
+  if (data.type.startsWith("video/")) return { video: data }
+  // XHR may omit the multipart boundary from Blob.type. Preserve the full HTTP header.
+  const contentType = headers?.["content-type"] || data.type
+  if (!contentType.startsWith("multipart/form-data")) throw Error(invalid)
+  let form
+  try {
+    form = await new Response(data, { headers: { "Content-Type": contentType } }).formData()
+  } catch {
+    throw Error(invalid)
+  }
+  const video = form.get("video")
+  if (!(video instanceof Blob) || !video.size || video.type !== "video/mp4") throw Error(invalid)
+  return { video, metadata: { title: form.get("title"), description: form.get("description") } }
+}
+
+// A single video can be shared with different text. Only cache what came from the video page.
+export function captionMetadata(input, { metadata }) {
+  // Local files have no share text. Legacy caption endpoints reject unknown fields.
+  if (typeof input !== "string" || !metadata) return {}
+  const text = input.trim()
+  const link = shareLink(text)
+  if (!link) return {}
+  const fields = {}
+  for (const [key, limit] of [["title", 1024], ["description", 8000]]) {
+    const value = metadata[key]
+    if (typeof value === "string" && value.trim()) fields[key] = [...value.trim()].slice(0, limit).join("")
+  }
+  const onlyUrl = text === link || (text.startsWith(link) && /^[?#]\S*$/.test(text.slice(link.length)))
+  if (!onlyUrl) {
+    if ([...text].length > 4096) throw Error("分享文字最多 4096 个字符，请精简后重试")
+    fields.share_text = text
+  }
+  return fields
+}
+
 export function sampleTimes(seconds) {
   const count = 4 * Math.min(6, Math.max(1, Math.ceil(seconds / 6)))
   return Array.from({ length: count }, (_, i) => seconds * (i + 0.5) / count)

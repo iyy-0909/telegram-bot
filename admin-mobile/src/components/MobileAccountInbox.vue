@@ -130,43 +130,47 @@
         </article>
       </div>
 
-      <form class="composer" @submit.prevent="sendMessage">
+      <form :key="draftKey(activePeer)" class="composer" @submit.prevent="sendMessage">
         <div v-if="pendingFiles.length" class="composer__files" aria-label="待发送附件" role="list">
           <div v-for="(file, index) in pendingFiles" :key="index" class="composer__file-preview" role="listitem">
             <span v-if="pendingFiles.length > 1" class="composer__file-index">{{ index + 1 }}/{{ pendingFiles.length }}</span>
             <span class="composer__file-name" :title="file.name">{{ file.name }}</span>
-            <request-button circle text :aria-label="'移除附件 ' + file.name" title="从草稿移除附件"
+            <request-button circle text :aria-label="'移除视频 ' + file.name" title="从草稿移除视频"
               :disabled="loading.send" @click="pendingFiles.splice(index, 1)">
               <el-icon><Close /></el-icon>
             </request-button>
           </div>
         </div>
-        <div v-if="captionTooLong" class="composer__validation" role="alert">附件说明不能超过 1024 个字符，请缩短后发送</div>
+        <div v-if="captionTooLong" class="composer__validation" role="alert">视频说明不能超过 1024 个字符，请缩短后发送</div>
         <div class="composer__tools">
           <InboxReplyTools v-if="selectedAccount" :key="selectedAccount.id" conversation
             :account-id="selectedAccount.id" :account-label="accountLabel(selectedAccount)"
-            :shanghai-example="hasShanghaiExample" :disabled="loading.ai || loading.send" :draft="composer"
-            :rich-draft="richDraft" :has-file="!!pendingFiles.length" @insert="insertPhrase" />
-          <request-button text :loading="loading.ai" :disabled="loading.send || !!pendingFiles.length" @click="generateAiReply">
-            <el-icon><MagicStick /></el-icon>AI 拟回复
-          </request-button>
+            :shanghai-example="hasShanghaiExample" :disabled="loading.ai || loading.send || confirmingRecipient" :draft="composer"
+            :has-file="!!pendingFiles.length" @insert="insertPhrase" />
+          <span v-if="loading.ai" class="composer__progress" role="status">
+            <el-icon class="is-loading"><Loading /></el-icon>AI 正在生成回复…
+          </span>
           <span v-if="pendingFiles.length" class="composer__count">{{ captionLength }}/1024</span>
           <span v-else-if="composer.length >= 3600" class="composer__count">{{ composer.length }}/4000</span>
         </div>
         <div class="composer__actions">
-          <request-button circle text aria-label="添加媒体" :title="hasPhraseMedia ? '请先移除常用语附件' : '添加媒体'"
-            :disabled="loading.send || loading.ai || hasPhraseMedia" @click="openFilePicker">
-            <el-icon><Paperclip /></el-icon>
+          <request-button circle text aria-label="添加视频" :title="hasPhraseMedia ? '请先移除常用语视频' : '添加视频'"
+            :disabled="loading.send || loading.ai || confirmingRecipient || hasPhraseMedia" @click="openFilePicker">
+            <el-icon><VideoCamera /></el-icon>
           </request-button>
-          <TelegramEditor :key="draftKey(activePeer)" target="account" compact
-            v-model="composer" switchable v-model:rich="richDraft"
+          <el-input type="textarea" v-model="composer"
             :autosize="{ minRows: 1, maxRows: 5 }"
             resize="none"
             maxlength="4000"
-            :placeholder="richDraft ? '编辑富文本（HTML）…' : '输入消息…'"
+            :placeholder="loading.ai ? '输入文字可取消生成' : '输入消息，按空格用 AI 回复'"
             aria-label="回复内容"
             :aria-invalid="captionTooLong"
-            :disabled="loading.send || loading.ai"
+            :disabled="loading.send || confirmingRecipient"
+            @keydown.space.exact="handleSpace"
+            @beforeinput="handleSpace"
+            @input.capture="handleSpace"
+            @input="cancelAiReply"
+            @compositionstart="cancelAiReply"
             @keydown.ctrl.enter.prevent="sendMessage"
             @keydown.meta.enter.prevent="sendMessage"
           />
@@ -180,7 +184,7 @@
           ref="fileInputRef"
           class="composer__file-input"
           type="file"
-          accept="*/*"
+          accept="video/*"
           @change="handleFileChange"
         />
       </form>
@@ -193,14 +197,13 @@ import { createVisibleRefresh } from "../../../frontend-shared/visibleRefresh.mj
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
-import { Check, Close, Loading, MagicStick, Paperclip, Promotion, Refresh, Search } from "@element-plus/icons-vue"
+import { Check, Close, Loading, Promotion, Refresh, Search, VideoCamera } from "@element-plus/icons-vue"
 import EmptyState from "./EmptyState.vue"
 import InboxReplyTools from "./InboxReplyTools.vue"
 import InboxMessageMedia from "./InboxMessageMedia.vue"
 import InboxPushToggle from "./InboxPushToggle.vue"
 import { localSubscription, markPushSeen, pushUnavailable } from "../utils/inboxPush"
-import TelegramEditor from "../../../frontend-shared/TelegramEditor.vue"
-import { attachmentError, mediaList, packMedia, visibleLength } from "../../../frontend-shared/replyPhrases.mjs"
+import { attachmentError, mediaList, packMedia, visibleText } from "../../../frontend-shared/replyPhrases.mjs"
 import {
   acknowledgePrivateMessage,
   generateAccountPrivateAiReply,
@@ -254,40 +257,57 @@ function draftKey(peer) {
   return [selectedAccountId.value, peer.id].join("/")
 }
 
+// Share the draft and its send lock across tab changes until the receipt arrives.
+function emptyDraft() {
+  return { text: "", files: [], sending: false }
+}
+const draft = ref(emptyDraft())
+const composer = computed({ get: () => draft.value.text, set: text => { draft.value.text = text } })
+const pendingFiles = computed({ get: () => draft.value.files, set: files => { draft.value.files = files } })
+
 function saveDraft() {
   if (!activePeer.value) return
   const key = draftKey(activePeer.value)
   if (composer.value || pendingFiles.value.length) {
-    drafts.set(key, { text: composer.value, rich: richDraft.value, media: packMedia(pendingFiles.value) })
+    drafts.set(key, draft.value)
   } else {
     drafts.delete(key)
   }
 }
 const unreadByAccount = ref({})
 let chatTag = ""
+let preferLatestAccount = true
 const activePeer = ref(null)
 const messages = ref([])
-const composer = ref("")
-const richDraft = ref(false)
-const pendingFiles = ref([])
+const confirmingRecipient = ref(false)
+
+function isVideo(file) {
+  const mime = (file.type || file.mime || "").toLowerCase()
+  if (mime && mime !== "application/octet-stream") return mime.startsWith("video/")
+  return /\.(mp4|mov|mkv|webm|avi)$/i.test(file.name)
+}
 
 function insertPhrase({ text, rich, media }) {
-  composer.value = text
-  richDraft.value = rich
   const files = mediaList(media)
+  if (!files.every(isVideo)) {
+    error.value = "这条常用语含有非视频附件，移动端私信仅支持文字和视频"
+    return
+  }
+  error.value = ""
+  composer.value = visibleText(text, rich)
   if (files.length) pendingFiles.value = files
 }
 
 const hasPhraseMedia = computed(() => pendingFiles.value.some(file => file.ref))
-const captionLength = computed(() => visibleLength(composer.value.trim(), richDraft.value))
+const captionLength = computed(() => composer.value.trim().length)
 const captionTooLong = computed(() => pendingFiles.value.length > 0 && captionLength.value > 1024)
 const fileInputRef = ref(null)
 const error = ref("")
 const syncError = ref("")
 const messageListRef = ref(null)
-const loading = ref({ chats: false, messages: false, send: false, ai: false })
+const loading = ref({ chats: false, messages: false, send: computed(() => draft.value.sending), ai: false })
 const canSend = computed(() => !!selectedAccount.value && !!activePeer.value
-  && !loading.value.send && !loading.value.ai && !captionTooLong.value
+  && !confirmingRecipient.value && !loading.value.send && !loading.value.ai && !captionTooLong.value
   && !!(composer.value.trim() || pendingFiles.value.length))
 const sync = createVisibleRefresh({
   key: () => selectedAccountId.value && [selectedAccountId.value, activePeer.value?.id || "list"].join("/"),
@@ -339,14 +359,20 @@ function openFilePicker() {
 function handleFileChange(event) {
   const file = event.target.files?.[0] || null
   event.target.value = ""
-  if (!file || hasPhraseMedia.value || loading.value.send) return
-  error.value = attachmentError([file], 0)
+  if (!file || hasPhraseMedia.value || loading.value.send || loading.value.ai) return
+  error.value = isVideo(file) ? attachmentError([file], 0) : "仅支持视频文件，请重新选择"
   if (error.value) return
   pendingFiles.value = [file]
 }
 
 function loadChats() {
   if (!activePeer.value) return sync.refresh()
+}
+
+function selectLatestAccount() {
+  if (activePeer.value) return
+  preferLatestAccount = true
+  return sync.refresh({ force: true })
 }
 
 function loadMessages() {
@@ -364,6 +390,14 @@ async function fetchChats({ silent, signal }) {
     if (signal.aborted) return
     syncError.value = ""
     if (response.status === 304) return "unchanged"
+    // Only entry and explicit tab taps choose a default. Polls keep the user's selection.
+    if (preferLatestAccount) {
+      preferLatestAccount = false
+      const latest = response.data?.latest_account_id
+      if (latest !== accountId && enabledAccounts.value.some(account => account.id === latest)) {
+        return handleAccountChange(latest)
+      }
+    }
     chatTag = response.headers?.etag || ""
     peers.value = Array.isArray(response.data?.items) ? response.data.items : []
     unreadByAccount.value = response.data?.unread_by_account ?? {
@@ -380,6 +414,7 @@ async function fetchChats({ silent, signal }) {
 }
 
 function handleAccountChange(accountId, refresh = true) {
+  preferLatestAccount = false
   if (accountId === selectedAccountId.value) return
   if (activePeer.value) closePeer(false)
   chatTag = ""
@@ -393,7 +428,9 @@ function handleAccountChange(accountId, refresh = true) {
   if (refresh) return loadChats()
 }
 
-async function openPeer(peer) {
+async function openPeer(peer, confirmRecipient = false) {
+  preferLatestAccount = false
+  cancelAiReply()
   if (activePeer.value) saveDraft()
   else listScroll = window.scrollY
   sync.cancel()
@@ -402,11 +439,9 @@ async function openPeer(peer) {
   syncError.value = ""
   readThrough = 0
   readRetryAt = 0
+  confirmingRecipient.value = confirmRecipient
   activePeer.value = peer
-  const draft = drafts.get(draftKey(peer))
-  composer.value = draft?.text || ""
-  pendingFiles.value = mediaList(draft?.media)
-  richDraft.value = !!draft?.rich
+  draft.value = drafts.get(draftKey(peer)) || emptyDraft()
   loading.value.messages = false
   emit("conversation-change", peer)
   messages.value = []
@@ -421,8 +456,8 @@ async function openNotification(accountId, peerId) {
   }
   if (accountId !== selectedAccountId.value) handleAccountChange(accountId, false)
   if (accountId !== selectedAccountId.value || disposed) return
-  const peer = peers.value.find(item => item.id === peerId) || { id: peerId, display_name: "正在打开会话…" }
-  await openPeer(peer)
+  const peer = peers.value.find(item => item.id === peerId)
+  await openPeer(peer || { id: peerId, display_name: "正在打开会话…" }, !peer)
 }
 
 let disposed = false
@@ -496,6 +531,7 @@ async function acknowledgeVisible() {
 }
 
 function closePeer(refresh = true) {
+  cancelAiReply()
   sync.cancel()
   clearTimeout(readTimer)
   saveDraft()
@@ -503,9 +539,7 @@ function closePeer(refresh = true) {
   emit("conversation-change", null)
   activePeer.value = null
   messages.value = []
-  composer.value = ""
-  richDraft.value = false
-  pendingFiles.value = []
+  draft.value = emptyDraft()
   loading.value.messages = false
   error.value = ""
   syncError.value = ""
@@ -513,6 +547,12 @@ function closePeer(refresh = true) {
     nextTick(() => window.scrollTo(0, listScroll))
     return loadChats()
   }
+}
+
+function mergeReceipts(history, receipts) {
+  const byId = new Map(history.map(message => [message.id, message]))
+  for (const message of receipts) if (!byId.has(message.id)) byId.set(message.id, message)
+  return [...byId.values()].sort((a, b) => a.telegram_message_id - b.telegram_message_id)
 }
 
 async function fetchMessages({ silent, signal }) {
@@ -524,7 +564,8 @@ async function fetchMessages({ silent, signal }) {
   const peerId = activePeer.value.id
   const request = ++messageRequest
   const stillOpen = () => !signal.aborted && request === messageRequest && selectedAccountId.value === accountId && activePeer.value?.id === peerId
-  const previousLastMessageId = messages.value.at(-1)?.id
+  const previous = messages.value
+  const previousLastMessageId = previous.at(-1)?.id
   try {
     const response = await getAccountPrivateMessages(accountId, peerId, {
       signal, polling: silent, etag: silent && messageTag,
@@ -535,15 +576,26 @@ async function fetchMessages({ silent, signal }) {
       queueVisibleRead()
       return "unchanged"
     }
+    const peer = response.data?.peer
+    if ((confirmingRecipient.value && !peer) || (peer && (Number(peer.id) !== peerId ||
+        (peer.account_id != null && Number(peer.account_id) !== accountId)))) {
+      confirmingRecipient.value = true
+      messageTag = ""
+      throw new Error("未能确认私信联系人，请刷新会话后重试")
+    }
+    confirmingRecipient.value = false
     messageTag = response.headers?.etag || ""
     const list = messageListRef.value
     const nearBottom = !list || list.scrollHeight - list.clientHeight - list.scrollTop < 48
-    messages.value = Array.isArray(response.data?.messages) ? response.data.messages : []
-    if (response.data?.peer) {
+    const history = Array.isArray(response.data?.messages) ? response.data.messages : []
+    // A slow refresh may predate a local send. Keep only receipts added since this GET began.
+    messages.value = messages.value === previous ? history
+      : mergeReceipts(history, messages.value.filter(message => !previous.includes(message)))
+    if (peer) {
       const contact = peers.value.find(item => item.id === peerId)
-      if (contact) Object.assign(contact, response.data.peer)
-      activePeer.value = response.data.peer
-      emit("conversation-change", response.data.peer)
+      if (contact) Object.assign(contact, peer)
+      activePeer.value = peer
+      emit("conversation-change", peer)
     }
     if (!silent) loading.value.messages = false
     await nextTick()
@@ -553,7 +605,7 @@ async function fetchMessages({ silent, signal }) {
     }
     if (stillOpen()) queueVisibleRead()
   } catch (requestError) {
-    if (stillOpen() && (!silent || !messages.value.length)) {
+    if (stillOpen() && (!silent || confirmingRecipient.value || !messages.value.length)) {
       syncError.value = getErrorMessage(requestError, "对话加载失败，请重试")
     }
     return "failed"
@@ -562,69 +614,94 @@ async function fetchMessages({ silent, signal }) {
   }
 }
 
-async function sendMessage() {
-  if (!canSend.value) return
+async function sendMessage(event) {
+  if (!canSend.value || event?.isComposing || event?.keyCode === 229) return
+  const accountId = selectedAccountId.value
+  const peerId = activePeer.value.id
   const text = composer.value.trim()
   const media = packMedia(pendingFiles.value)
-  loading.value.send = true
+  const submitted = draft.value
+  submitted.sending = true
   const key = draftKey(activePeer.value)
-  const stillOpen = () => activePeer.value && draftKey(activePeer.value) === key
+  const stillOpen = () => !disposed && activePeer.value && draft.value === submitted
   error.value = ""
   try {
     const { data } = media instanceof File
-      ? await sendAccountPrivateMedia(selectedAccountId.value, activePeer.value.id, media, text, richDraft.value)
-      : await sendAccountPrivateMessage(selectedAccountId.value, activePeer.value.id, text, richDraft.value ? "html" : "text", media)
+      ? await sendAccountPrivateMedia(accountId, peerId, media, text)
+      : await sendAccountPrivateMessage(accountId, peerId, text, media)
     const sent = data?.messages ?? [data?.message]
     const expected = Array.isArray(media) ? media.length : 1
     if (data?.ok === false || !Array.isArray(sent) || sent.length !== expected
-      || sent.some(message => !message?.id) || new Set(sent.map(message => message.id)).size !== expected) {
+      || sent.some(message => !message?.id || (message.account_id != null && Number(message.account_id) !== accountId)
+        || (message.peer_id != null && Number(message.peer_id) !== peerId))
+      || new Set(sent.map(message => message.id)).size !== expected) {
       throw new Error("发送回执不完整，请先核对聊天记录，避免重复发送")
     }
-    drafts.delete(key)
+    submitted.text = ""
+    submitted.files = []
+    if (drafts.get(key) === submitted) drafts.delete(key)
     if (!stillOpen()) return
-    if (!loading.value.messages) messageRequest++
     // A poll can contain some or all of a media group before the send finishes.
-    const byId = new Map(messages.value.map(message => [message.id, message]))
-    for (const message of sent) if (!byId.has(message.id)) byId.set(message.id, message)
-    messages.value = [...byId.values()].sort((a, b) => a.telegram_message_id - b.telegram_message_id)
-    composer.value = ""
-    richDraft.value = false
-    pendingFiles.value = []
+    messages.value = mergeReceipts(messages.value, sent)
     await nextTick()
-    if (messageListRef.value) messageListRef.value.scrollTop = messageListRef.value.scrollHeight
+    if (stillOpen() && messageListRef.value) messageListRef.value.scrollTop = messageListRef.value.scrollHeight
   } catch (requestError) {
-    const uncertain = Array.isArray(media) && (["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"].includes(requestError.code)
-      || requestError.response?.status >= 500)
-    const detail = uncertain ? "附件发送结果未知，请先核对聊天记录，避免重复发送"
+    const uncertain = ["ERR_NETWORK", "ECONNABORTED", "ETIMEDOUT"].includes(requestError.code)
+      || requestError.response?.status >= 500
+    const detail = uncertain ? (media ? "附件" : "消息") + "发送结果未知，请先核对聊天记录，避免重复发送"
       : getErrorMessage(requestError, "消息发送失败，请检查账号连接状态")
     if (stillOpen()) error.value = detail
-    else ElMessage.error(detail)
+    else if (detail) ElMessage.error(detail)
   } finally {
-    loading.value.send = false
+    submitted.sending = false
   }
+}
+
+let aiRequest = null
+
+function cancelAiReply() {
+  aiRequest?.abort()
+  aiRequest = null
+  loading.value.ai = false
+}
+
+function handleSpace(event) {
+  if (composer.value || event.isComposing || event.keyCode === 229 || loading.value.send || confirmingRecipient.value) return
+  // Soft keyboards may skip keydown, or only report the insertion after it happened.
+  if (event.type !== "keydown" && (event.inputType !== "insertText" || event.data !== " ")) return
+  if (event.type === "input") {
+    if (event.target.value !== " ") return
+    event.target.value = ""
+  } else {
+    if (event.target.value || !event.cancelable) return
+    event.preventDefault()
+  }
+  if (!event.repeat && !loading.value.ai) return generateAiReply()
 }
 
 async function generateAiReply() {
-  if (!selectedAccountId.value || !activePeer.value) return
-  const accountId = selectedAccountId.value
-  const peerId = activePeer.value.id
-  const stillOpen = () => selectedAccountId.value === accountId && activePeer.value?.id === peerId
+  if (!selectedAccount.value || !activePeer.value || disposed) return
+  aiRequest = new AbortController()
+  const { signal } = aiRequest
   loading.value.ai = true
   error.value = ""
   try {
-    const response = await generateAccountPrivateAiReply(accountId, peerId)
-    if (!stillOpen()) return
+    const response = await generateAccountPrivateAiReply(selectedAccountId.value, activePeer.value.id, signal)
+    if (signal.aborted || composer.value) return
     composer.value = response.data?.draft || ""
-    richDraft.value = false
     if (composer.value) ElMessage.success("AI 回复草稿已生成，请确认后发送")
+    else error.value = "未生成回复，请按空格重试"
   } catch (requestError) {
-    if (stillOpen()) error.value = getErrorMessage(requestError, "AI 回复生成失败，请检查 AI 设置")
+    if (!signal.aborted) error.value = getErrorMessage(requestError, "AI 回复生成失败，请检查 AI 设置")
   } finally {
-    loading.value.ai = false
+    if (!signal.aborted) {
+      aiRequest = null
+      loading.value.ai = false
+    }
   }
 }
 
-defineExpose({ loadChats, loadMessages, closePeer, openNotification })
+defineExpose({ loadChats, loadMessages, selectLatestAccount, closePeer, openNotification })
 
 onMounted(() => {
   sync.start()
@@ -633,6 +710,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  cancelAiReply()
   sync.stop()
   clearTimeout(readTimer)
   window.removeEventListener("focus", queueVisibleRead)
@@ -945,6 +1023,7 @@ watch(enabledAccounts, (items) => {
 }
 .composer__tools :deep(.el-button.is-disabled) { color: var(--soft); }
 .composer__tools :deep(.el-icon) { margin-right: 5px; }
+.composer__progress { display: inline-flex; align-items: center; color: var(--muted); font-size: 13px; }
 
 .composer__files {
   max-height: clamp(44px, 20dvh, 132px);

@@ -9,15 +9,26 @@
     <el-form ref="form" :model="draft" :rules="rules" label-position="top" class="schedule-form"
       :disabled="saving" scroll-to-error :scroll-into-view-options="{ block: 'center' }" @submit.prevent="save">
       <el-alert v-if="task?.last_error" type="warning" :title="'上次执行提示 · ' + task.last_error" :closable="false" />
+      <div v-if="canClone && !task" class="source-toggle">
+        <div>
+          <label for="scheduled-clone">克隆其他频道</label>
+          <p class="hint">{{ draft.clone ? '从源帖子读取内容，相册整组发送。' : '自行编写消息，可附带视频。' }}</p>
+        </div>
+        <el-switch id="scheduled-clone" :model-value="!!draft.clone" aria-label="克隆其他频道"
+          :disabled="saving" @update:model-value="changeSource" />
+      </div>
       <template v-if="draft.clone">
-        <el-alert v-if="!options.accounts.length" title="没有可用的采集账号，请先在账号管理中启用账号。" type="warning" :closable="false" />
+        <div v-if="loadingOptions" class="hint" role="status">正在读取采集账号…</div>
+        <el-alert v-else-if="optionsError" type="error" :title="optionsError" :closable="false">
+          <request-button link type="primary" @click="loadOptions">重新加载</request-button>
+        </el-alert>
+        <el-alert v-else-if="!options.accounts.length" title="没有可用的采集账号，请先在账号管理中启用账号。" type="warning" :closable="false" />
         <el-form-item label="源帖子链接" prop="clone.source_url">
           <el-input v-model="draft.clone.source_url" placeholder="https://t.me/example/123" inputmode="url" autocapitalize="off" clearable />
-          <div class="hint">只读取这一条帖子，相册整组发送。不会转为监听。</div>
         </el-form-item>
         <div class="clone-source">
           <el-form-item label="采集账号" prop="clone.account_id">
-            <el-select v-model="draft.clone.account_id" filterable placeholder="请选择可读取源帖的账号">
+            <el-select v-model="draft.clone.account_id" :loading="loadingOptions" filterable placeholder="请选择可读取源帖的账号">
               <el-option v-for="a in options.accounts" :key="a.id" :label="a.name" :value="a.id" />
             </el-select>
           </el-form-item>
@@ -99,12 +110,25 @@
           </div>
         </el-collapse-item>
       </el-collapse>
-      <el-form-item v-else label="消息内容" prop="content">
-        <TelegramEditor v-model="draft.content" switchable v-model:rich="draft.content_is_html"
-          :disabled="saving" :rows="4" maxlength="4096" show-word-limit
-          placeholder="输入要发送到频道的文字" resize="vertical" />
-      </el-form-item>
-      <div v-if="draft.clone && !immediate" class="enabled-row">
+      <template v-else>
+        <el-form-item label="视频附件">
+          <ScheduledTaskVideo v-if="visible" v-model:file="videoFile" v-model:removed="removeVideo"
+            :api="api" :task="task" :disabled="saving" />
+        </el-form-item>
+        <div v-if="visible && douyinApi" class="copy-tools">
+          <DouyinCopy :api="douyinApi" :apply-draft="applyDouyinDraft" :initial-file="videoFile"
+            :has-task-video="withVideo" :disabled="saving" />
+          <span class="hint">生成后可填入下方编辑，保存任务后才会按计划发送。</span>
+        </div>
+        <el-form-item :label="withVideo ? '视频文案' : '消息内容'" prop="content" :error="limitError">
+          <!-- Native maxlength silently discards the end of a pasted draft. -->
+          <TelegramEditor v-model="draft.content" switchable v-model:rich="draft.content_is_html"
+            :disabled="saving" :rows="4" :aria-invalid="!!limitError"
+            :placeholder="withVideo ? '输入与视频一起发送的文案' : '输入要发送到频道的文字'" resize="vertical" />
+          <span class="hint content-count">{{ draft.content.length }} / {{ contentLimit }}</span>
+        </el-form-item>
+      </template>
+      <div v-if="!immediate" class="enabled-row">
         <el-switch v-model="draft.enabled" active-text="启用任务" />
       </div>
       <div class="button-header">
@@ -126,7 +150,7 @@
       <section v-if="draft.buttons.length" class="preview" aria-label="消息预览">
         <div class="hint">按钮预览 · 点击按钮可打开链接</div>
         <TelegramTextPreview v-if="draft.content_is_html && !draft.clone" class="preview-content" :text="draft.content" styled />
-        <div v-else class="preview-content">{{ draft.clone?.source_url || draft.content || '消息内容' }}</div>
+        <div v-else class="preview-content">{{ draft.clone ? draft.clone.source_url || '源帖子内容' : draft.content || '消息内容' }}</div>
         <a v-for="(button, i) in draft.buttons" :key="i" :title="button.url.trim()"
           :href="buttonUrlValid(button.url) ? button.url.trim() : undefined" target="_blank" rel="noopener noreferrer">
           <span>{{ button.text.trim() || '按钮文字' }}</span><el-icon><TopRight /></el-icon>
@@ -137,14 +161,15 @@
       <el-alert v-if="error" type="error" show-icon :closable="false" :title="error" />
       <div class="editor-actions">
         <span class="next-time" role="status">
-          <template v-if="immediate">{{ draft.channelIds.length ? '立即发送至 ' + draft.channelIds.length + ' 个频道' : '请选择目标频道' }}</template>
+          <template v-if="uploadPercent !== null">{{ uploadPercent < 100 ? '上传视频 ' + uploadPercent + '%' : '正在保存任务…' }}</template>
+          <template v-else-if="immediate">{{ draft.channelIds.length ? '立即发送至 ' + draft.channelIds.length + ' 个频道' : '请选择目标频道' }}</template>
           <template v-else-if="!draft.enabled">保存后仍为暂停状态</template>
           <template v-else-if="isInterval && !minutes">请填写有效的发送间隔</template>
           <template v-else-if="nextTime">下次发送 <b>{{ nextTime }}</b></template>
           <template v-else>请选择未来的发送时间</template>
         </span>
         <request-button :disabled="saving" @click="visible = false">取消</request-button>
-        <request-button type="primary" :disabled="saving || (draft.clone && !options.accounts.length)" :loading="saving" @click="save">
+        <request-button type="primary" :disabled="saving || !canSave" :loading="saving" @click="save">
           {{ immediate ? '确认发送' : rearm ? '重新安排' : '保存' }}
         </request-button>
       </div>
@@ -154,20 +179,25 @@
 
 <script setup>
 import TelegramEditor from "./TelegramEditor.vue"
-import { computed, defineComponent, h, nextTick, ref, watch } from "vue"
+import { computed, defineAsyncComponent, defineComponent, h, nextTick, ref, watch } from "vue"
 import { createTelegramTextPreview } from "./telegramPreview.mjs"
-import { ElDialog, ElDrawer } from "element-plus"
+import { ElDialog, ElDrawer, ElMessage, ElMessageBox } from "element-plus"
 import { Delete, Plus, TopRight } from "@element-plus/icons-vue"
 import ChannelSelect from "./ChannelSelect.vue"
 import { watermarkError } from "./videoWatermark.mjs"
 import CloneContentFields from "./CloneContentFields.vue"
 import ScheduledChannelSelect from "./ScheduledChannelSelect.vue"
+import ScheduledTaskVideo from "./ScheduledTaskVideo.vue"
 import {
   buttonUrlValid, cloneDraft, validSource, deadlineError, nextSchedule, scheduleDraft, schedulePayload, scheduleError,
-  intervalLabel, intervalMinutes, intervalUnits, sendsImmediately,
+  intervalLabel, intervalMinutes, intervalUnits, sendsImmediately, scheduleContentError, scheduleContentLimit,
+  videoFileError, switchScheduleSource,
 } from "./scheduledTasks.mjs"
 
+const DouyinCopy = defineAsyncComponent(() => import("./DouyinCopy.vue"))
 const props = defineProps({
+  canClone: Boolean,
+  douyinApi: Object,
   api: { type: Object, required: true },
   channels: { type: Array, required: true },
   refresh: { type: Function, required: true },
@@ -181,10 +211,27 @@ const visible = ref(false)
 const TelegramTextPreview = createTelegramTextPreview({ defineComponent, h })
 const saving = ref(false)
 const error = ref("")
+const videoFile = ref(null)
+const removeVideo = ref(false)
+const uploadPercent = ref(null)
+const withVideo = computed(() => !draft.value.clone && !!(videoFile.value || (task.value?.video && !removeVideo.value)))
+const videoError = computed(() => !draft.value.clone && videoFileError(videoFile.value))
+const contentLimit = computed(() => scheduleContentLimit(withVideo.value))
+const limitError = computed(() => draft.value.content.length > contentLimit.value
+  ? scheduleContentError(draft.value.content, withVideo.value) : "")
 const rearm = computed(() => ["completed", "missed", "failed"].includes(task.value?.status))
-const options = ref(null)
+const emptyOptions = { accounts: [], bots: [], templates: [], prompts: [] }
+const options = ref(emptyOptions)
+const loadingOptions = ref(false)
+const optionsError = ref("")
+const canSave = computed(() => draft.value.clone
+  ? props.canClone && !loadingOptions.value && !optionsError.value && options.value.accounts.length > 0
+  : !videoError.value && !limitError.value)
+let previousClone
+let generation = 0
 const chosenBot = computed(() => options.value?.bots.find(bot => bot.id === draft.value.clone?.bot_id))
-const title = computed(() => (!task.value ? "新增" : rearm.value ? "重新安排" : "编辑") + (draft.value.clone ? "单条克隆" : "定时任务"))
+const title = computed(() => !task.value ? "新增定时任务"
+  : (rearm.value ? "重新安排" : "编辑") + (draft.value.clone ? "单条克隆" : "定时任务"))
 const selectedNames = computed(() => draft.value.channelIds.map(id => {
   const c = props.channels.find(c => c.id === id)
   return c?.title || c?.username || c?.chat_id || "频道不可用"
@@ -217,7 +264,7 @@ const rules = {
   send_time: fieldRule(value => !value ? "请选择时间" :
     draft.value.repeat === "once" && draft.value.schedule_date && !nextSchedule(draft.value) && "请选择未来的时间"),
   end_time: fieldRule(() => deadlineError(draft.value), false),
-  content: { type: "string", required: true, whitespace: true, max: 4096, message: "请填写消息内容，最多 4096 字符", trigger: "blur" },
+  content: fieldRule(value => scheduleContentError(value, withVideo.value)),
 }
 const textRule = fieldRule(value => !value.trim() ? "请输入按钮文字" :
   ([...value.trim()].length > 64 || /[\u0000-\u001f\u007f]/.test(value.trim())) && "最多 64 个字符，不能换行")
@@ -227,20 +274,98 @@ watch(() => draft.value.repeat, repeat => {
   if (repeat !== "once" && draft.value.clone) draft.value.send_now = false
 })
 watch(minutes, () => form.value?.clearValidate("intervalValue"))
+watch(withVideo, () => {
+  if (visible.value && !draft.value.clone && draft.value.content) form.value?.validateField("content").catch(() => {})
+})
+watch(visible, open => {
+  if (!open) {
+    generation++
+    previousClone = null
+    videoFile.value = null
+    removeVideo.value = false
+  }
+})
 watch(() => [draft.value.repeat, draft.value.schedule_date, draft.value.send_time], () => {
   form.value?.clearValidate(["send_time", "end_time"])
 })
 
-function open(row = null, data = null, channelId = null) {
-  options.value = data
+function open(row = null, channelId = null) {
+  if (visible.value || saving.value || (row?.clone && !props.canClone)) return
+  generation++
   task.value = row
-  draft.value = data ? cloneDraft(row, data.accounts) : scheduleDraft(row)
-  if (!row && channelId) {
-    if (data) draft.value.channelIds = [channelId]
-    else draft.value.my_channel_id = channelId
-  }
+  previousClone = null
+  videoFile.value = null
+  removeVideo.value = false
+  options.value = emptyOptions
+  optionsError.value = ""
+  loadingOptions.value = false
+  draft.value = row?.clone ? cloneDraft(row, []) : scheduleDraft(row)
+  if (!row && channelId) draft.value.my_channel_id = channelId
   error.value = ""
   visible.value = true
+  if (row?.clone) loadOptions()
+}
+
+async function loadOptions() {
+  if (!props.canClone || loadingOptions.value) return
+  const current = generation
+  loadingOptions.value = true
+  optionsError.value = ""
+  try {
+    const { data } = await props.api.cloneOptions()
+    if (generation !== current) return
+    options.value = { ...emptyOptions, ...data }
+    const clone = draft.value.clone || previousClone
+    if (clone && !task.value && !clone.account_id) {
+      const accounts = options.value.accounts
+      clone.account_id = accounts.find(item => item.is_default)?.id ?? accounts[0]?.id
+    }
+  } catch (e) {
+    if (generation === current) optionsError.value = scheduleError(e)
+  } finally {
+    if (generation === current) loadingOptions.value = false
+  }
+}
+
+function changeSource(enabled) {
+  if (saving.value || task.value || !props.canClone || enabled === !!draft.value.clone) return
+  if (!enabled) previousClone = draft.value.clone
+  switchScheduleSource(draft.value, enabled ? previousClone || cloneDraft(null, options.value.accounts).clone : null)
+  error.value = ""
+  form.value?.clearValidate()
+  if (enabled && (!options.value.accounts.length || optionsError.value)) loadOptions()
+}
+
+async function applyDouyinDraft(text, video) {
+  if (!visible.value || !props.douyinApi || draft.value.clone || saving.value) return false
+  const current = generation
+  const file = video && (video instanceof File ? video : new File([video], "抖音视频.mp4", { type: video.type || "video/mp4" }))
+  const issue = videoFileError(file) || scheduleContentError(text, file || withVideo.value)
+  if (issue) {
+    ElMessage.warning(issue)
+    return false
+  }
+  const replacing = []
+  if (draft.value.content.trim() && (draft.value.content !== text || draft.value.content_is_html)) replacing.push("文案")
+  if (file && withVideo.value && file !== videoFile.value) replacing.push("视频")
+  if (replacing.length) {
+    try {
+      await ElMessageBox.confirm("将替换当前任务中的" + replacing.join("和") + "，确定填入吗？", "填入抖音文案", {
+        confirmButtonText: "确认填入", cancelButtonText: "保留原内容",
+      })
+    } catch { return false }
+  }
+  if (generation !== current || !visible.value || draft.value.clone || !props.douyinApi || saving.value) return false
+  if (file) {
+    removeVideo.value = false
+    videoFile.value = file
+  }
+  draft.value.content = text
+  draft.value.content_is_html = false
+  error.value = ""
+  form.value?.clearValidate("content")
+  ElMessage.success(file ? "已填入文案和视频，请核对后保存" : "已填入文案，请核对后保存")
+  return true
 }
 
 async function addButton() {
@@ -255,25 +380,38 @@ function removeButton(index) {
 }
 
 async function save() {
-  if (saving.value) return
+  if (!visible.value || saving.value || !canSave.value) return
   saving.value = true
   error.value = ""
   try {
     if (!await form.value.validate().catch(() => false)) return
     error.value = watermarkError(draft.value.clone?.video_watermark)
     if (error.value) return
-    const payload = schedulePayload(draft.value)
-    if (task.value) await props.api.update(task.value.id, payload)
-    else await props.api.create(payload)
+    if (task.value?.video && (removeVideo.value || videoFile.value)) {
+      const action = removeVideo.value ? "移除" : "替换"
+      await ElMessageBox.confirm(`保存后将${action}原视频「${task.value.video.name}」，此操作无法撤销。`, action + "视频", {
+        type: "warning", confirmButtonText: "确认" + action, cancelButtonText: "返回编辑",
+      })
+    }
+    const payload = schedulePayload(draft.value, removeVideo.value)
+    const file = draft.value.clone ? null : videoFile.value
+    if (file) uploadPercent.value = 0
+    const progress = ({ loaded, total }) => {
+      if (total && saving.value) uploadPercent.value = Math.floor(loaded * 100 / total)
+    }
+    if (task.value) await props.api.update(task.value.id, payload, file, progress)
+    else await props.api.create(payload, file, progress)
     visible.value = false
     const name = payload.clone ? "单条克隆" : "定时任务"
     emit("saved", name + (payload.send_now ? "已加入发送队列" : payload.enabled ? "已安排" : "已保存，仍为暂停状态"))
     await props.refresh()
   } catch (e) {
-    error.value = immediate.value && (!e.response || e.response.status >= 500)
+    if (e === "cancel" || e === "close") return
+    error.value = (immediate.value || withVideo.value) && (!e.response || e.response.status >= 500)
       ? "未能确认提交结果，请先刷新任务列表核对，避免重复发送。"
-      : scheduleError(e)
+      : scheduleError(e, withVideo.value)
   } finally {
+    uploadPercent.value = null
     saving.value = false
   }
 }
@@ -287,6 +425,12 @@ defineExpose({ open, visible })
   border-top: 1px solid var(--el-border-color-lighter);
   padding-block: 14px calc(14px + env(safe-area-inset-bottom));
 }
+.source-toggle, .copy-tools { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.source-toggle { justify-content: space-between; border-bottom: 1px solid var(--el-border-color-lighter); padding-bottom: 12px; }
+.source-toggle label { font-weight: 600; cursor: pointer; }
+.source-toggle .hint { margin: 4px 0 0; }
+.copy-tools .hint { margin: 0; }
+.content-count { width: 100%; text-align: right; }
 .enabled-row, .processing { margin-bottom: 16px; }
 .processing :deep(.el-collapse-item__header) { color: var(--el-color-primary-dark-2); font-weight: 600; }
 .clone-fields { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }

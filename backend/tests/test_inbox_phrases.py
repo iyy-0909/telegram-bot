@@ -134,6 +134,20 @@ class InboxPhraseTests(unittest.IsolatedAsyncioTestCase):
         self.client.send_message.return_value = SimpleNamespace(id=3)
         self.assertEqual((await self.send(None, "纯文字"))["message"]["text"], "纯文字")
 
+    async def test_plain_video_and_text_bypass_default_markdown_without_breaking_html(self):
+        literal = "**原话** 和 __下划线__ 及 <b>符号</b>"
+        self.client.send_message.side_effect = [SimpleNamespace(id=71), SimpleNamespace(id=73)]
+        self.client.send_file.return_value = SimpleNamespace(id=72)
+        await self.send(None, literal)
+        self.assertEqual(self.client.send_message.await_args.args[1], literal)
+        self.assertIsNone(self.client.send_message.await_args.kwargs["parse_mode"])
+        await self.send(self.video, literal)
+        self.assertEqual(self.client.send_file.await_args.kwargs["caption"], literal)
+        self.assertIsNone(self.client.send_file.await_args.kwargs["parse_mode"])
+        await self.send(None, "<b>保留加粗</b>", fmt="html")
+        self.assertEqual(self.client.send_message.await_args.args[1], "保留加粗")
+        self.assertIsInstance(self.client.send_message.await_args.kwargs["formatting_entities"][0], types.MessageEntityBold)
+
     async def test_mixed_files_preserve_order_and_only_caption_the_first_album(self):
         pdf = store_phrase_file(self.account, b"pdf", "说明.pdf", "application/pdf")
         audio = store_phrase_file(self.account, b"audio", "录音.mp3", "audio/mpeg")

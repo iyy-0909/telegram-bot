@@ -5,7 +5,10 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import and_
 
+from auth.runtime_access import owner_has_runtime_access
 from bot.entity_formatter import utf16_len
+from bot.logger import logger
+from bot.scheduled_video import remove_video, store_video, video_path
 from db import scheduled_clone_config as clones
 from db.crud_bot import normalize_target_channel
 from db.crud_users import lock_access_changes
@@ -19,6 +22,10 @@ DEFAULT_WINDOW = timedelta(minutes=10)
 
 
 class TaskBusy(ValueError):
+    pass
+
+
+class TaskAccessChanged(PermissionError):
     pass
 
 
@@ -78,7 +85,9 @@ def _valid_url(url):
         return False
 
 
-def _validate(values):
+def _validate(values, *, has_video=False):
+    if values.get("clone") and (has_video or values.get("remove_video")):
+        raise ValueError("单条克隆不能使用定时视频附件")
     if values.get("send_now"):
         if not values.get("clone") or values["repeat"] != "once" or not values["enabled"]:
             raise ValueError("立即发送仅适用于已启用的单次克隆")
@@ -89,8 +98,10 @@ def _validate(values):
     if values.get("clone"):
         if values["content"]:
             raise ValueError("单条克隆请只填写源链接")
-    elif not values["content"].strip() or utf16_len(values["content"]) > 4096:
-        raise ValueError("请输入 1 至 4096 个字符的消息内容")
+    else:
+        limit = 1024 if has_video else 4096
+        if not values["content"].strip() or utf16_len(values["content"]) > limit:
+            raise ValueError(f"请输入 1 至 {limit} 个字符的消息内容")
     end = values["end_time"]
     if values["repeat"] == "interval" and end is not None:
         raise ValueError("固定间隔任务不能设置每日补发截止时间")
@@ -143,6 +154,7 @@ def _serialize(task, channel):
         "clone": task.clone_config["settings"] if task.clone_config else None,
         "send_now": bool(task.clone_config and task.clone_config.get("send_now")),
         "content": task.content, "buttons": task.buttons,
+        "video": {key: task.video[key] for key in ("name", "size")} if task.video is not None else None,
         "content_is_html": bool(task.content_is_html),
         "schedule_date": task.schedule_date, "repeat": task.repeat, "interval_minutes": task.interval_minutes,
         "send_time": task.send_time, "end_time": task.end_time,
@@ -180,15 +192,27 @@ def list_tasks(owner):
                     "status": channel.status, "bot_id": bot.id, "bot_name": bot.name,
                 })
         tasks = db.query(ScheduledTask).filter_by(owner_user_id=owner).order_by(ScheduledTask.id.desc())
-        return {"items": [_serialize(t, channels.get(t.my_channel_id)) for t in tasks], "channels": options}
+        # Both sources share this endpoint. A scheduling grant alone must not expose clone settings.
+        can_clone = owner_has_runtime_access(owner, "clone_tasks", db=db)
+        items = [_serialize(t, channels.get(t.my_channel_id)) for t in tasks if can_clone or not t.clone_config]
+        return {"items": items, "channels": options}
 
 
 def _editable_task(db, owner, task_id):
     task = db.query(ScheduledTask).filter_by(id=task_id, owner_user_id=owner).with_for_update().first()
-    if not task:
+    if not task or (task.clone_config and not owner_has_runtime_access(owner, "clone_tasks", db=db)):
         raise LookupError("未找到定时任务")
     if task.status == "sending":
         raise TaskBusy("任务正在发送，请稍后刷新再操作")
+    return task
+
+
+def _locked_task(db, owner, task_id, now=None):
+    lock_access_changes(db)
+    task = _editable_task(db, owner, task_id) if task_id is not None else ScheduledTask(owner_user_id=owner)
+    # Uploads and MP4 checks can outlast a plan change. Recheck before any write.
+    if not owner_has_runtime_access(owner, "scheduled_tasks", db=db, now=now):
+        raise TaskAccessChanged("定时任务权限已变更，请刷新后重试")
     return task
 
 
@@ -202,11 +226,59 @@ def _schedule(task, send_now, now):
     return next_run(task.schedule_date, task.send_time, task.repeat, now, task.interval_minutes)
 
 
-def save_task(owner, values, task_id=None, *, now=None):
+def get_task_video(owner, task_id):
+    with SessionLocal() as db:
+        task = db.query(ScheduledTask).filter_by(owner_user_id=owner, id=task_id).first()
+        if not task or task.video is None:
+            raise LookupError("未找到定时任务视频")
+        return video_path(owner, task.video), task.video["name"]
+
+
+def _discard_video(owner, video):
+    if video is not None:
+        try:
+            remove_video(owner, video)
+        except (OSError, ValueError):
+            # The DB may already have committed. Do not misreport a saved
+            # schedule as failed or return a storage path to the client.
+            logger.warning("定时任务视频清理失败，请核对存储 | owner_id=%s", owner)
+
+
+def save_task(owner, values, task_id=None, *, now=None, video_upload=None):
+    video = None
+    if video_upload is not None:
+        if values.get("remove_video"):
+            raise ValueError("不能同时上传和移除视频")
+        _validate(values, has_video=True)
+        # Keep parsing and copying uploads outside the SQLite writer lock.
+        # Check ownership again under the lock before publishing the new key.
+        with SessionLocal() as db:
+            if task_id is not None:
+                _editable_task(db, owner, task_id)
+            resolve_target(db, owner, values["my_channel_id"])
+        video = store_video(owner, *video_upload)
+    try:
+        result, retired = _save_task(owner, values, task_id, now, video)
+    except Exception:
+        _discard_video(owner, video)
+        raise
+    _discard_video(owner, retired)
+    return result
+
+
+def _save_task(owner, values, task_id, now, video):
     with SessionLocal.begin() as db:
-        lock_access_changes(db)
-        task = _editable_task(db, owner, task_id) if task_id is not None else ScheduledTask(owner_user_id=owner)
-        _validate(values)
+        task = _locked_task(db, owner, task_id, now)
+        if task_id is not None and bool(task.clone_config) != bool(values.get("clone")):
+            raise ValueError("已保存的任务不能切换内容来源，请新建任务")
+        if task_id is not None and "enabled" not in values:
+            values = dict(values, enabled=task.status == "pending")
+        retired = None
+        if video is not None or values.get("remove_video"):
+            retired, task.video = task.video, video
+        _validate(values, has_video=task.video is not None)
+        if task.video is not None and values["enabled"]:
+            video_path(owner, task.video)
         channel, _, target = resolve_target(db, owner, values["my_channel_id"])
         task.interval_minutes = values.get("interval_minutes")
         for key in ("my_channel_id", "content", "buttons", "repeat", "schedule_date", "send_time", "end_time"):
@@ -229,19 +301,20 @@ def save_task(owner, values, task_id=None, *, now=None):
         task.next_run_at = start if values["enabled"] else None
         db.add(task)
         db.flush()
-        return _serialize(task, channel)
+        return _serialize(task, channel), retired
 
 
 def set_enabled(owner, task_id, enabled, *, now=None):
     with SessionLocal.begin() as db:
-        lock_access_changes(db)
-        task = _editable_task(db, owner, task_id)
+        task = _locked_task(db, owner, task_id, now)
         if task.status not in {"pending", "paused"}:
             raise TaskBusy("本次任务已结束，请编辑并重新安排发送时间")
         if enabled and task.status == "paused":
             channel, _, _ = resolve_target(db, owner, task.my_channel_id, task.target_channel)
             if task.clone_config:
                 validate_clone(db, task, now)
+            if task.video is not None:
+                video_path(owner, task.video)
             task.next_run_at = _schedule(
                 task, task.clone_config and task.clone_config.get("send_now"), now or datetime.utcnow(),
             )
@@ -256,5 +329,7 @@ def set_enabled(owner, task_id, enabled, *, now=None):
 
 def delete_task(owner, task_id):
     with SessionLocal.begin() as db:
-        lock_access_changes(db)
-        db.delete(_editable_task(db, owner, task_id))
+        task = _locked_task(db, owner, task_id)
+        retired = task.video
+        db.delete(task)
+    _discard_video(owner, retired)

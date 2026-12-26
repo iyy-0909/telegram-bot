@@ -18,14 +18,14 @@
 <script setup>
 import { ref } from "vue"
 import { ElDialog, ElDrawer } from "element-plus"
-import { ArrowRight, Clock, CopyDocument, Document, Headset } from "@element-plus/icons-vue"
+import { ArrowRight, Clock, CopyDocument, Headset } from "@element-plus/icons-vue"
 
 const props = defineProps({
   tabs: { type: Array, required: true },
   create: { type: Function, required: true },
   mobile: Boolean,
 })
-const icons = { "single-clone": Document, clone: CopyDocument, rules: Headset, "scheduled-tasks": Clock }
+const icons = { "scheduled-tasks": Clock, clone: CopyDocument, rules: Headset }
 const visible = ref(false)
 const pending = ref("")
 const channel = ref(null)

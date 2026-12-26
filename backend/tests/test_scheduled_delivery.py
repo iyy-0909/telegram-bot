@@ -592,3 +592,59 @@ class ScheduledCloneTests(ScheduleFixture):
         await worker.dispatch_task(1, task, now=self.due)
         self.post.assert_called_once()
         self.assertIn("未收到回执", self.item()["last_error"])
+
+
+class ScheduledVideoDeliveryTests(ScheduleFixture):
+    def setUp(self):
+        super().setUp()
+        from bot import scheduled_video
+        self.enterContext(patch.object(scheduled_video, "ROOT", self.path.parent / "video"))
+        self.clip = scheduled_video.ROOT / "1" / ("d" * 32 + ".mp4")
+        self.clip.parent.mkdir(parents=True)
+        self.clip.write_bytes(b"video fixture")
+        self.button = {"text": "详情", "url": "https://example.org"}
+
+    def video_task(self):
+        task = self.create(content="<b>活动</b>", content_is_html=True, buttons=[self.button])
+        with self.Session.begin() as db:
+            db.get(ScheduledTask, task).video = {
+                "key": self.clip.stem, "name": "party.mp4", "size": self.clip.stat().st_size,
+            }
+        return task
+
+    async def test_two_workers_send_one_video_with_caption_and_button(self):
+        def inspect_upload(token, method, data, files):
+            self.assertEqual((current_tenant_user_id(), token, method), (1, "fake", "sendVideo"))
+            self.assertEqual(data, {
+                "chat_id": "-100123", "caption": "<b>活动</b>", "parse_mode": "HTML",
+                "reply_markup": json.dumps({"inline_keyboard": [[self.button]]}, ensure_ascii=False),
+            })
+            self.assertEqual(files["video"].read(), b"video fixture")
+            return {"ok": True, "result": {"message_id": 41}}
+
+        self.post.side_effect = inspect_upload
+        task = self.video_task()
+        await asyncio.gather(*(worker.dispatch_task(1, task, now=self.due) for _ in range(2)))
+        await worker.dispatch_task(1, task, now=self.due + self.day)
+        self.post.assert_called_once()
+        result = self.item()
+        self.assertEqual((result["status"], result["last_message_id"]), ("completed", 41))
+        self.assertIsNone(result["next_run_at"])
+
+    async def test_missing_attachment_never_sends_caption_alone(self):
+        task = self.video_task()
+        self.clip.unlink()
+        await worker.dispatch_task(1, task, now=self.due)
+        self.post.assert_not_called()
+        self.assertEqual(self.item()["status"], "failed")
+        self.assertIn("视频附件", self.item()["last_error"])
+
+    async def test_uncertain_video_response_no_resend(self):
+        self.post.side_effect = bot_sender.BotApiNetworkError("timeout")
+        task = self.video_task()
+        await worker.dispatch_task(1, task, now=self.due)
+        await worker.dispatch_task(1, task, now=self.due + self.day)
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[1], "sendVideo")
+        self.assertEqual(self.item()["last_error"], worker.UNCERTAIN)
+        self.assertEqual(self.item()["status"], "failed")

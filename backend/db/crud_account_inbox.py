@@ -169,17 +169,20 @@ def get_private_chat_list(account_id, owner_user_id=None):
             .order_by(AccountPrivatePeer.last_message_at.desc(), AccountPrivatePeer.id.desc())
             .all()
         )
+        latest = func.max(AccountPrivatePeer.last_message_at)
         totals = (
-            db.query(AccountPrivatePeer.account_id, func.sum(AccountPrivatePeer.unread_count))
+            db.query(AccountPrivatePeer.account_id, func.sum(AccountPrivatePeer.unread_count), latest)
             .join(Account, Account.id == AccountPrivatePeer.account_id)
             .filter(Account.owner_user_id == account.owner_user_id,
                     AccountPrivatePeer.owner_user_id == account.owner_user_id,
-                    Account.enabled.is_(True), AccountPrivatePeer.unread_count > 0)
+                    Account.enabled.is_(True))
             .group_by(AccountPrivatePeer.account_id)
+            .order_by(latest.desc(), AccountPrivatePeer.account_id.desc())
             .all()
         )
         return {"items": [peer_to_dict(peer) for peer in peers],
-                "unread_by_account": {key: int(total) for key, total in totals}}
+                "unread_by_account": {key: int(total) for key, total, _ in totals if (total or 0) > 0},
+                "latest_account_id": next((key for key, _, stamp in totals if stamp is not None), None)}
     finally:
         db.close()
 
