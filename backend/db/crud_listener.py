@@ -1,9 +1,12 @@
+import hashlib
 import json
 from datetime import datetime
 
+from db.ai_profiles import bind_task_provider
 from db.database import SessionLocal
 from db.channel_overview import delete_task_links, reconcile_task_links
-from db.models import ListenerTask, ListenerSentMessage
+from db.models import ListenerTask, ListenerSentMessage, ListenerSendEvent
+from db.crud_users import lock_access_changes
 from bot.channel_utils import channel_identifier_key, is_same_channel_identifier
 from db.crud_bot import normalize_target_channel
 from utils.redaction import redact_sensitive_text
@@ -135,8 +138,8 @@ def normalize_task_data(data):
         if key == "ai_prompt_mode" and value not in ("fixed", "auto", "routed"):
             value = default
 
-        if key == "ai_rewrite_provider" and value not in ("grok", "deepseek"):
-            value = "grok"
+        if key == "ai_rewrite_provider":
+            value = value.lower() or default
 
         if key == "bot_id":
             if value in ("", 0):
@@ -220,6 +223,8 @@ def create_listener_task(data: dict):
     db = SessionLocal()
 
     try:
+        data = dict(data)
+        bind_task_provider(db, data.get("owner_user_id"), data, creating=True)
         normalized = normalize_task_data(data)
         validate_listener_channel_separation(
             normalized.get("source_channel"),
@@ -236,19 +241,41 @@ def create_listener_task(data: dict):
         db.close()
 
 
+class ListenerEditConflict(ValueError):
+    pass
+
+
+def listener_edit_version(task):
+    # Receipt times and diagnostics change with every post, even during a normal edit.
+    values = {key: getattr(task, key, None) for key in DEFAULT_TASK_VALUES if key != "last_error"}
+    values["id"] = task.id
+    return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def update_listener_task(task_id: int, data: dict):
     db = SessionLocal()
 
     try:
+        lock_access_changes(db)
         task = (
             db.query(ListenerTask)
             .filter(ListenerTask.id == task_id)
+            .with_for_update()
             .first()
         )
 
         if not task:
             return None
 
+        expected = data.get("edit_version")
+        if (expected is not None and expected != listener_edit_version(task)) or (
+            expected is None and any(
+                key in data and data[key] != getattr(task, key) for key in ("enabled", "status")
+            )
+        ):
+            raise ListenerEditConflict("监听任务已变更，请刷新并核对最新启停状态后再保存")
+        data = dict(data)
+        bind_task_provider(db, task.owner_user_id, data, locked=True, previous=task.ai_rewrite_provider)
         normalized = normalize_task_data({
             **{key: getattr(task, key) for key in DEFAULT_TASK_VALUES},
             **data,
@@ -258,8 +285,18 @@ def update_listener_task(task_id: int, data: dict):
             normalized.get("target_channels"),
         )
 
+        if "source_channel" in data and not is_same_channel_identifier(
+            task.source_channel, normalized["source_channel"]
+        ):
+            if not normalized["source_channel"]:
+                raise ValueError("请输入源频道")
+            if (task.status == "running" or task.last_received_at or task.clone_task_id
+                    or db.query(ListenerSentMessage.id).filter_by(listener_task_id=task.id).first()
+                    or db.query(ListenerSendEvent.id).filter_by(task_id=task.id).first()):
+                raise ValueError("该监听任务正在运行、关联克隆或已有历史，切换源频道请新建任务")
         for key, value in normalized.items():
-            setattr(task, key, value)
+            if key in data:
+                setattr(task, key, value)
 
         task.updated_at = datetime.utcnow()
         reconcile_task_links(db, "listener", task)
@@ -294,36 +331,19 @@ def delete_listener_task(task_id: int):
         db.close()
 
 
-def delete_listener_tasks_by_clone_task_id(clone_task_id: int):
-    db = SessionLocal()
-
-    try:
-        task_ids = [
-            row.id
-            for row in db.query(ListenerTask.id)
-            .filter(ListenerTask.clone_task_id == clone_task_id)
-            .all()
-        ]
-
-        if task_ids:
-            for task_id in task_ids:
-                task = db.query(ListenerTask).filter(ListenerTask.id == task_id).first()
-                if task:
-                    delete_task_links(db, "listener", task_id, task.owner_user_id)
-            db.query(ListenerSentMessage).filter(
-                ListenerSentMessage.listener_task_id.in_(task_ids)
-            ).delete(synchronize_session=False)
-
-        count = (
-            db.query(ListenerTask)
-            .filter(ListenerTask.clone_task_id == clone_task_id)
-            .delete(synchronize_session=False)
-        )
-
-        db.commit()
-        return count
-    finally:
-        db.close()
+def delete_listener_tasks_by_clone_task_id(db, clone_task_id: int, owner_user_id: int):
+    """由调用方在同一事务内先核对克隆回执，再清理关联任务。"""
+    tasks = db.query(ListenerTask).filter_by(clone_task_id=clone_task_id, owner_user_id=owner_user_id)
+    task_ids = [row.id for row in tasks.with_entities(ListenerTask.id)]
+    if not task_ids:
+        return 0
+    for task_id in task_ids:
+        delete_task_links(db, "listener", task_id, owner_user_id)
+    db.query(ListenerSentMessage).filter(
+        ListenerSentMessage.owner_user_id == owner_user_id,
+        ListenerSentMessage.listener_task_id.in_(task_ids),
+    ).delete(synchronize_session=False)
+    return tasks.delete(synchronize_session=False)
 
 
 def listener_route(task):
@@ -378,7 +398,7 @@ def sync_clone_task_to_listener_tasks(clone_task, previous=None):
     db = SessionLocal()
 
     try:
-        listener_requested = bool(getattr(clone_task, "enable_listener", False))
+        listener_requested = bool(getattr(clone_task, "enabled", True) and getattr(clone_task, "enable_listener", False))
         clone_status = str(getattr(clone_task, "status", "") or "").strip().lower()
         linked_query = db.query(ListenerTask).filter(
             ListenerTask.clone_task_id == clone_task.id,

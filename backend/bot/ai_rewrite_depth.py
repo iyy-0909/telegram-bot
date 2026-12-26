@@ -7,7 +7,7 @@ import unicodedata
 from bot.ai_rewrite_protection import protected_fragments, validate_protected_details
 
 
-def grok_ratio_directive(ratio):
+def grok_ratio_directive(ratio, *, label="Grok "):
     if ratio == 0:
         instruction = "仅排版。原文措辞、标点、信息顺序不变，只整理换行、空行、加粗和装饰表情，不新增栏目文字。"
     elif ratio <= 20:
@@ -22,7 +22,7 @@ def grok_ratio_directive(ratio):
         instruction = "保留事实重新创作。从原文事实、语气和观点重新构思行文，用全新的开篇表达、句式和篇章结构讲清同一件事。不能增加新的事实或情节。"
     if ratio > 40:
         instruction += "有可改写的叙述时，单靠加粗、换行、表情、调换栏目或零星替词不合格。纯固定信息无需凑改动。"
-    return (f"【Grok 改写比例：{ratio}%】{instruction}\n"
+    return (f"【{label}改写比例：{ratio}%】{instruction}\n"
             "比例只控制可改写文字的表达力度，不要求按字数替换。若旧模板要求仅做排版或指定其他强度，以本次比例为准。"
             "任何强度均逐字保留受保护片段、敏感原词、价格、完整地址与联系方式，保留条件、归属和事实关系。"
             "原始立场、人物、事件顺序和信息量不变。不要编造新卖点、删改信息或添加原文没有的评价。")

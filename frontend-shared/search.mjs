@@ -21,6 +21,7 @@ const labels = {
   pending: '待处理 待审核', reviewing: '审核中', running: '运行中', stopped: '已停止', blocked: '已拉黑',
   unknown: '未知', idle: '空闲', paused: '已暂停', done: '已完成', success: '成功',
   failed: '失败', empty: '空内容', filtered: '过滤', deduped: '去重', waiting: '等待中',
+  unconfirmed: '待核对',
   rate_limited: '限流等待', retrying: '重试中', sending: '发送中', cancelled: '已取消',
   skipped: '已跳过', prepared: '准备', received: '收到', account_error: '账号异常',
   bot_error: 'Bot 异常', permission_error: '权限异常', queued: '排队中', submitting: '提交中 添加中',

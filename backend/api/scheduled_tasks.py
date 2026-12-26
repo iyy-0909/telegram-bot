@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -10,6 +10,8 @@ from db.scheduled_clone_config import SingleClone
 
 
 router = APIRouter(prefix="/api/scheduled-tasks", tags=["定时任务"])
+Version = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+RequestId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
 class LinkButton(BaseModel):
@@ -33,18 +35,39 @@ class Schedule(BaseModel):
     end_time: str | None = None
     buttons: list[LinkButton] = Field(default_factory=list)
     enabled: bool = True
+    target_bindings: list[Version] = Field(default_factory=list)
+    bot_binding: Version | None = None
+    request_id: RequestId | None = None
 
-    def save_values(self, task_id=None):
-        values = self.model_dump()
-        if task_id is not None and "enabled" not in self.model_fields_set:
-            # Only creation should default to enabled. Read the current state under the write lock.
-            del values["enabled"]
+    def save_values(self, *, partial=False):
+        values = self.model_dump(include=self.model_fields_set if partial else None)
+        # Resolve missing choices under the save lock, without changing the
+        # provider on an existing task when an older client omits the field.
+        if self.clone and "ai_rewrite_provider" not in self.clone.model_fields_set:
+            values["clone"].pop("ai_rewrite_provider", None)
         return values
+
+
+class EditSchedule(Schedule):
+    my_channel_id: int | None = Field(default=None, gt=0)
+    repeat: Literal["once", "daily", "interval"] | None = None
+    revision: Version | None = None
+
+    def changes(self):
+        # Preserve the full validated defaults of a supplied clone configuration.
+        # Only omitted top-level fields are inherited from the locked task.
+        return self.save_values(partial=True)
+
+
+class Receipt(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_id: RequestId
 
 
 class Toggle(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     enabled: bool
+    revision: Version | None = None
 
 
 def _call(action, *args, **kwargs):
@@ -55,6 +78,8 @@ def _call(action, *args, **kwargs):
         return action(owner, *args, **kwargs)
     except store.TaskAccessChanged as exc:
         raise HTTPException(403, str(exc)) from exc
+    except store.TaskConflict as exc:
+        raise HTTPException(409, str(exc), headers={"X-Schedule-Conflict": exc.kind}) from exc
     except store.TaskBusy as exc:
         raise HTTPException(409, str(exc)) from exc
     except LookupError as exc:
@@ -75,16 +100,22 @@ def clone_options():
 
 @router.post("")
 def create_task(data: Schedule):
-    return {"item": _call(store.save_task, data.model_dump())}
+    return {"item": _call(store.save_task, data.save_values())}
+
+
+@router.post("/receipt")
+def receipt(data: Receipt):
+    return {"item": _call(store.request_receipt, data.request_id)}
 
 
 def _save_with_video(payload, video, task_id=None):
     try:
-        data = Schedule.model_validate_json(payload)
+        values = (Schedule.model_validate_json(payload).save_values() if task_id is None
+                  else EditSchedule.model_validate_json(payload).changes())
     except ValidationError:
         raise HTTPException(422, "请检查定时任务信息和视频附件") from None
     return {"item": _call(
-        store.save_task, data.save_values(task_id), task_id,
+        store.save_task, values, task_id,
         video_upload=(video.file, video.filename or ""),
     )}
 
@@ -109,13 +140,13 @@ def preview_video(task_id: int):
 
 
 @router.put("/{task_id}")
-def update_task(task_id: int, data: Schedule):
-    return {"item": _call(store.save_task, data.save_values(task_id), task_id)}
+def update_task(task_id: int, data: EditSchedule):
+    return {"item": _call(store.save_task, data.changes(), task_id)}
 
 
 @router.patch("/{task_id}/enabled")
 def toggle_task(task_id: int, data: Toggle):
-    return {"item": _call(store.set_enabled, task_id, data.enabled)}
+    return {"item": _call(store.set_enabled, task_id, data.enabled, expected=data.revision or "")}
 
 
 @router.delete("/{task_id}")

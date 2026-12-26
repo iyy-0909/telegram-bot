@@ -1,25 +1,13 @@
 <template>
-  <el-card class="rule-section" :class="{ 'rule-section--compact': compact }">
-    <template #header>
-      <div class="section-header">
-        <div>
-          <div class="section-title">{{ title }}</div>
-          <div class="section-subtitle">{{ subtitle }}</div>
-        </div>
-        <div class="section-actions">
-          <el-input
-            v-model="keyword"
-            clearable
-            :prefix-icon="Search"
-            placeholder="搜索名称 / 内容 / ID / 状态"
-            :aria-label="`搜索${title}`"
-          />
-          <request-button type="primary" :icon="Plus" @click="emit('add', activeType)">
-            新增
-          </request-button>
-        </div>
-      </div>
-    </template>
+  <section class="rule-section" :class="{ 'rule-section--compact': compact }" :aria-label="title">
+    <div class="section-header">
+      <span class="section-subtitle">{{ subtitle }}</span>
+      <request-button type="primary" :icon="Plus" :aria-label="'新增' + title" @click="emit('add', activeType)">
+        新增
+      </request-button>
+    </div>
+    <ConfigFilters v-model="keyword" v-model:status="status" :label="'搜索' + title"
+      placeholder="搜索名称、内容或 ID" :count="visibleRules.length" :total="typeRules.length" />
 
     <el-tabs v-if="types.length > 1" v-model="activeType" class="type-tabs">
       <el-tab-pane
@@ -49,13 +37,12 @@
             />
           </div>
           <div class="compact-rule-actions">
-            <request-button size="small" :icon="EditPen" @click="emit('edit', row)">
+            <request-button text type="primary" :icon="EditPen" @click="emit('edit', row)">
               编辑
             </request-button>
             <request-button
-              size="small"
+              text
               type="danger"
-              plain
               :icon="Delete"
               @click="emit('delete', row.id)"
             >
@@ -64,27 +51,25 @@
           </div>
         </article>
       </div>
-      <el-empty v-else :image-size="58" :description="keyword.trim() ? '没有匹配的配置，请调整或清空搜索。' : `暂无${typeMeta(activeType).label}配置，请点击新增创建。`" />
+      <el-empty v-else :image-size="58" :description="keyword.trim() || status ? '没有匹配的配置，请调整或重置筛选。' : `暂无${typeMeta(activeType).label}配置，请点击新增创建。`" />
     </div>
 
     <el-table
       v-if="!compact"
       :data="visibleRules"
       v-loading="loading"
-      border
-      stripe
       row-key="id"
       max-height="492"
-      class="desktop-rule-table"
-      :empty-text="keyword.trim() ? '没有匹配的配置，请调整或清空搜索。' : `暂无${typeMeta(activeType).label}配置，请点击新增创建。`"
+      class="desktop-rule-table desk-table"
+      :empty-text="keyword.trim() || status ? '没有匹配的配置，请调整或重置筛选。' : `暂无${typeMeta(activeType).label}配置，请点击新增创建。`"
     >
-      <el-table-column prop="name" label="配置名称" min-width="220" show-overflow-tooltip />
+      <el-table-column prop="name" label="配置名称" min-width="172" show-overflow-tooltip />
       <el-table-column v-if="types.length > 1" label="类型" width="82" align="center">
         <template #default="{ row }">
           <el-tag :type="typeMeta(row.type).tagType" size="small">{{ typeMeta(row.type).label }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="内容" min-width="420" show-overflow-tooltip>
+      <el-table-column label="内容" min-width="230" show-overflow-tooltip>
         <template #default="{ row }">{{ ruleSummary(row) }}</template>
       </el-table-column>
       <el-table-column label="启用" width="72" align="center">
@@ -96,16 +81,15 @@
           />
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="176" align="center">
+      <el-table-column label="操作" width="148" align="center">
         <template #default="{ row }">
           <div class="row-actions">
-            <request-button size="small" :icon="EditPen" @click="emit('edit', row)">
+            <request-button text type="primary" :icon="EditPen" @click="emit('edit', row)">
               编辑
             </request-button>
             <request-button
-              size="small"
+              text
               type="danger"
-              plain
               :icon="Delete"
               @click="emit('delete', row.id)"
             >
@@ -115,7 +99,7 @@
         </template>
       </el-table-column>
     </el-table>
-  </el-card>
+  </section>
 </template>
 
 <script setup>
@@ -123,7 +107,8 @@ import { linkSummary } from "../../../frontend-shared/linkRules.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, ref, watch } from "vue"
-import { Delete, EditPen, Plus, Search } from "@element-plus/icons-vue"
+import ConfigFilters from "./ConfigFilters.vue"
+import { Delete, EditPen, Plus } from "@element-plus/icons-vue"
 import { CONTENT_RULE_TYPE_META } from "../config/contentRuleSections"
 import { matchesRow } from "../utils/search"
 
@@ -142,6 +127,7 @@ const rawEmit = defineEmits(["add", "edit", "delete", "toggle"])
 const emit = useRequestEmit(rawEmit, props)
 const activeType = ref(props.types[0] || "")
 const keyword = ref("")
+const status = ref("")
 
 watch(
   () => props.types,
@@ -151,9 +137,10 @@ watch(
   { deep: true },
 )
 
+const typeRules = computed(() => props.rules.filter(rule => rule.type === activeType.value))
 const visibleRules = computed(() => {
-  return props.rules.filter((rule) => {
-    if (rule.type !== activeType.value) return false
+  return typeRules.value.filter((rule) => {
+    if (status.value && Boolean(rule.enabled) !== (status.value === "enabled")) return false
     return matchesRow(rule, keyword.value, "templates", [ruleSummary(rule)])
   })
 })
@@ -205,19 +192,18 @@ function stripHtml(value) {
 </script>
 
 <style scoped>
-.rule-section { min-width: 0; border-radius: 8px; }
-.section-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.section-header > div:first-child { min-width: 0; }
-.section-title { color: var(--el-text-color-primary); font-size: 16px; font-weight: 600; }
-.section-subtitle { margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.45; }
-.section-actions {
-  display: grid;
-  width: min(100%, 380px);
-  flex: 0 0 auto;
-  grid-template-columns: minmax(220px, 1fr) auto;
-  gap: 10px;
+.rule-section { min-width: 0; }
+.section-header {
+  padding: 14px var(--desk-gutter) 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
-.type-tabs { margin-top: -8px; }
+.section-header .el-button { min-height: var(--desk-height); }
+.section-subtitle { color: var(--desk-muted); font-size: 13px; line-height: 1.5; }
+.type-tabs { padding-inline: var(--desk-gutter); }
+.compact-rule-list { padding: 0 var(--desk-gutter); }
 .row-actions {
   display: flex;
   align-items: center;
@@ -225,7 +211,7 @@ function stripHtml(value) {
   gap: 8px;
   white-space: nowrap;
 }
-.row-actions .el-button { margin-left: 0; }
+.row-actions .el-button { margin: 0; padding-inline: 5px; }
 .compact-rule-list {
   min-width: 0;
   max-height: 492px;
@@ -248,15 +234,7 @@ function stripHtml(value) {
 .compact-rule-actions .el-button { margin-left: 0; }
 :deep(.el-table .cell) { white-space: nowrap; }
 
-@media (max-width: 900px) {
-  .section-header { align-items: stretch; flex-direction: column; }
-  .section-actions {
-    width: 100%;
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-}
-
-@media (max-width: 640px) {
+@media (max-width: 780px), (min-width: 901px) and (max-width: 1040px) {
   .desktop-rule-table { display: none; }
   .compact-rule-list--mobile { display: block; }
 }

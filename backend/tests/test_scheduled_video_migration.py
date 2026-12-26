@@ -21,6 +21,8 @@ class ScheduledVideoMigrationTests(unittest.TestCase):
         self.enterContext(patch.object(init_db, "ensure_defaults"))
         Base.metadata.create_all(self.engine)
         with self.engine.begin() as conn:
+            conn.exec_driver_sql("DROP TABLE scheduled_requests")
+            conn.exec_driver_sql("ALTER TABLE scheduled_tasks DROP COLUMN delivery_binding")
             conn.exec_driver_sql("ALTER TABLE scheduled_tasks DROP COLUMN video")
             conn.exec_driver_sql(
                 "INSERT INTO scheduled_tasks(id,owner_user_id,my_channel_id,target_channel,content,buttons,"
@@ -34,6 +36,8 @@ class ScheduledVideoMigrationTests(unittest.TestCase):
         init_db.init_db()
         init_db.init_db()
         with self.engine.connect() as conn:
+            self.assertEqual(conn.exec_driver_sql("SELECT count(*) FROM scheduled_requests").scalar(), 0)
+            self.assertEqual(conn.exec_driver_sql("SELECT count(delivery_binding) FROM scheduled_tasks").scalar(), 0)
             self.assertEqual(conn.exec_driver_sql(
                 "SELECT id,content,clone_config,status,video FROM scheduled_tasks ORDER BY id"
             ).all(), [
@@ -46,9 +50,12 @@ class ScheduledVideoMigrationTests(unittest.TestCase):
             self.assertEqual(restored.execute("PRAGMA integrity_check").fetchone(), ("ok",))
             self.assertEqual(restored.execute("SELECT count(*) FROM scheduled_tasks").fetchone(), (2,))
             self.assertNotIn("video", [col[1] for col in restored.execute("PRAGMA table_info(scheduled_tasks)")])
+            self.assertNotIn("delivery_binding", [col[1] for col in restored.execute("PRAGMA table_info(scheduled_tasks)")])
+            self.assertFalse(restored.execute("PRAGMA table_info(scheduled_requests)").fetchall())
 
     def test_failed_backup_stops_before_adding_column(self):
         with patch.object(init_db, "backup_database_if_needed", side_effect=RuntimeError("backup failed")):
             with self.assertRaisesRegex(RuntimeError, "backup failed"):
                 init_db.init_db()
         self.assertNotIn("video", [col["name"] for col in inspect(self.engine).get_columns("scheduled_tasks")])
+        self.assertFalse(inspect(self.engine).has_table("scheduled_requests"))

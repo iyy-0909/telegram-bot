@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from sqlalchemy import func
 
 from auth.tenant import current_tenant_user_id
@@ -6,6 +6,7 @@ from db.database import SessionLocal
 from db.models import Account, AccountPrivateMessage, AccountPrivatePeer
 
 PRIVATE_HISTORY_LIMIT = 50
+LIVE_HISTORY_WINDOW = timedelta(seconds=60)
 
 
 def private_history_limit(value):
@@ -22,6 +23,12 @@ def _naive_datetime(value):
         return datetime.utcnow()
     if getattr(value, "tzinfo", None) is not None:
         return value.astimezone().replace(tzinfo=None)
+    return value
+
+
+def _utc_stamp(value):
+    if value and value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
     return value
 
 
@@ -110,16 +117,27 @@ def _merge_private_messages(db, account, telegram_user_id, rows, *, profile=None
         mid = row["telegram_message_id"]
         message = existing.get(mid)
         created = message is None
+        revision = _utc_stamp(row.get("telegram_edited_at"))
         if created:
             message = model(owner_user_id=account.owner_user_id, account_id=account.id, peer_id=peer.id,
-                            telegram_user_id=telegram_user_id, telegram_message_id=mid)
+                            telegram_user_id=telegram_user_id, telegram_message_id=mid,
+                            live_received=count_incoming)
             db.add(message)
             existing[mid] = message
             if count_incoming and row["direction"] == "incoming":
                 peer.unread_count = (peer.unread_count or 0) + 1
+        elif message.peer_id != peer.id or message.telegram_user_id != telegram_user_id:
+            raise ValueError("私信消息与会话不匹配")
+        elif message.ai_excluded or (message.telegram_edited_at and
+                                     (not revision or revision < message.telegram_edited_at)):
+            # Do not roll a received edit back with an older dialog snapshot.
+            results.append((message, False))
+            continue
         for field, value in row.items():
             if field == "sent_at":
                 message.sent_at = _naive_datetime(value)
+            elif field == "telegram_edited_at":
+                message.telegram_edited_at = revision
             elif field.startswith("media_") and (value is None or value == "" or
                                                    (field == "media_path" and message.media_path)):
                 continue
@@ -144,6 +162,74 @@ def merge_private_history(account, peer, rows, unread_count=None):
         _merge_private_messages(db, account, peer.id, rows, profile=profile, unread_count=unread_count)
 
 
+def edit_private_message(account, telegram_user_id, telegram_message_id, *, direction, text, media, edited_at):
+    """Apply an edit only to an existing message in the exact private dialog."""
+    revision = _utc_stamp(edited_at) or datetime.utcnow()
+    remote = str(telegram_user_id)
+    model = AccountPrivateMessage
+    with SessionLocal.begin() as db:
+        peer = db.query(AccountPrivatePeer).filter_by(
+            owner_user_id=account.owner_user_id, account_id=account.id, telegram_user_id=remote,
+        ).first()
+        if peer is None:
+            return None
+        message = db.query(model).filter_by(
+            owner_user_id=account.owner_user_id, account_id=account.id, peer_id=peer.id, telegram_user_id=remote,
+            telegram_message_id=telegram_message_id, direction=direction,
+        ).first()
+        if (message is None or message.ai_excluded
+                or (message.telegram_edited_at and revision < message.telegram_edited_at)):
+            return None
+        message.telegram_edited_at = revision
+        changed = message.text != text
+        message.text = text
+        if media and any(getattr(message, key) != value for key, value in media.items()):
+            for field, value in media.items():
+                setattr(message, field, value)
+            message.media_path = ""
+            changed = True
+        if not changed:
+            return None
+        newer = db.query(model.id).filter_by(
+            owner_user_id=account.owner_user_id, account_id=account.id, peer_id=peer.id,
+        ).filter(model.telegram_message_id > telegram_message_id).first()
+        if not newer:
+            peer.last_message_text = text
+        return peer.id
+
+
+def exclude_private_messages(account, message_ids):
+    """Non-channel Telegram IDs are account-wide. Keep the local transcript intact."""
+    ids = sorted({mid for mid in message_ids if isinstance(mid, int) and mid > 0})
+    model = AccountPrivateMessage
+    changed = set()
+    with SessionLocal.begin() as db:
+        for index in range(0, len(ids), 400):
+            messages = db.query(model).filter_by(
+                owner_user_id=account.owner_user_id, account_id=account.id,
+            ).filter(model.telegram_message_id.in_(ids[index:index + 400]), model.ai_excluded.is_not(True))
+            peers = messages.with_entities(model.peer_id).distinct().all()
+            if peers:
+                messages.update({"ai_excluded": True}, synchronize_session=False)
+                changed.update(peer_id for peer_id, in peers)
+    return changed
+
+
+def _claim_history_delivery(db, message, sent_at):
+    # NULL identifies pre-upgrade rows. Only a history-only row may transition
+    # to a live delivery, once, without incrementing the dialog unread count.
+    if message.live_received is not False or message.ai_excluded:
+        return False
+    model = AccountPrivateMessage
+    claimed = db.query(model).filter_by(
+        owner_user_id=message.owner_user_id, account_id=message.account_id, peer_id=message.peer_id,
+        id=message.id, direction="incoming", live_received=False,
+    ).filter(model.ai_excluded.is_not(True)).update({"live_received": True}, synchronize_session=False)
+    now = datetime.utcnow()
+    return bool(claimed and all(stamp and abs(now - stamp) <= LIVE_HISTORY_WINDOW
+                                for stamp in (message.created_at, _utc_stamp(sent_at))))
+
+
 def upsert_private_message(*, account, telegram_user_id, telegram_message_id, text="", direction="incoming",
                            sender_name="", username="", first_name="", last_name="", sent_at=None,
                            **media):
@@ -154,7 +240,10 @@ def upsert_private_message(*, account, telegram_user_id, telegram_message_id, te
             db, account, telegram_user_id, [row], count_incoming=True,
             profile=dict(username=username, first_name=first_name, last_name=last_name),
         )
-        return {**message_to_dict(message), "created": created}
+        saved = {**message_to_dict(message), "created": created}
+        if direction == "incoming":
+            saved["first_live"] = created or _claim_history_delivery(db, message, sent_at)
+        return saved
 
 
 def get_private_chat_list(account_id, owner_user_id=None):
@@ -273,10 +362,10 @@ def read_reply_history(account, peer_id):
     """Read only fields needed for an AI draft, without changing unread state."""
     with SessionLocal() as db:
         message = AccountPrivateMessage
-        return db.query(message.direction, message.sent_at, message.text,
+        return db.query(message.id, message.telegram_message_id, message.direction, message.sent_at, message.text,
                         message.media_type, message.media_name).filter_by(
             owner_user_id=account.owner_user_id, account_id=account.id, peer_id=peer_id,
-        ).order_by(message.telegram_message_id, message.id).all()
+        ).filter(message.ai_excluded.is_not(True)).order_by(message.telegram_message_id, message.id).all()
 
 
 def get_private_message(account_id, peer_id, message_id, owner_user_id=None):
@@ -300,12 +389,16 @@ def get_private_message(account_id, peer_id, message_id, owner_user_id=None):
         db.close()
 
 
-def cache_private_media_path(account, message_id, path):
+def cache_private_media_path(account, message_id, path, *, expected=None):
     with SessionLocal.begin() as db:
-        row = db.query(AccountPrivateMessage).filter_by(
+        query = db.query(AccountPrivateMessage).filter_by(
             owner_user_id=account.owner_user_id, account_id=account.id, id=message_id,
-        ).one()
-        if not row.media_path:
-            row.media_path = path
-        return row.media_path
+        )
+        if expected:
+            query = query.filter_by(peer_id=expected["peer_id"], telegram_user_id=expected["telegram_user_id"],
+                                    telegram_message_id=expected["telegram_message_id"])
+        # Publish only a finished file. Concurrent requests share the first successful write.
+        field = AccountPrivateMessage.media_path
+        query.filter(field.is_(None) | (field == "")).update({field: path}, synchronize_session=False)
+        return query.with_entities(field).scalar() or ""
 

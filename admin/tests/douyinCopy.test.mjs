@@ -1,12 +1,72 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  audioTrack, captionMetadata, deliveryPayload, draftLengthHint, materialIssue, readDouyinSource, shareLink, sampleTimes, readableError,
+  audioTrack, captionMetadata, deliveryPayload, douyinModel, downloadDouyinVideo, draftLengthHint, initialDouyinProvider,
+  materialIssue, readDouyinSource, shareLink, sampleTimes, readableError,
 } from "../../frontend-shared/douyinCopy.mjs"
 import { aiPromptApi } from "../../frontend-shared/aiPromptApi.mjs"
+import { readReceipts, receiptTracker } from "../../frontend-shared/douyinReceipts.mjs"
 
 const short = "https://v.douyin.com/Ab-89/"
 const video = new File(["mp4\0视频"], "douyin.mp4", { type: "video/mp4" })
+
+test("抖音配文选择已配置的默认供应商，视觉模型与后端一致", () => {
+  const profiles = [
+    { id: "grok", name: "Grok", configured: false },
+    { id: "deepseek", name: "DeepSeek", kind: "deepseek", configured: true, model: "text-only" },
+    { id: "openai", kind: "openai", configured: true, model: "gpt-5.4-mini" },
+    { id: "custom_draft", kind: "compatible", configured: true, model: "vision-1" },
+  ]
+  for (const item of profiles.slice(1)) assert.equal(initialDouyinProvider(profiles, item.id), item.id)
+  assert.equal(initialDouyinProvider(profiles, "grok"), "deepseek")
+  assert.equal(initialDouyinProvider(profiles.slice(0, 1), "grok"), "")
+  assert.equal(initialDouyinProvider([], "deepseek"), "")
+  assert.equal(douyinModel(profiles[1]), "deepseek-flash")
+  assert.equal(douyinModel(profiles[2]), "gpt-5.4-mini")
+  assert.equal(douyinModel(profiles[3]), "vision-1")
+})
+
+test("切换供应商只提交模型标识和素材，设置读取不附带密钥", async () => {
+  const calls = []
+  const api = aiPromptApi({
+    get: (...args) => calls.push(["get", ...args]),
+    post: (...args) => calls.push(["post", ...args]),
+  }, "/base")
+  const signal = new AbortController().signal
+  await api.getDouyinSettings(signal)
+  assert.deepEqual(calls.shift(), ["get", "/base/api/settings/ai", { signal }])
+  for (const provider of ["openai", "custom_draft", "grok"]) {
+    await api.writeDouyinCopy(["image"], signal, "语音", "补充", { title: "作品标题" }, provider)
+    const [method, url, body, options] = calls.shift()
+    assert.equal(method, "post")
+    assert.equal(url, "/base/api/ai/douyin/caption")
+    assert.deepEqual(body, { sheets: ["image"], transcript: "语音", notes: "补充", title: "作品标题", provider })
+    assert.equal(options.signal, signal)
+  }
+})
+
+test("单独下载保存原视频，不请求付费模型或发布，释放链接", async t => {
+  const calls = []
+  const api = aiPromptApi({ post: (url) => { calls.push(url); return { data: video } } })
+  const source = await readDouyinSource(api, short, new AbortController().signal)
+  const link = { clicked: 0, removed: 0, click() { ++this.clicked }, remove() { ++this.removed } }
+  const original = globalThis.document
+  globalThis.document = { createElement(tag) { assert.equal(tag, "a"); return link },
+    body: { appendChild(node) { assert.equal(node, link) } } }
+  t.after(() => { if (original) globalThis.document = original; else delete globalThis.document })
+  t.mock.method(URL, "createObjectURL", file => { assert.equal(file, video); return "blob:local" })
+  const revoke = t.mock.method(URL, "revokeObjectURL", () => {})
+  const timer = t.mock.method(globalThis, "setTimeout", () => 1)
+  downloadDouyinVideo(source.video)
+  assert.deepEqual(calls, ["/api/ai/douyin/source?metadata=true"])
+  assert.equal(link.href, "blob:local")
+  assert.match(link.download, /\.mp4$/)
+  assert.equal(link.clicked, 1)
+  assert.equal(link.removed, 1)
+  assert.equal(revoke.mock.callCount(), 0)
+  timer.mock.calls[0].arguments[0]()
+  assert.deepEqual(revoke.mock.calls[0].arguments, ["blob:local"])
+})
 
 test("生成素材以 Unicode 计数，长稿发送提示与 Telegram 的 UTF-16 限制一致", () => {
   assert.equal(materialIssue(video, "字".repeat(8000), "🌟".repeat(500)), "")
@@ -149,6 +209,58 @@ test("only video mode attaches the original MP4 and caption limits use UTF16", a
   assert.equal(JSON.parse(calls[1][1].get("payload")).text, "正文")
   await api.douyinReceipt(id)
   assert.equal(calls[2][0], "/api/ai/douyin/receipt")
+})
+
+test("断线后按后台用户找回原确认，查询不重发、不存文案和目标", async () => {
+  const saved = new Map()
+  const tab = { getItem: k => saved.get(k), setItem: (k,v) => saved.set(k,v), removeItem: k => saved.delete(k) }
+  const owner = "a".repeat(64)
+  const other = "b".repeat(64)
+  const id = receiptTracker(owner, tab).begin()
+  assert.match(id, /^[a-f0-9]{32}$/)
+  assert.deepEqual([...saved.values()], [id])
+  assert.equal(receiptTracker(other, tab).pending(), "")
+  const calls = []
+  let scope = other
+  const api = aiPromptApi({
+    get: url => {
+      assert.equal(url, "/api/ai/douyin/receipts")
+      return { data: { request_scope: scope, items: [] } }
+    },
+    post: (url, body) => {
+      assert.equal(url, "/api/ai/douyin/receipt")
+      calls.push(body)
+      return { data: { status: "sent", message_id: 51 } }
+    },
+  })
+  assert.equal((await readReceipts(api, tab)).items.length, 0)
+  assert.equal(calls.length, 0)
+  scope = owner
+  const { tracker, items, recovered } = await readReceipts(api, tab)
+  assert.equal(recovered, id)
+  assert.deepEqual(calls, [{ request_id: id }])
+  assert.equal(items[0].message_id, 51)
+  assert.equal(items[0].request_id, id)
+  assert.throws(() => tracker.begin(), /先查询/)
+  tracker.clear(id)
+  const next = tracker.begin()
+  tracker.clear(id)
+  assert.notEqual(next, id)
+  assert.equal(tracker.pending(), next)
+})
+
+test("回执查询失败、存储不可用时保留原确认，不发起替代请求", async () => {
+  let pending = "e".repeat(32)
+  const tab = { getItem: () => pending, setItem: () => { throw Error() } }
+  const scope = "d".repeat(64)
+  await assert.rejects(readReceipts({
+    douyinReceipts: () => ({ data: { request_scope: scope, items: [] } }),
+    douyinReceipt: () => { throw Error("offline") },
+  }, tab), /offline/)
+  assert.throws(() => receiptTracker(scope, tab).begin(), /先查询/)
+  pending = ""
+  assert.throws(() => receiptTracker(scope, tab).begin(), /无法保存/)
+  assert.throws(() => receiptTracker("", tab), /身份未确认/)
 })
 
 test("voice extraction mixes to one 16 kHz channel and skips silence", async () => {

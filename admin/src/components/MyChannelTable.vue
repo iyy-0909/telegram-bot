@@ -1,9 +1,16 @@
 <template>
   <div ref="listTop" class="page">
     <ManagedChannelSyncDialog ref="managedSync" v-model:visible="managedSyncVisible" :request-actions="{ changed: refreshManagedChannels }" />
+    <header class="channel-heading">
+      <h1>频道管理</h1>
+      <div v-if="currentTab === 'targets'" class="channel-operations">
+        <request-button :icon="Switch" @click="openManagedSync">同步账号频道</request-button>
+        <request-button type="primary" :icon="Plus" @click="openCreate">新增频道</request-button>
+      </div>
+    </header>
     <el-tabs v-model="currentTab" class="channel-tabs">
-      <el-tab-pane v-for="tab in channelTabs" :key="tab.name" :name="tab.name" :label="tab.label">
-        <div v-if="currentTab === tab.name" class="channel-tools">
+      <el-tab-pane v-for="tab in channelTabs" :key="tab.name" :name="tab.name" :label="tab.label" class="channel-list-pane">
+        <div v-if="currentTab === tab.name" class="channel-tools" role="search" aria-label="频道筛选">
           <div class="channel-query">
             <el-input
               v-model="filters.keyword"
@@ -22,19 +29,10 @@
             <el-button v-if="filterCount || filters.keyword" link type="primary" @click="resetFilters">重置筛选</el-button>
           </div>
           <div class="channel-operations">
-            <request-button @click="refreshManagedChannels">
-              <el-icon><Refresh /></el-icon>
-              刷新
-            </request-button>
-            <request-button v-if="!disabledTab" :disabled="loading || !filteredChannels.length" @click="batchCheck">
-              <el-icon><Connection /></el-icon>
+            <request-button v-if="!disabledTab" :icon="Connection" :disabled="loading || !filteredChannels.length" @click="batchCheck">
               检测本页 ({{ filteredChannels.length }})
             </request-button>
-            <request-button v-if="!disabledTab" @click="openManagedSync">同步账号频道</request-button>
-            <request-button v-if="!disabledTab" type="primary" @click="openCreate">
-              <el-icon><Plus /></el-icon>
-              新增频道
-            </request-button>
+            <request-button :icon="Refresh" aria-label="刷新" :disabled="loading" @click="refreshManagedChannels">刷新</request-button>
           </div>
           <div v-show="showFilters" :id="'channel-filters-' + tab.name" class="channel-advanced" role="group" aria-label="更多筛选条件">
             <el-select
@@ -75,22 +73,35 @@
         </div>
 
         <section v-if="currentTab === tab.name" class="channel-results">
-          <el-alert v-if="loadError" :title="loadError" type="error" show-icon :closable="false" class="channel-feedback" />
           <ChannelListTable
-            :rows="filteredChannels" :page="paging.page" :loading="loading" :narrow="isNarrow"
+            :rows="filteredChannels" :page="paging.page" :loading="loading" :narrow="compactList"
             :label="disabledTab ? '已停用频道列表' : '我的频道列表'"
-            :empty-text="loadError || emptyChannelText" :bot-name="botUsername" :format-time="formatDateTime"
+            :error="loadError" :retry="refreshManagedChannels" :empty-text="emptyChannelText" :bot-name="botUsername" :format-time="formatDateTime"
+            :open-detail="openChannelSubmissionStatus"
             :collection-type="collectionStatusType" :open-tasks="row => openChannelSubmissionStatus(row, 'running')"
           >
             <template #actions="{ row }">
               <div class="channel-actions">
-                <request-button v-if="disabledTab" native @click="toggle(row)">启用</request-button>
-                <request-button v-else native @click="openChannelSubmit(row)">提交</request-button>
-                <request-button native @click="openChannelSubmissionStatus(row)">查看</request-button>
                 <request-button native @click="openEdit(row)">编辑</request-button>
                 <request-button native :loading="checkingId === row.id" @click="check(row)">检测</request-button>
-                <request-button v-if="!disabledTab" native @click="toggle(row)">停用</request-button>
-                <request-button native class="danger" @click="remove(row)">删除</request-button>
+                <el-dropdown trigger="click" placement="bottom-end" :persistent="false" :disabled="acting.has(row.id)"
+                  @command="action => runChannelAction(action, row)">
+                  <button type="button" class="more-actions" :aria-busy="acting.has(row.id)" :disabled="acting.has(row.id)"
+                    :aria-label="`更多操作 · ${row.title || row.username || row.id}`" title="更多操作">
+                    <span v-if="acting.has(row.id)" class="request-button-spinner" aria-hidden="true" />
+                    <el-icon v-else><MoreFilled /></el-icon>
+                  </button>
+                  <template #dropdown>
+                    <el-dropdown-menu class="channel-action-menu">
+                      <el-dropdown-item command="view" :icon="View">查看详情</el-dropdown-item>
+                      <el-dropdown-item v-if="!disabledTab" command="submit" :icon="Upload">提交收录</el-dropdown-item>
+                      <el-dropdown-item divided command="toggle" :icon="disabledTab ? VideoPlay : VideoPause">
+                        {{ disabledTab ? '启用频道' : '停用频道' }}
+                      </el-dropdown-item>
+                      <el-dropdown-item class="danger" command="remove" :icon="Delete">删除频道</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
               </div>
             </template>
           </ChannelListTable>
@@ -125,23 +136,15 @@
                 :value="group"
               />
             </el-select>
-            <request-button @click="loadCloneChannels">
-              <el-icon><Refresh /></el-icon>
-              刷新
-            </request-button>
-            <request-button type="primary" @click="openCloneCreate">
-              <el-icon><Plus /></el-icon>
-              新增克隆频道
-            </request-button>
+            <request-button :icon="Refresh" @click="loadCloneChannels">刷新</request-button>
+            <request-button type="primary" :icon="Plus" @click="openCloneCreate">新增克隆频道</request-button>
           </div>
         </div>
 
-        <el-card class="table-card">
+        <div class="source-list">
           <el-table
             :data="visibleClonePage"
             v-loading="cloneLoading"
-            border
-            stripe
             height="492"
             :empty-text="cloneFilters.keyword.trim() ? '没有匹配的频道，请调整或清空搜索。' : '暂无克隆频道，请点击“新增克隆频道”添加源频道。'"
           >
@@ -155,22 +158,16 @@
             <el-table-column prop="group_name" label="分组" min-width="120" show-overflow-tooltip />
             <el-table-column prop="channel_type" label="频道类型" min-width="120" show-overflow-tooltip />
             <el-table-column prop="remark" label="备注" min-width="180" show-overflow-tooltip />
-            <el-table-column label="操作" width="150" fixed="right">
+            <el-table-column label="操作" width="146" fixed="right" align="center">
               <template #default="{ row }">
                 <div class="row-actions">
-                  <request-button size="small" @click="openCloneEdit(row)">
-                    <el-icon><Edit /></el-icon>
-                    编辑
-                  </request-button>
-                  <request-button size="small" type="danger" plain @click="removeClone(row)">
-                    <el-icon><Delete /></el-icon>
-                    删除
-                  </request-button>
+                  <request-button text type="primary" @click="openCloneEdit(row)">编辑</request-button>
+                  <request-button text type="danger" @click="removeClone(row)">删除</request-button>
                 </div>
               </template>
             </el-table-column>
           </el-table>
-        </el-card>
+        </div>
         <ChannelPager v-bind="clonePager" :loading="cloneLoading" />
       </el-tab-pane>
 
@@ -192,6 +189,7 @@
     <el-dialog
       v-model="submissionStatusDialogVisible"
       title="频道详情"
+      @close="detailRequest++"
       width="min(1060px, calc(100vw - 24px))"
       append-to-body
       destroy-on-close
@@ -341,55 +339,52 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="dialogVisible" :title="editing?.id ? '编辑频道' : '新增频道'" width="min(720px, calc(100vw - 24px))" top="5vh" class="channel-edit-dialog">
-      <el-descriptions :column="isNarrow ? 1 : 2" border>
-        <el-descriptions-item label="频道名称">
-          <el-input v-model="form.title" class="description-field" placeholder="可留空，保存后自动读取频道名称" />
-        </el-descriptions-item>
-        <el-descriptions-item label="状态">
-          <el-select v-model="form.status" class="description-field">
-            <el-option label="正常" value="enabled" />
-            <el-option label="已停用" value="disabled" />
-            <el-option label="异常" value="error" />
-          </el-select>
-        </el-descriptions-item>
-        <el-descriptions-item label="username">
-          <el-input
-            v-model="form.username"
-            class="description-field"
-            placeholder="@channel_username 或 https://t.me/channel_username"
-            @blur="normalizeChannelUsername"
-          />
-        </el-descriptions-item>
-        <el-descriptions-item label="chat_id">
-          <el-input v-model="form.chat_id" class="description-field" placeholder="-100xxxxxxxxxx；留空将自动读取" />
-        </el-descriptions-item>
-        <el-descriptions-item label="频道类型">
-          <el-input v-model="form.channel_type" class="description-field" placeholder="可留空，保存后自动识别" />
-        </el-descriptions-item>
-        <el-descriptions-item label="分组">
-          <el-input v-model="form.group_name" class="description-field" placeholder="例如：北京" />
-        </el-descriptions-item>
-        <el-descriptions-item label="绑定 Bot">
-          <BotSelect v-model="form.bot_id" :bots="bots" class="description-field" placeholder="选择用于分发和检测的 Bot" />
-        </el-descriptions-item>
-        <el-descriptions-item label="最后检测">{{ formatDateTime(editing?.last_check_at) }}</el-descriptions-item>
-        <el-descriptions-item label="投放状态">
-          <el-input v-model="form.delivery_status" class="description-field" placeholder="例如：投放中 / 暂停 / 待投放" />
-        </el-descriptions-item>
-        <el-descriptions-item label="收录状态">
-          <div class="readonly-field">
-            <el-input v-model="form.collection_status" class="description-field" disabled />
-          </div>
-        </el-descriptions-item>
-        <el-descriptions-item v-if="editing?.id" label="更新状态">
-          <StatusTag :status="editing.update_status || 'unknown'" />
-        </el-descriptions-item>
-        <el-descriptions-item v-if="editing?.id" label="频道上次更新时间">
-          {{ editing.last_content_at ? formatDateTime(editing.last_content_at) : '未知，尚未获取内容时间' }}
-        </el-descriptions-item>
-        <el-descriptions-item v-if="editing?.id" label="收录审核信息" :span="2">
-          <p class="activity-help">以下为只读信息，展示各次提交记录的当前审核结果。</p>
+    <el-dialog v-model="dialogVisible" :title="editing?.id ? '编辑频道' : '新增频道'"
+      width="min(720px, calc(100vw - 24px))" top="5vh" class="channel-edit-dialog form-dialog" destroy-on-close>
+      <el-form :model="form" label-position="top" @submit.prevent>
+        <div class="form-grid">
+          <el-form-item label="频道用户名或链接" :error="identityError">
+            <el-input ref="usernameInput" v-model="form.username" placeholder="@channel 或 https://t.me/channel"
+              @input="identityError = ''" @blur="normalizeChannelUsername" />
+          </el-form-item>
+          <el-form-item label="频道 ID">
+            <el-input v-model="form.chat_id" placeholder="-100 开头的频道数字 ID" @input="identityError = ''" />
+          </el-form-item>
+          <p v-if="!identityError" class="form-note">用户名、链接或频道 ID 至少填写一项。已填 ID 时优先使用该 ID。</p>
+          <el-form-item label="频道名称">
+            <el-input v-model="form.title" placeholder="可留空，保存后自动读取频道名称" />
+          </el-form-item>
+          <el-form-item label="分组">
+            <el-input v-model="form.group_name" placeholder="例如：城市生活" />
+          </el-form-item>
+          <el-form-item label="频道类型">
+            <el-input v-model="form.channel_type" placeholder="可留空，保存后自动识别" />
+          </el-form-item>
+          <el-form-item label="频道状态">
+            <el-select v-model="form.status">
+              <el-option label="正常" value="enabled" />
+              <el-option label="已停用" value="disabled" />
+              <el-option label="异常" value="error" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="分发机器人">
+            <BotSelect v-model="form.bot_id" :bots="bots" placeholder="选择用于分发和检测的 Bot" />
+          </el-form-item>
+          <el-form-item label="投放状态">
+            <el-input v-model="form.delivery_status" placeholder="例如：投放中、暂停或待投放" />
+          </el-form-item>
+          <el-form-item label="备注" class="full-width">
+            <el-input v-model="form.remark" type="textarea" :rows="2" placeholder="运营备注，可选" />
+          </el-form-item>
+        </div>
+      </el-form>
+      <template v-if="editing?.id">
+        <details :open="!!editing.last_error" class="channel-record">
+          <summary>检测与权限<span>{{ editing.last_check_at ? '上次检测 ' + formatDateTime(editing.last_check_at) : '尚无检测时间' }}</span></summary>
+          <ChannelCheckSummary :channel="editing" :format-time="formatDateTime" />
+        </details>
+        <details class="channel-record">
+          <summary>收录审核信息<span>{{ editReviewError ? '加载失败' : form.collection_status || '未收录' }}</span></summary>
           <div v-if="editReviewLoading && !editReviewError" role="status">正在加载收录审核信息…</div>
           <div v-else-if="editReviewError" role="alert">
             <el-alert :title="editReviewError" type="error" :closable="false" show-icon />
@@ -409,31 +404,8 @@
               </dd>
             </template>
           </dl>
-        </el-descriptions-item>
-        <el-descriptions-item label="克隆状态" :span="2">{{ editing?.clone_status || "-" }}</el-descriptions-item>
-        <el-descriptions-item label="成员数">{{ formatMemberCount(editing) }}</el-descriptions-item>
-        <el-descriptions-item label="频道创建者">{{ formatCreator(editing) }}</el-descriptions-item>
-        <el-descriptions-item label="权限" :span="2">
-          <div class="detail-tags">
-            <el-tag size="small" :type="editing?.bot_is_member ? 'success' : 'danger'">在频道 {{ yesNo(editing?.bot_is_member) }}</el-tag>
-            <el-tag size="small" :type="editing?.bot_is_admin ? 'success' : 'info'">管理员 {{ yesNo(editing?.bot_is_admin) }}</el-tag>
-            <el-tag size="small" :type="editing?.can_post_messages ? 'success' : 'warning'">发帖 {{ yesNo(editing?.can_post_messages) }}</el-tag>
-            <el-tag size="small" :type="editing?.can_edit_messages ? 'success' : 'info'">编辑 {{ yesNo(editing?.can_edit_messages) }}</el-tag>
-            <el-tag size="small" :type="editing?.can_delete_messages ? 'success' : 'info'">删除 {{ yesNo(editing?.can_delete_messages) }}</el-tag>
-            <el-tag size="small" :type="editing?.can_manage_topics ? 'success' : 'info'">话题 {{ yesNo(editing?.can_manage_topics) }}</el-tag>
-          </div>
-        </el-descriptions-item>
-        <el-descriptions-item label="查看能力" :span="2">
-          <div class="detail-tags">
-            <el-tag size="small" :type="editing?.can_view_member_count ? 'success' : 'warning'">频道人数 {{ editing?.can_view_member_count ? "可查看" : "不可查看" }}</el-tag>
-            <el-tag size="small" :type="editing?.can_view_creator ? 'success' : 'warning'">频道创建者 {{ editing?.can_view_creator ? "可查看" : "不可查看" }}</el-tag>
-          </div>
-        </el-descriptions-item>
-        <el-descriptions-item label="备注" :span="2">
-          <el-input v-model="form.remark" class="description-field" type="textarea" :rows="3" placeholder="运营备注，可选" />
-        </el-descriptions-item>
-        <el-descriptions-item label="最近错误" :span="2">{{ editing?.last_error || "-" }}</el-descriptions-item>
-      </el-descriptions>
+        </details>
+      </template>
       <template #footer>
         <request-button @click="dialogVisible = false">取消</request-button>
         <request-button type="primary" :loading="saving" @click="save">保存并检测</request-button>
@@ -464,41 +436,22 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="checkDialogVisible" title="频道检测信息" width="720px">
-      <el-descriptions v-if="checkInfo" :column="2" border>
+    <el-dialog v-model="checkDialogVisible" title="频道检测信息" width="min(720px, calc(100vw - 24px))"
+      class="channel-check-dialog form-dialog" top="8vh">
+      <el-descriptions v-if="checkInfo" :column="isNarrow ? 1 : 2" border>
         <el-descriptions-item label="频道名称">{{ checkInfo.title || "-" }}</el-descriptions-item>
         <el-descriptions-item label="状态">
           <StatusTag :status="checkInfo.status" />
         </el-descriptions-item>
-        <el-descriptions-item label="username">{{ checkInfo.username || "-" }}</el-descriptions-item>
-        <el-descriptions-item label="chat_id">{{ checkInfo.chat_id || "-" }}</el-descriptions-item>
+        <el-descriptions-item label="频道用户名">{{ checkInfo.username || "-" }}</el-descriptions-item>
+        <el-descriptions-item label="频道 ID">{{ checkInfo.chat_id || "-" }}</el-descriptions-item>
         <el-descriptions-item label="频道类型">{{ checkInfo.channel_type || "-" }}</el-descriptions-item>
         <el-descriptions-item label="分组">{{ checkInfo.group_name || "-" }}</el-descriptions-item>
         <el-descriptions-item label="绑定 Bot">{{ botUsername(checkInfo) || "-" }}</el-descriptions-item>
-        <el-descriptions-item label="最后检测">{{ formatDateTime(checkInfo.last_check_at) }}</el-descriptions-item>
         <el-descriptions-item label="投放状态">{{ checkInfo.delivery_status || "-" }}</el-descriptions-item>
         <el-descriptions-item label="收录状态">{{ checkInfo.collection_status || "-" }}</el-descriptions-item>
-        <el-descriptions-item label="克隆状态" :span="2">{{ checkInfo.clone_status || "-" }}</el-descriptions-item>
-        <el-descriptions-item label="成员数">{{ formatMemberCount(checkInfo) }}</el-descriptions-item>
-        <el-descriptions-item label="频道创建者">{{ formatCreator(checkInfo) }}</el-descriptions-item>
-        <el-descriptions-item label="权限" :span="2">
-          <div class="detail-tags">
-            <el-tag size="small" :type="checkInfo.bot_is_member ? 'success' : 'danger'">在频道 {{ yesNo(checkInfo.bot_is_member) }}</el-tag>
-            <el-tag size="small" :type="checkInfo.bot_is_admin ? 'success' : 'info'">管理员 {{ yesNo(checkInfo.bot_is_admin) }}</el-tag>
-            <el-tag size="small" :type="checkInfo.can_post_messages ? 'success' : 'warning'">发帖 {{ yesNo(checkInfo.can_post_messages) }}</el-tag>
-            <el-tag size="small" :type="checkInfo.can_edit_messages ? 'success' : 'info'">编辑 {{ yesNo(checkInfo.can_edit_messages) }}</el-tag>
-            <el-tag size="small" :type="checkInfo.can_delete_messages ? 'success' : 'info'">删除 {{ yesNo(checkInfo.can_delete_messages) }}</el-tag>
-            <el-tag size="small" :type="checkInfo.can_manage_topics ? 'success' : 'info'">话题 {{ yesNo(checkInfo.can_manage_topics) }}</el-tag>
-          </div>
-        </el-descriptions-item>
-        <el-descriptions-item label="查看能力" :span="2">
-          <div class="detail-tags">
-            <el-tag size="small" :type="checkInfo.can_view_member_count ? 'success' : 'warning'">频道人数 {{ checkInfo.can_view_member_count ? "可查看" : "不可查看" }}</el-tag>
-            <el-tag size="small" :type="checkInfo.can_view_creator ? 'success' : 'warning'">频道创建者 {{ checkInfo.can_view_creator ? "可查看" : "不可查看" }}</el-tag>
-          </div>
-        </el-descriptions-item>
-        <el-descriptions-item label="最近错误" :span="2">{{ checkInfo.last_error || "-" }}</el-descriptions-item>
       </el-descriptions>
+      <ChannelCheckSummary v-if="checkInfo" :channel="checkInfo" :format-time="formatDateTime" />
       <template #footer>
         <request-button type="primary" @click="checkDialogVisible = false">关闭</request-button>
       </template>
@@ -516,9 +469,14 @@ import { ElMessage, ElMessageBox } from "element-plus"
 import {
   Connection,
   Delete,
-  Edit,
   Filter,
+  MoreFilled,
   Plus,
+  Switch,
+  Upload,
+  VideoPause,
+  VideoPlay,
+  View,
   Refresh,
   Search,
 } from "@element-plus/icons-vue"
@@ -539,6 +497,7 @@ import {
 } from "../api/myChannels"
 import { getBotOptions } from "../api/bots"
 import { getAccountOptions } from "../api/accounts"
+import ChannelCheckSummary from "./ChannelCheckSummary.vue"
 import BotSelect from "./BotSelect.vue"
 import ManagedChannelSyncDialog from "./ManagedChannelSyncDialog.vue"
 import CopyText from "./CopyText.vue"
@@ -606,8 +565,12 @@ const cloneChannels = ref([])
 const dialogVisible = ref(false)
 const cloneDialogVisible = ref(false)
 const editing = ref(null)
+const usernameInput = ref(null)
+const identityError = ref("")
 const cloneEditing = ref(null)
-const isNarrow = ref(window.innerWidth < 768)
+const viewportWidth = ref(window.innerWidth)
+const isNarrow = computed(() => viewportWidth.value < 768)
+const compactList = computed(() => viewportWidth.value < 1280)
 const editReviewLoading = ref(false)
 const editReviewError = ref("")
 const editReviewRows = ref([])
@@ -616,7 +579,7 @@ const reviewGroups = computed(() => [
   { status: "approved", label: "收录通过信息" },
   { status: "rejected", label: "收录被拒信息" },
 ].map((group) => ({ ...group, rows: editReviewRows.value.filter((row) => row.review_status === group.status) })))
-function updateViewport() { isNarrow.value = window.innerWidth < 768 }
+function updateViewport() { viewportWidth.value = window.innerWidth }
 onMounted(() => window.addEventListener("resize", updateViewport))
 onUnmounted(() => window.removeEventListener("resize", updateViewport))
 const cloneLoading = ref(false)
@@ -830,7 +793,13 @@ function createForChannel() {
   const row = submissionStatusChannel.value
   const target = row.username || row.chat_id
   if (!target) return ElMessage.warning("请先完善频道用户名或 chat_id")
-  return emit("create-task", row)
+  const request = detailRequest
+  const tab = currentTab.value
+  return emit("create-task", row, {
+    id: request,
+    isCurrent: () => request === detailRequest && currentTab.value === tab && detailTab.value === "tasks"
+      && submissionStatusDialogVisible.value && submissionStatusChannel.value === row && row.status !== "disabled",
+  })
 }
 
 function submitFromStatusDialog() {
@@ -975,6 +944,7 @@ async function openCreate() {
   editReviewRequest += 1
   editing.value = null
   Object.assign(form, emptyForm())
+  identityError.value = ""
   dialogVisible.value = true
 }
 
@@ -1004,6 +974,7 @@ async function openEdit(row) {
     remark: row.remark || "",
     tags: row.tags || "[]",
   })
+  identityError.value = ""
   dialogVisible.value = true
   return loadEditReviews(row.id)
 }
@@ -1051,8 +1022,9 @@ function openCloneEdit(row) {
 async function save() {
   normalizeChannelUsername()
 
-  if (!form.username && !form.chat_id) {
-    ElMessage.error("username 和 chat_id 至少填写一个")
+  if (!form.username.trim() && !String(form.chat_id || "").trim()) {
+    identityError.value = "请填写频道用户名、链接或频道 ID"
+    usernameInput.value?.focus()
     return
   }
 
@@ -1145,6 +1117,24 @@ async function batchCheck() {
   await load()
 }
 
+// The dropdown closes on selection. Keep its pending state on the row until
+// the original action finishes, including any confirmation and list refresh.
+const acting = reactive(new Set())
+const channelActions = { view: openChannelSubmissionStatus, submit: openChannelSubmit, toggle, remove }
+async function runChannelAction(action, row) {
+  if (acting.has(row.id)) return
+  acting.add(row.id)
+  try {
+    await channelActions[action](row)
+  } catch (error) {
+    if (error !== "cancel" && error !== "close" && error?.code !== "ERR_CANCELED") {
+      ElMessage.error(readError(error, "操作失败，请重试"))
+    }
+  } finally {
+    acting.delete(row.id)
+  }
+}
+
 async function toggle(row) {
   const enabling = row.status === "disabled"
   if (!enabling && !await confirmDisable(row)) return
@@ -1168,9 +1158,9 @@ function confirmDisable(row) {
 
 async function remove(row) {
   await ElMessageBox.confirm(
-    "确定删除这个频道？删除后无法恢复。",
+    `确定删除“${row.title || row.username || row.chat_id}”？删除后无法恢复。`,
     "确认删除",
-    { type: "warning" },
+    { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" },
   )
   const { data } = await deleteMyChannel(row.id)
   if (!data.ok) throw new Error(data.message || "频道删除失败")
@@ -1248,33 +1238,6 @@ function formatDateTime(value) {
   ].join(":")
 }
 
-function yesNo(value) {
-  return value ? "是" : "否"
-}
-
-function formatMemberCount(row) {
-  if (!row || !row.can_view_member_count) {
-    return "不可查看"
-  }
-
-  return row.member_count === null || row.member_count === undefined
-    ? "不可查看"
-    : String(row.member_count)
-}
-
-function formatCreator(row) {
-  if (!row || !row.can_view_creator) {
-    return "不可查看"
-  }
-
-  const username = row.creator_username || ""
-  const name = row.creator_name || ""
-  const userId = row.creator_user_id || ""
-  const parts = [name, username, userId ? `ID：${userId}` : ""].filter(Boolean)
-
-  return parts.length ? parts.join(" / ") : "不可查看"
-}
-
 function readError(error, fallback) {
   return error?.response?.data?.detail
     || error?.response?.data?.message
@@ -1295,6 +1258,8 @@ function readError(error, fallback) {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  font-family: var(--el-font-family);
+  --channel-muted: color-mix(in srgb, var(--el-text-color-regular) 72%, var(--el-text-color-secondary));
 }
 
 .toolbar {
@@ -1304,75 +1269,113 @@ function readError(error, fallback) {
   gap: 16px;
 }
 
-.channel-tabs {
-  padding: 0 2px;
+.channel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
+.channel-heading h1 { margin: 0; color: var(--el-text-color-primary); font-size: 22px; line-height: 36px; }
+.channel-tabs {
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+}
+.channel-tabs :deep(> .el-tabs__header) { margin: 0; padding: 0 20px; border-bottom: 1px solid var(--el-border-color-lighter); }
+.channel-tabs :deep(> .el-tabs__header .el-tabs__nav-wrap::after) { display: none; }
+.channel-tabs :deep(> .el-tabs__header .el-tabs__item) { height: 50px; color: var(--el-text-color-regular); }
+.channel-tabs :deep(> .el-tabs__header .el-tabs__item.is-active),
+.channel-tabs :deep(> .el-tabs__header .el-tabs__item:hover) { color: var(--el-color-primary-dark-2); }
+.channel-tabs :deep(> .el-tabs__header .el-tabs__item.is-active) { font-weight: 600; }
+.channel-tabs :deep(> .el-tabs__content > .el-tab-pane:not(.channel-list-pane)) { padding: 16px; }
+.channel-results :deep(.channel-pager) { padding: 12px 16px; margin: 0; }
+.channel-results :deep(.channel-pager > span) { margin-right: auto; color: var(--el-text-color-regular); }
 
 .actions {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  justify-content: flex-end;
+  justify-content: flex-start;
   flex-wrap: wrap;
 }
 
-.actions .el-input {
-  width: 320px;
+.actions .el-input { width: 320px; }
+@media (min-width: 901px) {
+  .actions :deep(.el-button:last-child) { margin-left: auto; }
 }
 
 .status-filter {
   width: 150px;
 }
 
-.table-card {
-  margin-top: 12px;
-  border-radius: 8px;
-  border: 1px solid #e5e7eb;
+.source-list { margin-top: 16px; }
+.source-list .row-actions { justify-content: center; }
+.source-list :deep(.el-button) { padding-inline: 8px; }
+.channel-tabs :deep(.el-table) {
+  --el-table-header-bg-color: var(--el-fill-color-light);
+  --el-table-header-text-color: var(--el-text-color-regular);
 }
+.channel-tabs :deep(.el-tab-pane:not(.channel-list-pane) .copy-text) {
+  border: none;
+  background: transparent;
+  padding-inline: 0;
+  color: var(--el-color-primary-dark-2);
+}
+.channel-tabs :deep(.el-tab-pane:not(.channel-list-pane) .copy-text:hover) { text-decoration: underline; }
 
 .channel-tools, .channel-query, .channel-operations {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
-.channel-tools { justify-content: space-between; row-gap: 12px; }
-.channel-tools :deep(.el-button) { margin: 0; }
-.channel-query { flex: 1 1 400px; }
-.channel-query .el-input { flex: 1 1 200px; max-width: 350px; }
+.channel-tools { justify-content: space-between; padding: 16px 20px; }
+.channel-query { flex: 1 1 340px; min-width: 0; }
+.channel-query .el-input { flex: 1 1 180px; max-width: 360px; }
 .channel-operations { margin-left: auto; }
+.channel-tools :deep(.el-button), .channel-operations :deep(.el-button) { margin: 0; height: 36px; }
+.channel-tools :deep(.el-input__wrapper), .channel-tools :deep(.el-select__wrapper) { min-height: 36px; }
 .channel-advanced {
   flex: 1 0 100%;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 10px;
 }
 .channel-advanced .status-filter { width: 100%; min-width: 0; }
-@media (max-width: 900px) {
-  .channel-tools :deep(.el-button), .channel-tools :deep(.el-select__wrapper), .channel-query .el-input { min-height: 40px; }
-  .channel-query .el-input { max-width: none; }
-  .channel-operations { width: 100%; }
-  .channel-operations :deep(.el-button) { padding: 0 8px; flex: 1; }
-}
-@media (max-width: 560px) {
-  .channel-query .el-input { flex-basis: 100%; }
-  .channel-operations, .channel-advanced { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-.channel-results { margin-top: 12px; }
-.channel-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px 4px; }
+.channel-actions { display: flex; justify-content: center; align-items: center; gap: 3px; }
 .channel-actions button {
-  padding: 0; background: transparent; border: 0; color: var(--el-color-primary-dark-2);
-  min-height: 28px; font: inherit; cursor: pointer; border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0 4px; white-space: nowrap; background: transparent; border: 0; color: var(--el-color-primary-dark-2);
+  min-height: 32px; font: inherit; cursor: pointer; border-radius: var(--el-border-radius-base);
 }
-.channel-actions .danger { color: var(--el-color-danger-dark-2); grid-column: 3; }
-.channel-actions button:hover { background: var(--el-fill-color-light); }
-.channel-actions button:disabled { cursor: wait; opacity: .7; }
-.channel-actions :deep(.request-button-spinner) { margin: 0 2px 0 0; width: .8em; height: .8em; }
+.channel-actions .more-actions { color: var(--el-text-color-regular); min-width: 32px; font-size: 16px; }
+.channel-actions button:hover, .channel-actions button[aria-expanded="true"] { background: var(--el-color-primary-light-9); }
+.channel-actions button:disabled { cursor: wait; }
+.channel-actions :deep(.request-button-spinner) { margin-right: 2px; width: .8em; height: .8em; }
+.channel-action-menu :deep(.el-dropdown-menu__item) { box-sizing: border-box; min-height: 38px; }
+.channel-action-menu :deep(.danger) { color: var(--el-color-danger-dark-2); }
 @media (max-width: 900px) {
-  .channel-actions button { min-height: 40px; }
+  .channel-tools { padding: 12px; }
+  .channel-tabs :deep(> .el-tabs__header) { padding: 0 12px; }
+  .channel-tools :deep(.el-button), .channel-operations :deep(.el-button),
+  .channel-tools :deep(.el-select__wrapper), .channel-query .el-input { min-height: 40px; }
+  .channel-query .el-input { max-width: none; }
+  .channel-actions button { min-height: 40px; min-width: 40px; }
+  .channel-action-menu :deep(.el-dropdown-menu__item) { min-height: 44px; }
 }
-
+@media (max-width: 640px) {
+  .channel-heading { flex-wrap: wrap; }
+  .channel-heading h1 { font-size: 18px; }
+  .channel-query, .channel-operations { gap: 6px; }
+  .channel-tools :deep(.el-button), .channel-operations :deep(.el-button) { padding-inline: 8px; }
+  .channel-query .el-input { flex-basis: 100%; }
+  .channel-query { display: contents; }
+  .channel-tools { gap: 8px; }
+  .channel-advanced { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .channel-results :deep(.channel-pager > span) { margin-right: 0; }
+  .channel-results :deep(.channel-pager) { padding-inline: 6px; justify-content: center; }
+}
 .row-actions {
   display: flex;
   align-items: center;
@@ -1446,24 +1449,32 @@ function readError(error, fallback) {
   text-overflow: ellipsis;
 }
 
-.detail-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 20px;
 }
-
-.description-field {
-  width: 100%;
+.form-grid .el-form-item { margin-bottom: 16px; }
+.form-grid :deep(.el-form-item__label) { font-weight: 500; margin-bottom: 6px; }
+.form-grid :deep(.el-input__wrapper), .form-grid :deep(.el-select__wrapper) { min-height: 36px; box-sizing: border-box; }
+.full-width, .form-note { grid-column: 1 / -1; }
+.form-note { margin: -8px 0 16px; color: var(--el-text-color-regular); font-size: 13px; }
+.channel-record { border-top: 1px solid var(--el-border-color-lighter); }
+.channel-record summary { padding: 12px 0; color: var(--el-text-color-primary); cursor: pointer; }
+.channel-record summary span { margin-left: 12px; font-size: 13px; color: var(--el-text-color-regular); }
+.channel-record[open] { padding-bottom: 12px; }
+.channel-record:last-child:not([open]) summary { padding-bottom: 0; }
+@media (max-width: 640px) {
+  .form-grid { grid-template-columns: 1fr; }
+  .channel-record summary span { display: block; margin: 4px 0 0 16px; }
 }
-
-.channel-feedback { margin-bottom: 12px; }
 .review-details { margin: 0; overflow-wrap: anywhere; }
 .review-details dt { font-weight: 600; margin: 12px 0 6px; }
 .review-details dd { margin: 0 0 10px; }
 .review-details dd span { display: block; color: var(--el-text-color-regular); }
-.channel-edit-dialog :deep(.el-descriptions__table) { table-layout: fixed; }
-.channel-edit-dialog :deep(.el-descriptions__label) { width: 112px; }
-.channel-edit-dialog :deep(.el-descriptions__content) { overflow-wrap: anywhere; }
+.channel-check-dialog :deep(.el-descriptions__table) { table-layout: fixed; }
+.channel-check-dialog :deep(.el-descriptions__label) { width: 112px; }
+.channel-check-dialog :deep(.el-descriptions__content) { overflow-wrap: anywhere; }
 :global(.channel-edit-dialog .el-dialog__body) { max-height: min(70vh, 720px); overflow: auto; }
 
 @media (max-width: 900px) {
@@ -1497,8 +1508,6 @@ function readError(error, fallback) {
   .task-entry .el-segmented { width: 100%; min-height: 40px; }
   .task-entry :deep(.el-button) { flex: 1; min-height: 40px; }
   .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .detail-tags {
-    gap: 4px;
-  }
+  .actions > .el-select { grid-column: 1 / -1; }
 }
 </style>

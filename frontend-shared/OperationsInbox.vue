@@ -4,9 +4,8 @@
       <div class="ops-title">
         <strong>运营待办</strong>
         <span v-if="report">{{ updated }} 更新</span>
-        <el-tooltip content="刷新待办" placement="top">
-          <request-button :icon="Refresh" :loading="busy" circle size="small" aria-label="刷新待办" @click="refresh" />
-        </el-tooltip>
+        <request-button :icon="Refresh" :loading="busy" circle size="small"
+          aria-label="刷新待办" title="刷新待办" @click="refresh" />
       </div>
       <div class="ops-actions" v-if="report">
         <request-button v-if="can('alerts')" link type="warning" @click="open({kind:'alerts'})">
@@ -52,7 +51,7 @@
           </li>
         </ul>
         <p v-else class="ops-empty">{{ keyword.trim() ? "未找到匹配项，请调整搜索条件" : scope === "current" ? "当前没有待处理的运行或配置问题" : "未运行任务暂无待核对的配置" }}</p>
-        <el-pagination v-if="filtered.length > pageSize" v-model:current-page="page"
+        <ElPagination v-if="filtered.length > pageSize" v-model:current-page="page"
           :page-size="pageSize" :total="filtered.length" layout="prev, pager, next" :pager-count="5" />
       </template>
     </template>
@@ -64,6 +63,10 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue"
 import { Bell, Plus, Refresh } from "@element-plus/icons-vue"
 import { ElMessage } from "element-plus"
 import { searchRows } from "./search.mjs"
+import { lazyView } from "./lazyView.mjs"
+
+// Pagination brings in the full select menu. Most inboxes fit on one page.
+const ElPagination = lazyView(() => import("element-plus/es/components/pagination/index.mjs"))
 
 const props = defineProps({
   api: { type: Object, required: true },

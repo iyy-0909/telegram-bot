@@ -1,0 +1,148 @@
+/* Shared by the desktop site only, including its narrow-window layout. */
+.layout {
+  --desk-gap: 14px;
+  --desk-gutter: 20px;
+  --desk-height: 36px;
+  --desk-radius: 10px;
+  --desk-muted: color-mix(in srgb, var(--el-text-color-regular) 72%, var(--el-text-color-secondary));
+  font-family: var(--el-font-family);
+  color: var(--el-text-color-primary);
+}
+.desk-page {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--desk-gap);
+}
+.desk-heading, .desk-tools, .desk-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.desk-heading { justify-content: space-between; }
+.desk-heading h1, .desk-heading h2 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 36px;
+  font-weight: 700;
+  color: var(--el-text-color-primary);
+}
+.desk-heading .el-button, .desk-tools .el-button { min-height: var(--desk-height); margin: 0; }
+.desk-heading .el-button:where(.is-circle), .desk-tools .el-button:where(.is-circle) { width: var(--desk-height); }
+.desk-tools { padding: 16px var(--desk-gutter); }
+.desk-tools :is(.el-input__wrapper, .el-select__wrapper),
+.desk-page .table-search .el-input__wrapper { min-height: var(--desk-height); box-sizing: border-box; }
+.desk-tools :where(.el-select, .el-input, .el-date-editor) { min-width: 0; }
+.desk-tools .table-search { margin-bottom: 0; }
+.desk-page .table-search__count { color: var(--desk-muted); font-size: 13px; }
+.desk-panel, .desk-tabs {
+  min-width: 0;
+  box-sizing: border-box;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: var(--desk-radius);
+}
+.desk-panel.el-card { box-shadow: none; --el-card-padding: var(--desk-gutter); }
+.desk-tabs.el-tabs > .el-tabs__header {
+  margin: 0;
+  padding: 0 var(--desk-gutter);
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.desk-tabs.el-tabs > .el-tabs__header .el-tabs__nav-wrap::after { display: none; }
+.desk-tabs.el-tabs > .el-tabs__header .el-tabs__item {
+  height: 50px;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  font-weight: 500;
+}
+.desk-tabs.el-tabs > .el-tabs__header .el-tabs__item:is(.is-active, :hover) { color: var(--el-color-primary-dark-2); }
+.desk-tabs.el-tabs > .el-tabs__header .el-tabs__item.is-active { font-weight: 600; }
+.desk-tabs > .el-tabs__content, .desk-tabs > .el-tabs__content > .el-tab-pane { min-width: 0; }
+.desk-table.el-table {
+  --el-table-border-color: var(--el-border-color-lighter);
+  --el-table-row-hover-bg-color: var(--el-fill-color-extra-light);
+  --el-table-header-bg-color: var(--el-fill-color-light);
+  --el-table-header-text-color: var(--el-text-color-regular);
+  font-variant-numeric: tabular-nums;
+}
+.desk-table.el-table .cell { line-height: 22px; padding-inline: 10px; }
+.desk-table.el-table th.el-table__cell { font-weight: 600; font-size: 13px; padding-block: 10px; }
+.desk-table.el-table td.el-table__cell { padding-block: 9px; }
+.desk-table.el-table .el-table__row--striped > td.el-table__cell { background: var(--el-table-tr-bg-color); }
+.desk-table .el-tag {
+  border-color: transparent;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--el-tag-text-color) 64%, var(--el-text-color-primary));
+}
+.desk-table .el-button:is(.is-link, .is-text) { white-space: nowrap; min-height: 32px; }
+.desk-table .el-button--primary:is(.is-link, .is-text):not(.is-disabled) { color: var(--el-color-primary-dark-2); }
+.desk-table .copy-text {
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+.desk-table .copy-text:hover { color: var(--el-color-primary-dark-2); text-decoration: underline; }
+.desk-identity {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background-color: var(--el-color-primary-light-9);
+  color: var(--el-color-primary-dark-2);
+  font-size: 16px;
+  font-weight: 600;
+}
+.desk-pager { justify-content: flex-end; padding: 12px var(--desk-gutter); }
+.desk-pager > span { margin-right: auto; color: var(--el-text-color-regular); font-size: 14px; }
+.desk-page button:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+@media (max-width: 900px) {
+  .layout { --desk-gutter: 12px; --desk-height: 40px; --desk-gap: 12px; }
+  .desk-tools { padding-block: 12px; }
+}
+@media (max-width: 640px) {
+  .desk-heading h1, .desk-heading h2 { font-size: 18px; }
+  .desk-heading, .desk-tools, .desk-pager { gap: 8px; }
+  .desk-heading .el-button, .desk-tools .el-button:not(.is-circle) { padding-inline: 9px; }
+  .desk-pager { justify-content: center; padding-inline: 6px; }
+  .desk-pager > span { margin-right: 0; }
+}
+
+/* The plan and guide are shared components. Only their desktop shells change. */
+.main .my-plan:not(.compact) {
+  max-width: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--desk-gap);
+  align-content: start;
+}
+.main .usage-guide .guide-tools { margin: 0 0 var(--desk-gap); }
+.main .my-plan > header { margin: 0; }
+.main .my-plan > header h2, .main .usage-guide .guide-tools h1 {
+  font-size: 22px;
+  line-height: 36px;
+}
+.main .my-plan > header .el-button, .main .usage-guide .guide-tools .el-input__wrapper {
+  min-height: var(--desk-height);
+  box-sizing: border-box;
+}
+.main .my-plan > :is(.membership, .benefits, .apply, .request-line, .history),
+.main .usage-guide :is(.guide-article, .guide-nav) {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: var(--desk-radius);
+}
+.main .my-plan > :is(.membership, .benefits, .apply, .request-line, .history) { padding: var(--desk-gutter); }
+.main .my-plan .identity { padding-bottom: 14px; border-bottom: 1px solid var(--el-border-color-lighter); }
+.main .my-plan .identity strong { font-size: 18px; }
+.main .usage-guide { max-width: none; }
+.main .usage-guide .guide-layout { gap: var(--desk-gap); }
+@media (max-width: 640px) {
+  .main .my-plan > header h2, .main .usage-guide .guide-tools h1 { font-size: 18px; }
+}

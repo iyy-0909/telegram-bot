@@ -3,9 +3,9 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 from tempfile import SpooledTemporaryFile
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import IntegrityError
 
@@ -18,6 +18,7 @@ from db.crud_scheduled_tasks import _channels, _usable, resolve_target
 from db.crud_users import lock_access_changes
 from db.database import SessionLocal
 from db.models import DouyinDelivery, MyChannel
+from db.scheduled_request import digest as request_digest
 
 router = APIRouter(prefix="/api/ai/douyin")
 
@@ -61,7 +62,7 @@ def _option(channel, bot):
 def channels():
     with SessionLocal() as db:
         owner = _owner(db)
-        return {"channels": [
+        return {"request_scope": request_digest("douyin", owner), "channels": [
             _option(c, b) for c, b in _channels(db, owner).order_by(MyChannel.id.desc())
             if c.channel_type in ("", "channel") and _usable(c, b)
         ]}
@@ -72,6 +73,45 @@ def _result(row):
     if status == "sending" and row.created_at < datetime.utcnow() - timedelta(minutes=6):
         status = "unknown"
     return {"status": status, "message_id": row.message_id}
+
+
+def _masked_target(channel):
+    label = f"频道 #{channel.id}"
+    name = (channel.username or "").strip().lstrip("@")
+    if 5 <= len(name) <= 32 and name.isascii() and name.replace("_", "").isalnum():
+        label += f" · @{name[:2]}…{name[-1]}"
+    return label
+
+
+@router.get("/receipts")
+def recent_receipts(
+    response: Response, before: Annotated[str | None, Query(pattern=r"^[a-f0-9]{32}$")] = None,
+):
+    """Keep ambiguous results visible even when newer posts have succeeded."""
+    response.headers["Cache-Control"] = "private, no-store"
+    with SessionLocal() as db:
+        owner = _owner(db)
+        recent = db.query(DouyinDelivery).filter(
+            DouyinDelivery.owner_user_id == owner,
+            DouyinDelivery.created_at >= datetime.utcnow() - timedelta(days=7),
+        ).order_by(DouyinDelivery.id.desc())
+        if before:
+            anchor = db.query(DouyinDelivery.id).filter_by(owner_user_id=owner, request_id=before).scalar()
+            if anchor is None:
+                raise HTTPException(400, "回执列表已变化，请刷新后重试")
+            recent = recent.filter(DouyinDelivery.id < anchor)
+        pending = recent.filter(DouyinDelivery.status.in_(("sending", "unknown"))).limit(21).all()
+        resolved = [] if before else recent.filter(DouyinDelivery.status.in_(("sent", "rejected"))).limit(10).all()
+        return {
+            "request_scope": request_digest("douyin", owner),
+            "next_cursor": pending[19].request_id if len(pending) > 20 else "",
+            "items": [{
+                **_result(row),
+                "request_id": row.request_id,
+                "created_at": row.created_at.isoformat() + "Z",
+                "target_summary": row.target_summary or "历史发送（未记录目标）",
+            } for row in pending[:20] + resolved],
+        }
 
 
 @router.post("/receipt")
@@ -121,9 +161,9 @@ def _claim(data, fingerprint):
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         if channel.channel_type not in ("", "channel") or _option(channel, bot)["binding"] != data.binding:
-            raise HTTPException(409, "频道或机器人已变更，请刷新后重新确认")
+            raise HTTPException(409, {"code": "binding_changed", "message": "频道或机器人已变更，请刷新后重新确认"})
         db.add(DouyinDelivery(owner_user_id=owner, request_id=data.request_id,
-                              fingerprint=fingerprint, status="sending"))
+                              fingerprint=fingerprint, target_summary=_masked_target(channel), status="sending"))
         return owner, bot.token, target
 
 

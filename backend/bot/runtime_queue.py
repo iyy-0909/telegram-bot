@@ -19,6 +19,7 @@ class RuntimeQueueState:
         self.max_recent = max_recent
         self.waiting = OrderedDict()
         self.current = None
+        self.sending_since = None
         self.recent = deque(maxlen=max_recent)
 
     def add_waiting(self, meta=None, *, owner_user_id=None):
@@ -72,6 +73,7 @@ class RuntimeQueueState:
             return None
 
         self.current["status"] = "sending"
+        self.sending_since = time.monotonic()
         self.current["reason"] = reason or self.current.get("sending_reason") or "正在调用 Bot API"
         self.current["started_at"] = self.current.get("started_at") or now_text()
         self.current["estimated_send_at"] = ""
@@ -84,6 +86,7 @@ class RuntimeQueueState:
         if self.current and self.current.get("id") == item_id:
             item = self.current
             self.current = None
+            self.sending_since = None
         else:
             item = self.waiting.pop(item_id, None)
 
@@ -103,6 +106,7 @@ class RuntimeQueueState:
         if item is None and self.current and self.current.get("id") == item_id:
             item = self.current
             self.current = None
+            self.sending_since = None
         if item is None:
             return None
         item["status"] = "cancelled"

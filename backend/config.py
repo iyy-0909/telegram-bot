@@ -1,21 +1,8 @@
-API_ID = 2040
-API_HASH = "b18441a1ff607e10a989891a5462e627"
+# Provide TELEGRAM_API_ID and TELEGRAM_API_HASH in the backend environment.
+import os
 
-SESSION_PATH = "data/sessions/main"
-
-PROXY = ("http", "127.0.0.1", 7897)
-
-CHANNEL_RULES = [
-    {
-        "source": "textclonel",
-        "target": "changshaktvaz",
-
-        "enabled": True,
-
-        "blocked_keywords": [],
-
-        "replace_words": {},
-
-        "footer": ""
-    }
-]
+API_ID = int(os.environ.get("TELEGRAM_API_ID", "0") or 0)
+API_HASH = os.environ.get("TELEGRAM_API_HASH", "")
+SESSION_PATH = "data/sessions/local"
+PROXY = None
+CHANNEL_RULES = []

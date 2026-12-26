@@ -31,19 +31,24 @@
       <section class="form-section dense">
         <div class="section-title">范围与发送节奏</div>
 
-        <div class="form-grid four">
-          <el-form-item label="开始内容链接">
+        <div class="form-grid two">
+          <el-form-item label="开始内容链接" :error="rangeErrors.start_message_url">
             <el-input
               v-model="localForm.start_message_url"
               placeholder="为空则从第一条开始"
             />
           </el-form-item>
 
-          <el-form-item label="结束内容链接">
+          <el-form-item label="结束内容链接" :error="rangeErrors.end_message_url">
             <el-input
               v-model="localForm.end_message_url"
-              placeholder="为空则克隆到当前最新"
+              placeholder="留空不限制结束编号"
             />
+          </el-form-item>
+        </div>
+        <div class="form-grid three">
+          <el-form-item label="克隆数量上限（组）" :error="rangeErrors.clone_limit">
+            <el-input-number v-model="localForm.clone_limit" :min="0" :precision="0" />
           </el-form-item>
           <el-form-item label="内容间隔分钟">
             <el-input-number v-model="localForm.single_delay" :min="1" :step="1" />
@@ -53,6 +58,8 @@
             <el-input-number v-model="localForm.target_delay" :min="1" :step="1" />
           </el-form-item>
         </div>
+        <div class="field-help">每轮最多发送指定组数，相册算一组。填 0 表示不限。</div>
+        <div v-if="isEdit" class="field-help">运行中或已有历史记录的任务如需更换源频道，请另建任务。</div>
       </section>
 
       <el-alert
@@ -76,9 +83,10 @@
           </div>
           <div class="switch-row">
             <span>启用任务</span>
-            <el-switch v-model="localForm.enabled" />
+            <el-switch v-model="localForm.enabled" aria-label="启用任务" />
           </div>
         </div>
+        <div v-if="!localForm.enabled" class="field-help">停用后仍可编辑。重新启用并保存后，可在列表中启动。</div>
       </section>
     </el-form>
 
@@ -91,6 +99,7 @@
 </template>
 
 <script setup>
+import { providerId } from "../../../frontend-shared/aiProviders.mjs"
 import { watermarkError } from "../../../frontend-shared/videoWatermark.mjs"
 import { ElMessage } from "element-plus"
 import { normalizePromptMode } from "../../../frontend-shared/aiContentTypes.mjs"
@@ -98,7 +107,7 @@ import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, reactive, ref, watch } from "vue"
 import TaskDeliveryFields from "./TaskDeliveryFields.vue"
-import { taskChannels, uniqueChannels, normalizeChannelInput } from "../../../frontend-shared/taskSetup.mjs"
+import { cloneRangeErrors, taskChannels, uniqueChannels, normalizeChannelInput } from "../../../frontend-shared/taskSetup.mjs"
 import CloneContentFields from "../../../frontend-shared/CloneContentFields.vue"
 import { normalizeJsonArrayString } from "../../../frontend-shared/cloneKeywords.mjs"
 
@@ -144,6 +153,7 @@ const localForm = reactive({
   source_channel: "",
   start_message_url: "",
   end_message_url: "",
+  clone_limit: 100,
   target_channels: "[]",
   account_id: null,
   bot_id: null,
@@ -185,6 +195,7 @@ const localForm = reactive({
   ai_rewrite_failure_mode: "fallback",
 })
 
+const rangeErrors = computed(() => cloneRangeErrors(localForm))
 const targetChannelValues = computed({
   get() {
     return taskChannels(localForm.target_channels)
@@ -221,7 +232,7 @@ watch(
       video_watermark: val.video_watermark ?? null,
       filter_dates_holidays: val.filter_dates_holidays ?? false,
       ai_rewrite_enabled: val.ai_rewrite_enabled ?? false,
-      ai_rewrite_provider: val.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
+      ai_rewrite_provider: providerId(val.ai_rewrite_provider),
       ai_rewrite_model: val.ai_rewrite_model || "",
       ai_rewrite_prompt: val.ai_rewrite_prompt || "",
       ai_prompt_template_id: normalizeTemplateId(val.ai_prompt_template_id),
@@ -235,7 +246,10 @@ watch(
 )
 
 function submit(startAfterSave) {
+  if (startAfterSave && !localForm.enabled) return ElMessage.warning("请先启用任务")
   if (!delivery.value?.validate()) return
+  const rangeError = Object.values(rangeErrors.value)[0]
+  if (rangeError) return ElMessage.warning(rangeError)
   const issue = props.contentProcessingEnabled && watermarkError(localForm.video_watermark)
   if (issue) return ElMessage.warning(issue)
   const payload = {
@@ -254,7 +268,7 @@ function submit(startAfterSave) {
     filter_chat_screenshot: localForm.filter_chat_screenshot,
     video_watermark: localForm.video_watermark,
     ai_rewrite_enabled: Boolean(localForm.ai_rewrite_enabled),
-    ai_rewrite_provider: localForm.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
+    ai_rewrite_provider: providerId(localForm.ai_rewrite_provider),
     ai_rewrite_model: (localForm.ai_rewrite_model || "").trim(),
     ai_rewrite_prompt: localForm.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(localForm.ai_prompt_template_id),
@@ -391,8 +405,14 @@ function toBoundedNumber(value, fallback, min, max) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.form-grid.four {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+.form-grid.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 12px;
+}
+
+.task-form :deep(.el-form-item__error) {
+  position: static;
+  line-height: 1.4;
 }
 
 .task-form :deep(.el-form-item) {
@@ -451,7 +471,7 @@ function toBoundedNumber(value, fallback, min, max) {
   }
 
   .form-grid.two,
-  .form-grid.four {
+  .form-grid.three {
     grid-template-columns: 1fr;
   }
 }

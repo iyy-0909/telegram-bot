@@ -341,6 +341,7 @@ def channel_task_activity(channel_ids, *, include_listener, include_clone, regis
 
 
 def get_channel_overview(channel_id, *, include_listener=True, include_clone=True, activity=None):
+    from db.crud_clone import effective_clone_limit
     db = SessionLocal()
     try:
         channel = db.query(MyChannel).filter(MyChannel.id == channel_id).first()
@@ -400,7 +401,7 @@ def get_channel_overview(channel_id, *, include_listener=True, include_clone=Tru
                     "target_values": sorted(values_by_task[(task_type, task.id)]),
                     "sent_count": counts.get(task.id, 0),
                     "last_message_id": task.last_message_id if task_type == "clone" else None,
-                    "clone_limit": task.clone_limit if task_type == "clone" else None,
+                    "clone_limit": effective_clone_limit(task) if task_type == "clone" else None,
                     "last_received_at": str(task.last_received_at or "") if task_type == "listener" else "",
                     "last_error": redact_sensitive_text(getattr(task, "last_error", "")),
                     "updated_at": str(getattr(task, "updated_at", "") or ""),

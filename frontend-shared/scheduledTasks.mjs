@@ -137,7 +137,7 @@ export function scheduleError(error, withVideo = false) {
   return "请求失败，请检查网络后重试"
 }
 
-export function cloneDraft(row, accounts) {
+export function cloneDraft(row, accounts, defaultProvider = "grok") {
   const clone = row?.clone
   return {
     // Reopening an immediate task must never opt the user into sending again.
@@ -148,7 +148,7 @@ export function cloneDraft(row, accounts) {
       source_url: "", name: "", account_id: accounts.find(a => a.is_default)?.id ?? accounts[0]?.id,
       target_delay: 2, filter_dates_holidays: false, blocked_keywords: "[]", replace_words: "{}",
       remove_contact_lines: true, filter_qr_code: false, filter_chat_screenshot: false, video_watermark: null,
-      ai_rewrite_enabled: false, ai_rewrite_provider: "grok", ai_rewrite_model: "", ai_rewrite_prompt: "",
+      ai_rewrite_enabled: false, ai_rewrite_provider: defaultProvider, ai_rewrite_model: "", ai_rewrite_prompt: "",
       ai_prompt_mode: "auto", ai_prompt_template_id: null, ai_rewrite_ratio: 70,
       ai_rewrite_failure_mode: "fallback", ai_rewrite_max_chars: 800,
       footer_leading_blank_line: true,

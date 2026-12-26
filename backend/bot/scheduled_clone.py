@@ -8,17 +8,19 @@ from telethon import types
 from accounts.manager import account_manager
 from bot import cloner
 from bot.local_api import LocalApiError
-from bot.bot_sender import REQUEST_TIMEOUT, bot_send_prepared, request_post
+from bot.bot_sender import MessageLengthError, REQUEST_TIMEOUT, bot_send_prepared, request_post
 from bot.channel_utils import channel_identifier_key
 from bot.media_policy import scan_task_media
 from bot.media_timeouts import CONNECT_TIMEOUT, MAX_POST_PROCESSING, download_seconds, files_upload_seconds
 from bot.message_links import extract_message_ids
 from bot.sender import get_media_size, has_downloadable_media, MAX_MEDIA_SIZE
 from bot.video_policy import video_pending
-from db.crud_scheduled_tasks import resolve_target
+from db.crud_scheduled_tasks import AllTargetsDisabled, validate_clone
+from db.crud_users import lock_access_changes
 from db.database import SessionLocal
 from db.models import ScheduledTask
-from db.scheduled_clone_config import parse_source, validate_resources
+from db.scheduled_clone_config import parse_source
+from utils.redaction import redact_sensitive_text
 
 
 class CloneError(Exception):
@@ -53,18 +55,51 @@ async def read_post(account_id, source, message_id, targets):
     return [album[key] for key in sorted(album)]
 
 
-def current_bot(owner, task_id, claimed_at, settings, channel_id, target):
+def current_bot(owner, task_id, claimed_at, channel_id, target, *, preflight=False):
     with SessionLocal() as db:
-        if not db.query(ScheduledTask.id).filter_by(
+        task = db.query(ScheduledTask).filter_by(
             id=task_id, owner_user_id=owner, status="sending", claimed_at=claimed_at,
-        ).first():
+        ).first()
+        if not task:
             raise CloneError("任务已结束，已停止发送")
         try:
-            override = validate_resources(db, owner, settings)
-            _, bot, _ = resolve_target(db, owner, channel_id, target)
+            selected, override = validate_clone(db, task, require_enabled=preflight)
+        except AllTargetsDisabled:
+            raise
         except ValueError as exc:
             raise CloneError(str(exc)) from None
-        return (override or bot).token
+        for channel, bot, current in selected:
+            if channel.id == channel_id and current == target:
+                return None if channel.status == "disabled" else (override or bot).token
+        raise CloneError("目标频道已变化，已停止发送")
+
+
+def _record_target(owner, task_id, claimed_at, result):
+    """Commit a compact result before moving to the next target or delay."""
+    with SessionLocal.begin() as db:
+        lock_access_changes(db)
+        query = db.query(ScheduledTask).filter_by(
+            id=task_id, owner_user_id=owner, status="sending", claimed_at=claimed_at,
+        )
+        task = query.with_for_update().first()
+        if not task:
+            raise CloneError("任务已结束，已停止发送")
+        config = task.clone_config
+        results = list(config.get("last_target_results", []))
+        index = result["position"] - 1
+        if index == len(results):
+            results.append(result)
+        elif (index == len(results) - 1 and result["status"] == results[index]["status"] == "sent"
+              and result["message_id"] == results[index]["message_id"]):
+            # An album gets a second write for the keyboard on its last message.
+            results[index] = result
+        else:
+            raise CloneError("目标回执顺序不符，已停止发送")
+        updates = {"clone_config": {**config, "last_target_results": results}}
+        if result["status"] == "sent":
+            updates["last_message_id"] = result["message_id"]
+        # Do not revalidate foreign keys that may have changed since dispatch.
+        query.update(updates, synchronize_session=False)
 
 
 async def deliver(owner, task_id, claimed_at, first_id, config, markup, *, watchdog):
@@ -83,8 +118,13 @@ async def deliver(owner, task_id, claimed_at, first_id, config, markup, *, watch
     media_result = ""
     album = post if isinstance(post, list) else None
     raw = cloner.get_album_text(post) if album else cloner.get_message_text(post)
-    await asyncio.to_thread(current_bot, owner, task_id, claimed_at, settings, first_id, targets[0])
-    result = await cloner.process_clone_content(raw, task, album_messages=album)
+    await asyncio.to_thread(current_bot, owner, task_id, claimed_at, first_id, targets[0], preflight=True)
+    result = await cloner.process_clone_content(
+        raw, task, album_messages=album, has_media=bool(album) or has_downloadable_media(post),
+    )
+    # Recheck before filtering or downloading: AI work may have outlived the
+    # last enabled destination, in which case a recurring task must pause.
+    await asyncio.to_thread(current_bot, owner, task_id, claimed_at, first_id, targets[0], preflight=True)
     if result.get("blocked"):
         if cloner.is_empty_caption(result, raw) and (album or post.media):
             result = {"text": ""}
@@ -112,49 +152,87 @@ async def deliver(owner, task_id, claimed_at, first_id, config, markup, *, watch
             watchdog.reschedule(task.video_deadline + 60)
         await scan_task_media(prepared, task)
         sent, last_id, errors = 0, None, []
+        wait_before_send = False
+        filtered = False
         for i, (channel_id, target) in enumerate(zip(ids, targets, strict=True)):
-            watchdog.reschedule(clock() + 60 + (task.target_delay if i else 0))
-            if i:
+            watchdog.reschedule(clock() + 60 + (task.target_delay if wait_before_send else 0))
+            if wait_before_send:
                 await asyncio.sleep(task.target_delay)
+                wait_before_send = False
+            outcome = {"position": i + 1, "target": target, "message_id": None, "status": "failed"}
             try:
-                token = await asyncio.to_thread(current_bot, owner, task_id, claimed_at, settings, channel_id, target)
+                token = await asyncio.to_thread(current_bot, owner, task_id, claimed_at, channel_id, target)
+                if token is None:
+                    outcome.update(status="disabled", reason="频道已停用，本次跳过")
+                    continue
                 payload = cloner._build_clone_target_payload(
                     prepared, post, text, task, target, raw_text=raw, passthrough=False,
                 )
                 if payload.get("_video_processed"):
                     media_result = payload.get("_media_filter_message") or ""
                 if payload["_media_filter_blocked"] or not (payload["files"] or payload["text"].strip()):
-                    return None, "", True, media_result
+                    outcome.update(status="filtered", reason="内容被过滤")
+                    filtered = True
+                    continue
                 grouped = len(payload["files"]) > 1
                 if markup and not grouped:
                     payload["reply_markup"] = markup
                 watchdog.reschedule(clock() + files_upload_seconds(payload["files"]) + 150)
-                receipts = extract_message_ids(await bot_send_prepared(token, target, payload))
+                wait_before_send = True
+                outcome["status"] = "unknown"
+                response = await bot_send_prepared(token, target, payload)
+                receipts = [mid for mid in extract_message_ids(response) if type(mid) is int and mid > 0]
                 if not receipts:
+                    outcome["reason"] = "未收到回执"
                     errors.append(f"目标 {i + 1} 未收到回执")
                     continue
                 last_id = receipts[-1]
                 sent += 1
+                outcome.update(status="sent", message_id=last_id)
+                if grouped:
+                    outcome["message_ids"] = receipts
                 if grouped and markup:
                     # sendMediaGroup has no keyboard parameter. Edit the final
                     # item only. Button failure must never trigger another send.
+                    outcome["buttons"] = "pending"
+                    try:
+                        await asyncio.to_thread(_record_target, owner, task_id, claimed_at, dict(outcome))
+                    except Exception:
+                        outcome.update(buttons="skipped", reason="相册回执保存异常，未添加按钮")
+                        errors.append(f'目标 {i + 1}：{outcome["reason"]}')
+                        break
                     try:
                         watchdog.reschedule(clock() + REQUEST_TIMEOUT + 30)
                         await asyncio.to_thread(request_post, token, "editMessageReplyMarkup", {
                             "chat_id": target, "message_id": last_id,
                             "reply_markup": json.dumps(markup, ensure_ascii=False),
                         })
+                        outcome["buttons"] = "applied"
                     except Exception:
+                        outcome["buttons"] = "failed"
+                        outcome["reason"] = "已发送相册，添加按钮失败"
                         errors.append(f"目标 {i + 1} 已发送相册，添加按钮失败")
-            except (CloneError, LocalApiError) as exc:
-                errors.append(str(exc))
+            except (CloneError, LocalApiError, MessageLengthError) as exc:
+                if not isinstance(exc, LocalApiError):
+                    outcome["status"] = "failed"
+                outcome["reason"] = redact_sensitive_text(exc)[:200]
+                errors.append(f'目标 {i + 1}：{outcome["reason"]}')
                 break
             except Exception:
+                outcome["reason"] = "发送失败或结果未知"
                 errors.append(f"目标 {i + 1} 发送失败或结果未知")
+            finally:
+                try:
+                    await asyncio.to_thread(_record_target, owner, task_id, claimed_at, outcome)
+                except Exception:
+                    receipt = f'，已收到消息编号 {outcome["message_id"]}' if outcome["message_id"] else ""
+                    raise CloneError(f"目标 {i + 1} 记录保存失败{receipt}。请核对频道，本次不会自动重发") from None
         error = ""
         if errors:
             error = f"已确认 {sent}/{len(ids)} 个频道。请核对频道，本次不会自动重发。" + "。".join(errors)
-        return last_id, error, False, media_result
+        elif not sent and not filtered:
+            raise AllTargetsDisabled()
+        return last_id, error, filtered and not sent, media_result
     finally:
         if prepared:
             cloner.cleanup_prepared(prepared)

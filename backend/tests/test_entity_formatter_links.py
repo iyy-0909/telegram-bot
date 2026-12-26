@@ -50,7 +50,7 @@ def listener_task(
 class RestoreSourceLinksTests(unittest.TestCase):
     def test_contact_cleanup_prevents_hidden_contact_link_from_being_restored(self):
         label = "认准杭州第一靠谱"
-        source_url = "https://t.me/hzktvbot"
+        source_url = "https://t.me/sample_10_bot"
         source = source_message(
             f"联系点击➡️：{label}",
             [(label, source_url)],
@@ -85,7 +85,7 @@ class RestoreSourceLinksTests(unittest.TestCase):
 
     def test_contact_cleanup_disabled_still_keeps_clickable_contact_link(self):
         label = "认准杭州第一靠谱"
-        source_url = "https://t.me/hzktvbot"
+        source_url = "https://t.me/sample_10_bot"
         source = source_message(
             f"联系点击➡️：{label}",
             [(label, source_url)],
@@ -107,7 +107,7 @@ class RestoreSourceLinksTests(unittest.TestCase):
 
     def test_contact_cleanup_respects_custom_rule_that_keeps_links_and_keywords(self):
         label = "认准杭州第一靠谱"
-        source_url = "https://t.me/hzktvbot"
+        source_url = "https://t.me/sample_10_bot"
         source = source_message(
             f"联系点击➡️：{label}",
             [(label, source_url)],
@@ -233,7 +233,7 @@ class RestoreSourceLinksTests(unittest.TestCase):
 
     def test_contact_link_skips_downgrade_and_keeps_ai_edited_label(self):
         source_label = "南京最靠谱职业经理人"
-        source_url = "https://t.me/nanjingktvyule_bot"
+        source_url = "https://t.me/sample_11_bot"
         source = source_message(
             f"联系点击➡️：{source_label}",
             [(source_label, source_url)],
@@ -258,7 +258,7 @@ class RestoreSourceLinksTests(unittest.TestCase):
 
     def test_contact_link_skips_explicit_bot_delete_rule(self):
         label = "南京最靠谱职业经理人"
-        source_url = "https://t.me/nanjingktvyule_bot"
+        source_url = "https://t.me/sample_11_bot"
         source = source_message(
             f"联系点击➡️：{label}",
             [(label, source_url)],
@@ -281,7 +281,7 @@ class RestoreSourceLinksTests(unittest.TestCase):
     def test_task_7_contact_delete_rule_wraps_ai_edited_plain_label(self):
         source_label = "南京最靠谱职业经理人"
         edited_label = "南京专业对接经理"
-        source_url = "https://t.me/nanjingktvyule_bot"
+        source_url = "https://t.me/sample_11_bot"
         source = source_message(
             f"联系点击➡️：{source_label}",
             [(source_label, source_url)],
@@ -307,7 +307,7 @@ class RestoreSourceLinksTests(unittest.TestCase):
 
     def test_contact_link_is_moved_out_of_a_long_prose_line(self):
         label = "认准杭州第一靠谱"
-        source_url = "https://t.me/hzktvbot"
+        source_url = "https://t.me/sample_10_bot"
         source = source_message(
             f"杭州本地客服在线，咨询不收费，{label}。",
             [(label, source_url)],
@@ -334,7 +334,7 @@ class RestoreSourceLinksTests(unittest.TestCase):
 
     def test_short_contact_prefix_stays_with_link_and_suffix_moves_next(self):
         label = "长沙最靠谱职业经理人"
-        source_url = "https://t.me/changshaktv1_bot"
+        source_url = "https://t.me/sample_12_bot"
         source = source_message(
             f"驻场联系：{label}，24小时在线预订",
             [(label, source_url)],

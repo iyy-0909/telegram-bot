@@ -1,81 +1,89 @@
 <template>
-  <section class="user-access-page">
-    <header class="page-header">
-      <div>
-        <h2>后台管理</h2>
-        <p>管理登录账号版本、使用期限，以及免费版每日广告。</p>
-      </div>
+  <section class="user-access-page desk-page">
+    <header class="page-header desk-heading">
+      <h1>后台管理</h1>
       <request-button :icon="Refresh" :loading="loading" @click="loadData">刷新</request-button>
     </header>
+    <el-alert v-if="requestError" type="error" :title="requestError" show-icon :closable="false">
+      <request-button link type="primary" :loading="loading" @click="loadData">重新加载</request-button>
+    </el-alert>
 
-    <el-tabs v-model="tab">
-      <el-tab-pane label="用户管理" name="users" />
-      <el-tab-pane name="requests">
+    <el-tabs v-model="tab" class="desk-tabs">
+      <el-tab-pane label="用户管理" name="users">
+        <div class="table-panel">
+          <div class="filters desk-tools" role="search" aria-label="用户筛选">
+            <el-input v-model="filters.keyword" :prefix-icon="Search" clearable placeholder="搜索用户名 / ID / 版本 / 状态" aria-label="搜索后台用户" />
+            <el-select v-model="filters.plan" aria-label="版本筛选">
+              <el-option label="全部版本" value="all" />
+              <el-option label="免费版" value="free" />
+              <el-option label="付费版" value="paid" />
+            </el-select>
+            <el-select v-model="filters.state" aria-label="状态筛选">
+              <el-option label="全部状态" value="all" />
+              <el-option label="正常" value="active" />
+              <el-option label="即将到期" value="expiring" />
+              <el-option label="已到期" value="expired" />
+              <el-option label="已停用" value="disabled" />
+            </el-select>
+            <request-button link type="primary" :disabled="!hasFilters" @click="resetFilters">重置筛选</request-button>
+          </div>
+
+          <el-alert v-if="loadError" type="error" show-icon :closable="false" class="load-error">
+            <template #title>{{ loadError }}</template>
+            <request-button link type="primary" :loading="loading" @click="loadData">重新加载</request-button>
+          </el-alert>
+
+          <el-table v-else v-loading="loading" :data="pagedUsers" class="desk-table" max-height="580" row-key="id"
+            :empty-text="hasFilters ? '没有匹配的账号，请调整或重置筛选。' : '暂无后台账号。'">
+            <el-table-column label="用户名" min-width="190" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div class="username-cell">
+                  <span class="desk-identity" aria-hidden="true">{{ Array.from(row.username || "用户")[0].toUpperCase() }}</span>
+                  <div class="username-label">
+                    <strong :title="row.username">{{ row.username || `用户 #${row.id}` }}</strong>
+                    <small>{{ row.role === "admin" ? "管理员" : "用户" }} · #{{ row.id }}</small>
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="版本" width="104" align="center">
+              <template #default="{ row }"><el-tag size="small" :type="planTagType(row)">{{ planLabel(row) }}</el-tag></template>
+            </el-table-column>
+            <el-table-column label="状态" width="104" align="center">
+              <template #default="{ row }"><el-tag size="small" :type="stateTagType(row)">{{ stateLabel(row) }}</el-tag></template>
+            </el-table-column>
+            <el-table-column label="免费版广告" min-width="230" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div v-if="row.role !== 'admin' && normalizedPlan(row) === 'free'" class="ad-cell">
+                  <span>{{ row.advertisement_send_time || "12:00" }} 每日发送</span>
+                  <small>{{ row.advertisement_text || DEFAULT_AD_TEXT }}</small>
+                </div>
+                <span v-else class="muted-text">不发送广告</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="使用期限" min-width="190">
+              <template #default="{ row }">
+                <div class="expiry-cell"><span>{{ expiryLabel(row) }}</span><small v-if="remainingLabel(row)">{{ remainingLabel(row) }}</small></div>
+              </template>
+            </el-table-column>
+            <el-table-column label="最后登录" width="168"><template #default="{ row }">{{ formatTime(row.last_login_at) }}</template></el-table-column>
+            <el-table-column label="操作" width="84" align="center" fixed="right">
+              <template #default="{ row }"><request-button link type="primary" @click="openDialog(row)">{{ row.role === "admin" ? "查看" : "配置" }}</request-button></template>
+            </el-table-column>
+          </el-table>
+
+          <div v-if="!loadError && filteredUsers.length" class="desk-pager">
+            <span role="status">共 {{ filteredUsers.length }} 条</span>
+            <el-pagination v-model:current-page="page" background layout="prev, pager, next" :pager-count="5"
+              :disabled="loading" :page-size="pageSize" :total="filteredUsers.length" />
+          </div>
+        </div>
+      </el-tab-pane>
+      <el-tab-pane name="requests" lazy>
         <template #label>套餐审核<el-tag v-if="pendingCount" class="pending-count" size="small" type="warning">{{ pendingCount }} 待审核</el-tag></template>
+        <PlanReviews v-if="!requestError || requests.length" :rows="requests" :loading="loading" :request-actions="{ reviewed: onReviewed }" />
       </el-tab-pane>
     </el-tabs>
-    <el-alert v-if="requestError" type="error" :title="requestError" show-icon :closable="false" />
-    <PlanReviews v-if="tab === 'requests'" :rows="requests" :loading="loading" :request-actions="{ reviewed: onReviewed }" />
-
-    <div v-else class="table-panel">
-      <div class="filters">
-        <el-input v-model="filters.keyword" :prefix-icon="Search" clearable placeholder="搜索用户名 / ID / 版本 / 状态" aria-label="搜索后台用户" />
-        <el-select v-model="filters.plan" aria-label="版本筛选">
-          <el-option label="全部版本" value="all" />
-          <el-option label="免费版" value="free" />
-          <el-option label="付费版" value="paid" />
-        </el-select>
-        <el-select v-model="filters.state" aria-label="状态筛选">
-          <el-option label="全部状态" value="all" />
-          <el-option label="正常" value="active" />
-          <el-option label="即将到期" value="expiring" />
-          <el-option label="已到期" value="expired" />
-          <el-option label="已停用" value="disabled" />
-        </el-select>
-      </div>
-
-      <el-alert v-if="loadError" type="error" show-icon :closable="false" class="load-error">
-        <template #title>{{ loadError }}</template>
-        <request-button link type="primary" :loading="loading" @click="loadData">重新加载</request-button>
-      </el-alert>
-
-      <el-table v-else v-loading="loading" :data="pagedUsers" border height="500" row-key="id" empty-text="当前筛选条件下没有账号。">
-        <el-table-column label="用户名" min-width="165" show-overflow-tooltip>
-          <template #default="{ row }">
-            <div class="username-cell">
-              <strong>{{ row.username || `用户 #${row.id}` }}</strong>
-              <el-tag size="small" :type="row.role === 'admin' ? 'warning' : 'info'">{{ row.role === "admin" ? "管理员" : "用户" }}</el-tag>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="版本" width="104" align="center">
-          <template #default="{ row }"><el-tag size="small" :type="planTagType(row)">{{ planLabel(row) }}</el-tag></template>
-        </el-table-column>
-        <el-table-column label="状态" width="104" align="center">
-          <template #default="{ row }"><el-tag size="small" :type="stateTagType(row)">{{ stateLabel(row) }}</el-tag></template>
-        </el-table-column>
-        <el-table-column label="免费版广告" min-width="230" show-overflow-tooltip>
-          <template #default="{ row }">
-            <div v-if="row.role !== 'admin' && normalizedPlan(row) === 'free'" class="ad-cell">
-              <span>{{ row.advertisement_send_time || "12:00" }} 每日发送</span>
-              <small>{{ row.advertisement_text || DEFAULT_AD_TEXT }}</small>
-            </div>
-            <span v-else class="muted-text">不发送广告</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="使用期限" min-width="190">
-          <template #default="{ row }">
-            <div class="expiry-cell"><span>{{ expiryLabel(row) }}</span><small v-if="remainingLabel(row)">{{ remainingLabel(row) }}</small></div>
-          </template>
-        </el-table-column>
-        <el-table-column label="最后登录" width="168"><template #default="{ row }">{{ formatTime(row.last_login_at) }}</template></el-table-column>
-        <el-table-column label="操作" width="116" fixed="right">
-          <template #default="{ row }"><request-button link type="primary" @click="openDialog(row)">{{ row.role === "admin" ? "查看" : "配置" }}</request-button></template>
-        </el-table-column>
-      </el-table>
-
-      <el-pagination v-if="filteredUsers.length > pageSize" v-model:current-page="page" background layout="prev, pager, next, total" :page-size="pageSize" :total="filteredUsers.length" />
-    </div>
 
     <el-dialog v-model="dialogVisible" class="user-access-dialog form-dialog" :title="dialogTitle"
       width="min(840px, calc(100vw - 24px))" align-center append-to-body destroy-on-close
@@ -175,7 +183,9 @@ const dateError = ref("")
 const page = ref(1)
 const pageSize = 10
 const quickDayOptions = [1, 7, 30, 90, 365]
-const filters = reactive({ keyword: "", plan: "all", state: "all" })
+const emptyFilters = { keyword: "", plan: "all", state: "all" }
+const filters = reactive({ ...emptyFilters })
+const hasFilters = computed(() => !!filters.keyword || filters.plan !== "all" || filters.state !== "all")
 const form = reactive({ status: "active", plan_tier: "free", advertisement_text: DEFAULT_AD_TEXT, advertisement_is_html: false, advertisement_send_time: "12:00", access_expires_at: null })
 
 const isSelectedAdmin = computed(() => selectedUser.value?.role === "admin")
@@ -198,6 +208,10 @@ const pagedUsers = computed(() => filteredUsers.value.slice((page.value - 1) * p
 
 watch(filters, () => { page.value = 1 })
 watch(filteredUsers, (items) => { page.value = Math.min(page.value, Math.max(Math.ceil(items.length / pageSize), 1)) })
+
+function resetFilters() {
+  Object.assign(filters, emptyFilters)
+}
 
 function readError(error, fallback) { return error?.response?.data?.detail || error?.response?.data?.message || error?.message || fallback }
 function normalizeList(data, keys = []) {
@@ -346,18 +360,19 @@ onMounted(loadData)
 .user-access-page { min-width: 0; }
 .pending-count { margin-left: 8px; }
 .expiry-hint { margin: 0 0 8px; color: var(--el-text-color-regular); font-size: 13px; }
-.page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
-.page-header h2 { margin: 0; font-size: 20px; }
-.page-header p { margin: 4px 0 0; color: var(--el-text-color-secondary); font-size: 13px; }
-.table-panel { margin-top: 14px; padding: 16px; border: 1px solid var(--el-border-color); border-radius: 8px; background: var(--el-bg-color); }
-.filters { display: grid; grid-template-columns: minmax(240px, 1fr) 160px 160px; gap: 10px; max-width: 780px; margin-bottom: 14px; }
+.table-panel { container-type: inline-size; }
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 360px) 140px 140px max-content;
+  justify-content: start;
+}
+.filters > * { min-width: 0; }
 .load-error { margin-bottom: 14px; }
-.username-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.username-cell strong { overflow: hidden; text-overflow: ellipsis; }
-.ad-cell, .expiry-cell { display: flex; min-width: 0; flex-direction: column; line-height: 1.45; }
-.ad-cell small, .expiry-cell small { overflow: hidden; color: var(--el-text-color-secondary); text-overflow: ellipsis; white-space: nowrap; }
-.muted-text { color: var(--el-text-color-secondary); }
-.el-pagination { justify-content: flex-end; margin-top: 14px; }
+.username-cell { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.username-label, .ad-cell, .expiry-cell { display: flex; min-width: 0; flex-direction: column; line-height: 1.5; }
+.username-cell strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-primary); }
+.username-cell small, .ad-cell small, .expiry-cell small, .muted-text { color: var(--el-text-color-regular); }
+.ad-cell small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dialog-alert { margin-bottom: 16px; }
 .access-form { display: grid; min-width: 0; gap: 16px; }
 .form-section { min-width: 0; padding: 16px; border: 1px solid var(--el-border-color); border-radius: 8px; }
@@ -383,10 +398,9 @@ onMounted(loadData)
   .account-state .section-heading { margin-bottom: 0; }
   .plan-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 900px) {
-  .page-header { align-items: stretch; flex-direction: column; }
-  .filters { grid-template-columns: 1fr; max-width: none; }
-  .table-panel { padding: 12px; overflow: hidden; }
+@container (max-width: 650px) {
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)) max-content; }
+  .filters .el-input { grid-column: 1 / -1; }
 }
 @media (max-width: 520px) {
   .form-section { padding: 12px; }

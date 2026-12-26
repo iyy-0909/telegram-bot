@@ -21,13 +21,17 @@ class CloneWorkerRecoveryTests(unittest.IsolatedAsyncioTestCase):
             patch.object(run, "start_support_polling"),
             patch.object(run, "start_control_polling"),
             patch.object(run, "start_listener_health_worker"),
+            patch.object(run, "start_free_plan_advertisement_worker") as start_ads,
             patch.object(run, "start_runtime_access_guard"),
+            patch.object(run, "scheduled_task_worker", new_callable=AsyncMock) as scheduler,
             patch.object(run, "start_api", AsyncMock()),
         ):
             await run.main()
             await asyncio.sleep(0)
 
         restore.assert_awaited_once_with()
+        start_ads.assert_called_once_with()
+        scheduler.assert_called_once_with()
 
     async def test_restore_starts_only_enabled_running_tasks(self):
         manager = CloneWorkerManager()

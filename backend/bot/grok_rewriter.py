@@ -11,6 +11,7 @@ import threading
 import aiohttp
 
 from bot import grok_contacts
+from bot.provider_prompts import CHANNEL_STYLE
 from bot.ai_rewrite_depth import (
     grok_fragments, grok_ratio_directive, required_terms,
     validate_grok_depth, validate_grok_details,
@@ -607,9 +608,9 @@ def normalize_rewrite_ratio(task):
     return max(0, min(value, 100))
 
 
-def build_rewrite_ratio_directive(ratio, *, grok=False):
+def build_rewrite_ratio_directive(ratio, *, grok=False, external=False):
     if grok:
-        return grok_ratio_directive(ratio)
+        return grok_ratio_directive(ratio, label="" if external else "Grok ")
     if ratio == 0:
         guidance = "保持原文措辞，不得改写原句或新增栏目文字；只整理换行、空行、Telegram HTML 排版和装饰性表情，不增删原有内容。"
     elif ratio <= 25:
@@ -648,9 +649,9 @@ def build_common_rewrite_rules(task, max_chars, *, grok=False):
     )
 
 
-def build_prompt(task, text, layout=None, *, grok=None, common_rules=None):
+def build_prompt(task, text, layout=None, *, grok=None, common_rules=None, external=False):
     if grok is None:
-        grok = resolve_rewrite_provider(task) == "grok"
+        grok = resolve_rewrite_provider(task) != "deepseek"
     max_chars = max(100, min(int(getattr(task, "ai_rewrite_max_chars", 800) or 800), 4000))
     rewrite_ratio = normalize_rewrite_ratio(task)
     from db.crud_ai_prompts import get_prompt_content_for_task
@@ -678,7 +679,7 @@ def build_prompt(task, text, layout=None, *, grok=None, common_rules=None):
         f"{prompt}\n\n"
         f"{common_rules}\n\n"
         f"{build_layout_directive(layout, grok=grok)}\n\n"
-        f"{build_rewrite_ratio_directive(rewrite_ratio, grok=grok)}\n\n"
+        f"{build_rewrite_ratio_directive(rewrite_ratio, grok=grok, external=external)}\n\n"
         f"【长度与完整性】最终输出不得超过 {max_chars} 字符。不得为了缩短篇幅删除原有有效信息、事实或联系方式；空间不足时减少装饰、额外标题和空行。"
     )
     if grok:
@@ -722,9 +723,9 @@ async def _request_completion(api_url, api_key, payload, *, require_stop=False):
             api_url,
             json=payload,
             headers={"Authorization": f"Bearer {api_key}"},
-            allow_redirects=not routed,
+            allow_redirects=False,
         ) as response:
-            if response.status >= 400 or (routed and response.status >= 300):
+            if response.status >= 300:
                 return "", f"HTTP {response.status}"
             data = await response.json(content_type=None)
     # OpenRouter can report a provider error after sending HTTP 200 headers.
@@ -734,17 +735,30 @@ async def _request_completion(api_url, api_key, payload, *, require_stop=False):
             return "", f"HTTP {error['code']}"
         return "", "模型接口返回错误"
     choice = (data.get("choices") or [{}])[0]
-    # A 200 response can contain only a prefix. Only opt in for callers whose
-    # provider guarantees a finish reason, leaving legacy endpoints unchanged.
-    if require_stop and choice.get("finish_reason") != "stop":
-        reason = choice.get("finish_reason")
-        return "", reason if reason in ("length", "content_filter", "insufficient_system_resource") else "incomplete"
+    # Legacy endpoints may omit this field. An explicit unfinished result
+    # (including null) must never be published as a complete reply.
+    reason = choice.get("finish_reason")
+    if (require_stop or "finish_reason" in choice) and reason != "stop":
+        return "", reason if reason in ("length", "content_filter", "insufficient_system_resource", "aborted") else "incomplete"
     content = (choice.get("message") or {}).get("content") or ""
     return content, None
 
 
-def _build_request_payload(task, text, model_name, layout, *, grok=None, common_rules=None):
-    prompt, max_chars = build_prompt(task, text, layout=layout, grok=grok, common_rules=common_rules)
+async def request_provider_completion(provider_name, config, payload, *, require_stop=False):
+    """Use the same saved endpoint, model and key for all stages of one request."""
+    if provider_name not in PROVIDERS:
+        from bot.ai_transport import request_chat
+
+        if config.get("kind") not in ("openai", "compatible"):
+            return "", "供应商不可用，请检查模型配置"
+        return await request_chat(config, payload, require_stop=require_stop or config["kind"] == "openai")
+    key = config["api_key"]
+    url, model = resolve_chat_target(provider_name, key, payload["model"])
+    return await _request_completion(url, key, {**payload, "model": model}, require_stop=require_stop)
+
+
+def _build_request_payload(task, text, model_name, layout, *, grok=None, common_rules=None, external=False):
+    prompt, max_chars = build_prompt(task, text, layout=layout, grok=grok, common_rules=common_rules, external=external)
     return {
         "model": model_name,
         "messages": [{"role": "user", "content": prompt}],
@@ -762,7 +776,7 @@ def build_completion_token_limit(max_chars):
 
 def resolve_rewrite_provider(task):
     configured = (getattr(task, "ai_rewrite_provider", "") or "").strip().lower()
-    if configured in PROVIDERS:
+    if configured:
         return configured
     from db.crud_settings import get_default_ai_provider
 
@@ -804,67 +818,107 @@ def _checked_output(source, raw, max_chars, ratio, *, grok, terms, prepare=None)
     return output
 
 
+def trace_rewrite_call(details, payload, stage="rewrite"):
+    """Snapshot only the prompt and request model, never transport or response data."""
+    call = {
+        "stage": stage,
+        "model": payload["model"],
+        "messages": [{"role": msg["role"], "content": msg["content"]} for msg in payload["messages"]],
+        "selected": False,
+    }
+    details.setdefault("calls", []).append(call)
+    return call
+
+
 async def rewrite_text(task, text, *, details=None):
     """Return (rewritten_text, error). Never exposes the API key in errors."""
+    if details is not None:
+        details.update(provider="", model="", input_text="", calls=[])
     if not is_rewrite_enabled(task) or not text.strip():
         return text, None
 
+    from db.crud_settings import get_ai_provider_config
+
     provider_name = resolve_rewrite_provider(task)
-    cleanup = provider_name == "grok" and getattr(task, "remove_contact_lines", False)
+    if details is not None:
+        details["provider"] = provider_name
+    provider = PROVIDERS.get(provider_name)
+    external = provider is None
+    owner = getattr(task, "owner_user_id", None)
+    config = get_ai_provider_config(provider_name, owner_user_id=owner) or {}
+    if external and config.get("kind") not in ("openai", "compatible"):
+        return text, "任务的 AI 供应商不可用，请重新选择"
+    if details is not None and external:
+        # Keep the actual service label even after a profile has been renamed.
+        details["provider"] = config.get("name") or provider_name
+    api_key = config.get("api_key")
+    if not api_key and provider and not config.get("key_cleared"):
+        api_key = os.getenv(provider["api_key_env"], "").strip()
+    if not api_key:
+        return text, "请先在 AI 配置中保存该供应商的密钥"
+    config = {**config, "api_key": api_key}
+    model_name = (getattr(task, "ai_rewrite_model", "") or "").strip() or config.get("model")
+    if not model_name and provider:
+        model_name = os.getenv(provider["model_env"], provider["default_model"])
+    if not model_name:
+        return text, "请先填写该供应商的模型名称"
+    if provider:
+        try:
+            _, model_name = resolve_chat_target(provider_name, api_key, model_name)
+        except ValueError as exc:
+            return text, str(exc)
+
+    async def request(payload):
+        return await request_provider_completion(provider_name, config, payload)
+
+    mode = getattr(task, "ai_prompt_mode", "fixed")
+    style = config.get("rewrite_prompt", "").strip()
+    # Unmodified DeepSeek tasks retain their original classification and layout path.
+    # OpenAI and compatible providers opt into the same fact checks as Grok.
+    grok = provider_name != "deepseek"
+    whole_post = mode == "auto" and (grok or bool(style))
+    cleanup = (grok or whole_post) and getattr(task, "remove_contact_lines", False)
     if cleanup:
         text = grok_contacts.clean_source(text)
         if not text:
             return "", None
-    provider = PROVIDERS.get(provider_name)
-    if not provider:
-        return text, "不支持的 AI 供应商"
-    from db.crud_settings import get_ai_provider_config
+    if details is not None:
+        details["input_text"] = text
+        details["model"] = model_name
 
-    saved_config = get_ai_provider_config(
-        provider_name,
-        owner_user_id=getattr(task, "owner_user_id", None),
-    ) or {}
-    api_key = saved_config.get("api_key") or os.getenv(provider["api_key_env"], "").strip()
-    if not api_key:
-        return text, f"未配置 {provider['api_key_env']}"
-
-    model_name = (
-        (getattr(task, "ai_rewrite_model", "") or "").strip()
-        or saved_config.get("model")
-        or os.getenv(provider["model_env"], provider["default_model"])
-    )
-    try:
-        api_url, model_name = resolve_chat_target(provider_name, api_key, model_name)
-    except ValueError as exc:
-        return text, str(exc)
-    mode = getattr(task, "ai_prompt_mode", "fixed")
     if mode in ("auto", "routed"):
         from bot.ai_prompt_routing import rewrite_automatically
-        async def request(payload):
-            return await _request_completion(api_url, api_key, payload)
+
         try:
-            if provider_name == "grok" and mode == "auto":
+            if whole_post:
                 from bot.grok_adaptive import rewrite_adaptively
-                return await rewrite_adaptively(task, text, model_name, request, details)
+
+                return await rewrite_adaptively(
+                    task, text, model_name, request, details,
+                    style=style or (CHANNEL_STYLE if external else ""),
+                    provider_label=config.get("name") or ("Grok" if provider_name == "grok" else "AI"),
+                )
             return await rewrite_automatically(
                 task, text, model_name, request, details,
-                grok=provider_name == "grok",
+                grok=grok, provider_style=style, external=external,
                 openrouter_grok=provider_name == "grok" and api_key.startswith("sk-or-"),
             )
         except Exception:
-            return text, f"{provider_name} 自动改写请求失败"
+            return text, "自动改写请求失败，请检查模型配置"
 
-    grok = provider_name == "grok"
     ratio = normalize_rewrite_ratio(task)
     max_chars = max(100, min(int(getattr(task, "ai_rewrite_max_chars", 800) or 800), 4000))
     common_rules = build_common_rewrite_rules(task, max_chars, grok=grok)
+    if style:
+        common_rules += "\n【该供应商的写作要求】\n" + style
     terms = required_terms(common_rules) if grok else ()
     layout = select_layout_variant(task, text)
     best = None
     correction = None
     # Correction and optional layout variation share one retry budget.
     for attempt in range(2):
-        payload, _ = _build_request_payload(task, text, model_name, layout, grok=grok, common_rules=common_rules)
+        payload, _ = _build_request_payload(task, text, model_name, layout, grok=grok,
+                                            common_rules=common_rules, external=external)
         message = payload["messages"][0]
         if correction:
             message["content"] += (
@@ -873,13 +927,14 @@ async def rewrite_text(task, text, *, details=None):
             )
         if cleanup:
             payload["messages"].insert(0, {"role": "system", "content": grok_contacts.CLEANUP_RULE})
+        call = trace_rewrite_call(details, payload) if details is not None else None
         if details is not None:
             details.update(rewrite_attempts=attempt + 1, rewrite_retried=bool(attempt),
                            rewrite_prompt=message["content"])
         logger.info("AI 改写请求 | task_id=%s provider=%s model=%s layout=%s rewrite_ratio=%s attempt=%s",
                     getattr(task, "id", None), provider_name, model_name, layout["key"], ratio, attempt + 1)
         try:
-            raw, error = await _request_completion(api_url, api_key, payload)
+            raw, error = await request(payload)
         except (aiohttp.ClientError, asyncio.TimeoutError):
             if best and grok:
                 break
@@ -905,13 +960,14 @@ async def rewrite_text(task, text, *, details=None):
             return "", None
         similarity = max_recent_output_similarity(task, candidate)
         if best is None or similarity < best[0]:
-            best = (similarity, candidate, message["content"])
+            best = (similarity, candidate, message["content"], call)
         if attempt or similarity < AI_STRUCTURE_SIMILARITY_THRESHOLD:
             break
         layout = select_layout_variant(task, text, excluded_keys={layout["key"]})
 
-    _, rewritten, used_prompt = best
+    _, rewritten, used_prompt, selected_call = best
     if details is not None:
+        selected_call["selected"] = True
         details["rewrite_prompt"] = used_prompt
     remember_rewrite_output(task, rewritten)
     return rewritten, None

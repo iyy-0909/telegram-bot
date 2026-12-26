@@ -57,7 +57,7 @@ def enabled(task):
     if not getattr(task, "remove_contact_lines", False) or not getattr(task, "ai_rewrite_enabled", False):
         return False
     from bot.grok_rewriter import resolve_rewrite_provider
-    return resolve_rewrite_provider(task) == "grok"
+    return resolve_rewrite_provider(task) != "deepseek"
 
 
 def clean_source(text):

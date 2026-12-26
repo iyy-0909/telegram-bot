@@ -1,21 +1,27 @@
 <template>
-  <section class="schedules" :class="{ compact }">
+  <section class="schedules" :class="{ compact, 'desk-schedules': !mobile }">
     <header>
-      <div>
+      <div v-if="mobile">
         <span class="subtle">北京时间 · UTC+8</span>
       </div>
-      <request-button type="primary" :icon="Plus" :disabled="busy || !!error || !channels.length" @click="createTask()">
-        新增定时任务
-      </request-button>
-      <request-button v-if="!mobile" :icon="Refresh" :loading="loading" :disabled="busy" @click="refresh">刷新</request-button>
+      <Teleport :to="heading" :disabled="!heading">
+        <request-button v-if="!mobile" :icon="Refresh" :loading="loading" :disabled="busy" @click="refresh">刷新</request-button>
+        <request-button type="primary" :icon="Plus" :disabled="busy || !!error || !channels.length" @click="createTask()">
+          新增定时任务
+        </request-button>
+      </Teleport>
     </header>
     <el-alert v-if="error" type="error" show-icon :title="error" :closable="false">
       <request-button link type="primary" :disabled="busy" @click="refresh">重新加载</request-button>
     </el-alert>
     <div v-else v-loading="loading" class="schedule-list">
+      <el-alert v-if="receiptWarning" :title="receiptWarning" type="warning" show-icon :closable="false">
+        <request-button link type="primary" :disabled="busy" @click="refresh">查询结果</request-button>
+      </el-alert>
       <el-alert v-if="!loading && !channels.length" type="warning" :closable="false" show-icon
         title="暂无可用频道，请先在「我的频道」启用目标频道并绑定可发帖的 Bot。" />
-      <div v-if="rows.length" class="filters">
+      <div v-if="rows.length" class="filters" :class="{ 'desk-tools': !mobile, 'with-source': canClone }"
+        role="search" aria-label="定时任务筛选">
         <TableSearch v-model="keyword" placeholder="搜索频道、文案、视频或帖子链接" label="搜索定时任务" />
         <el-select v-if="canClone" v-model="source" aria-label="内容来源" placeholder="全部来源" clearable>
           <el-option label="自编消息" value="manual" />
@@ -25,7 +31,7 @@
           <el-option v-for="(item, key) in states" :key="key" :value="key" :label="item.label" />
         </el-select>
         <request-button :disabled="!keyword && !source && !status" @click="reset">重置</request-button>
-        <span class="subtle" role="status">共 {{ filteredRows.length }} 条</span>
+        <span v-if="mobile" class="subtle" role="status">共 {{ filteredRows.length }} 条</span>
       </div>
       <el-empty v-if="!loading && !filteredRows.length" :image-size="84" :description="emptyText" />
       <template v-else-if="compact">
@@ -49,8 +55,15 @@
           </div>
         </article>
       </template>
-      <el-table v-else-if="pageRows.length" :data="pageRows" row-key="id" max-height="560" border>
-        <el-table-column prop="channel_title" label="目标频道" min-width="128" show-overflow-tooltip />
+      <el-table v-else-if="pageRows.length" :data="pageRows" row-key="id" max-height="560" class="desk-table">
+        <el-table-column prop="channel_title" label="目标频道" min-width="154" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div class="task-identity">
+              <span class="desk-identity" :style="channelAvatarStyle({ id: row.my_channel_id })" aria-hidden="true">{{ channelInitial({ title: row.channel_title }) }}</span>
+              <strong class="task-name" :title="row.channel_title">{{ row.channel_title }}</strong>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="内容" min-width="176" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="subtle">{{ row.kind }}</div>
@@ -86,20 +99,25 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="filteredRows.length > pageSize" v-model:current-page="page"
-        layout="prev, pager, next" :pager-count="5" :total="filteredRows.length" :page-size="pageSize" />
+      <div :class="{ 'desk-pager': !mobile }">
+        <span v-if="!mobile" class="subtle" role="status">共 {{ filteredRows.length }} 条 · 北京时间 UTC+8</span>
+        <el-pagination v-if="filteredRows.length > pageSize" v-model:current-page="page"
+          layout="prev, pager, next" :pager-count="5" :total="filteredRows.length" :page-size="pageSize" />
+      </div>
     </div>
     <ScheduledTaskEditor ref="editor" :api="api" :channels="channels" :mobile="mobile" :refresh="refresh"
-      :can-clone="canClone" :douyin-api="douyinApi" @saved="notify" />
+      :can-clone="canClone" :request-scope="requestScope" :douyin-api="douyinApi" @saved="notify" />
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from "vue"
+import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue"
+import { channelAvatarStyle, channelInitial } from "./channelCard.mjs"
 import { Plus, Refresh } from "@element-plus/icons-vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import { searchRows } from "./search.mjs"
 import { intervalLabel, scheduleError, scheduleRows } from "./scheduledTasks.mjs"
+import { receiptText, scheduleConfirmation } from "./scheduledSubmission.mjs"
 import ScheduledTaskEditor from "./ScheduledTaskEditor.vue"
 
 const props = defineProps({
@@ -108,6 +126,7 @@ const props = defineProps({
   canClone: Boolean,
   douyinApi: Object,
 })
+const heading = inject("taskHeadingActions", null)
 const states = {
   pending: { label: "待发送", type: "primary" },
   paused: { label: "已暂停", type: "info" },
@@ -125,6 +144,8 @@ const loading = ref(false)
 const acting = ref(false)
 const busy = computed(() => loading.value || acting.value)
 const error = ref("")
+const requestScope = ref("")
+const receiptWarning = ref("")
 const channels = ref([])
 const rows = ref([])
 const keyword = ref("")
@@ -188,6 +209,29 @@ function refresh(options) {
   if (!pendingList) pendingList = loadList(options).finally(() => { pendingList = null })
   return pendingList
 }
+async function recoverReceipt() {
+  if (editor.value?.visible || !props.canClone) return
+  const confirmation = scheduleConfirmation(requestScope.value)
+  const id = confirmation.pending()
+  receiptWarning.value = ""
+  if (!id) return
+  try {
+    const { data: { item } } = await props.api.receipt(id)
+    if (item) {
+      confirmation.clear(id)
+      notify("已核对上次确认 · " + receiptText(item), "info")
+      return
+    }
+  } catch (e) {
+    if (e.response?.headers?.["x-schedule-conflict"] === "deleted") {
+      confirmation.clear(id)
+      notify(scheduleError(e), "warning")
+      return
+    }
+  }
+  receiptWarning.value = "上次立即发送结果待确认。请先查询结果，再次提交将复用上次编号。"
+}
+
 async function loadList({ background = false } = {}) {
   loading.value = true
   error.value = ""
@@ -195,6 +239,9 @@ async function loadList({ background = false } = {}) {
     const { data } = await props.api.list()
     rows.value = scheduleRows(data.items, data.channels, props.canClone)
     channels.value = data.channels
+    requestScope.value = data.request_scope
+    if (!background) await recoverReceipt()
+    return data
   } catch (e) {
     if (background && ![401, 403].includes(e.response?.status)) return
     error.value = scheduleError(e)
@@ -235,7 +282,7 @@ async function perform(row, action) {
       })
     }
     if (action === "删除") await props.api.remove(row.id)
-    else await props.api.setEnabled(row.id, action === "恢复")
+    else await props.api.setEnabled(row.id, action === "恢复", row.revision)
     notify("任务已" + action)
     await refresh()
   } catch (e) {
@@ -301,5 +348,34 @@ article p { margin: 6px 0 0; }
   .filters :deep(.el-select__wrapper) { padding-inline: 8px; gap: 4px; }
   .filters .el-button { padding-inline: 8px; }
   .el-pagination { justify-content: center; }
+}
+
+.desk-schedules > header { display: contents; }
+.desk-schedules .schedule-list {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+.desk-schedules .filters {
+  display: grid;
+  grid-template-columns: minmax(0, 360px) 144px auto;
+  justify-content: start;
+  margin: 0;
+}
+.desk-schedules .filters.with-source {
+  grid-template-columns: minmax(0, 360px) 144px 144px auto;
+}
+.desk-schedules .filters .el-select { width: 100%; min-width: 0; }
+.desk-schedules article { padding: 14px 20px; }
+.desk-schedules .desk-pager > span { margin-right: auto; }
+.desk-schedules .el-pagination { margin: 0; }
+@media (max-width: 900px) {
+  .desk-schedules article { padding-inline: 12px; }
+}
+@media (max-width: 640px) {
+  .desk-schedules .filters { grid-template-columns: minmax(0, 1fr) auto; }
+  .desk-schedules .filters.with-source { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+  .desk-schedules .filters .table-search { grid-column: 1 / -1; }
+  .desk-schedules .desk-pager > span { margin-right: 0; }
 }
 </style>

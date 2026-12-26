@@ -122,7 +122,7 @@ class CommonRulesRewriteTests(unittest.IsolatedAsyncioTestCase):
         grok_rewriter.reset_rewrite_runtime_state()
 
     async def test_auto_analyzes_then_applies_common_rules_once_for_all_segments(self):
-        source = "商品100元\n\n联系 @example 电话 18573530930\n微信：wx_example\n#上海 #预约"
+        source = "商品100元\n\n联系 @example 电话 13800000000\n微信：wx_example\n#上海 #预约"
         analysis = fallback_analysis(split_source(source)[1])
         for segment in analysis["segments"]:
             segment.update(content_type="product", confidence=0.9)
@@ -149,7 +149,7 @@ class CommonRulesRewriteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fixed_initial_and_retry_each_apply_common_rules_and_preserve_contacts(self):
         task = rewrite_task()
-        source = "测试门店\n联系 @example\n微信：wx_example\n18573530930\n#上海 #预约"
+        source = "测试门店\n联系 @example\n微信：wx_example\n13800000000\n#上海 #预约"
         request = AsyncMock(side_effect=[("初次改写", None), ("重试后的清晰介绍", None)])
         details = {}
         with patch("db.crud_settings.get_ai_common_rewrite_rules", return_value="共享联系方式保护"), \
@@ -163,7 +163,7 @@ class CommonRulesRewriteTests(unittest.IsolatedAsyncioTestCase):
         for call in request.await_args_list:
             prompt = call.args[2]["messages"][0]["content"]
             self.assertEqual(prompt.count("共享联系方式保护"), 1)
-        for token in ("@example", "wx_example", "18573530930", "#上海", "#预约"):
+        for token in ("@example", "wx_example", "13800000000", "#上海", "#预约"):
             self.assertIn(token, output)
         self.assertEqual(details["rewrite_prompt"], request.await_args_list[1].args[2]["messages"][0]["content"])
 
@@ -174,7 +174,7 @@ class CommonRulesRewriteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("#新增", output)
 
     async def test_fixed_over_limit_never_truncates_protected_contacts_or_html(self):
-        source = '<b>原文门店</b>\n@contact\n13800138000\n<a href="https://t.me/booking">预约</a>\n#上海'
+        source = '<b>原文门店</b>\n@contact\n13800000000\n<a href="https://t.me/booking">预约</a>\n#上海'
         near_limit = "<b>" + "文" * 92 + "</b>"
         self.assertLess(len(near_limit), 100)
         for retry in (False, True):
@@ -195,7 +195,7 @@ class CommonRulesRewriteTests(unittest.IsolatedAsyncioTestCase):
                 remember.assert_not_called()
 
     async def test_fixed_over_limit_uses_existing_skip_and_fallback_policy(self):
-        source = '<b>完整原文</b>\n@contact\n13800138000\n#上海'
+        source = '<b>完整原文</b>\n@contact\n13800000000\n#上海'
         for failure_mode in ("skip", "fallback"):
             with self.subTest(failure_mode=failure_mode), \
                  patch("bot.content_processor.process_content", return_value={"blocked": False, "text": source}), \

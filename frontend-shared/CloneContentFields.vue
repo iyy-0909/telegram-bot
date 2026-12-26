@@ -88,23 +88,9 @@
     <div class="section-title">AI 改写</div>
     <div class="switch-row">
       <span>启用 AI 改写</span>
-      <el-switch v-model="localForm.ai_rewrite_enabled" />
+      <el-switch v-model="localForm.ai_rewrite_enabled" aria-label="启用 AI 改写" />
     </div>
-    <template v-if="localForm.ai_rewrite_enabled">
-      <div class="field-help">先执行现有过滤和联系方式清理，再调用所选模型。未配置密钥或调用失败时按下方策略处理。</div>
-      <div class="form-grid two ai-grid">
-        <el-form-item label="模型供应商"><el-select v-model="localForm.ai_rewrite_provider"><el-option label="Grok（xAI）" value="grok" /><el-option label="DeepSeek" value="deepseek" /></el-select></el-form-item>
-        <el-form-item label="模型名称（可选）"><el-input v-model="localForm.ai_rewrite_model" :placeholder="localForm.ai_rewrite_provider === 'deepseek' ? '默认 deepseek-v4-flash' : '默认 grok-4.3'" /></el-form-item>
-        <el-form-item label="最大输出字数"><el-input-number v-model="localForm.ai_rewrite_max_chars" :min="100" :max="4000" /></el-form-item>
-        <el-form-item label="调用失败时"><el-select v-model="localForm.ai_rewrite_failure_mode"><el-option label="发送清洗后的原文" value="fallback" /><el-option label="跳过本条内容" value="skip" /></el-select></el-form-item>
-      </div>
-      <el-form-item v-if="!usesAdaptiveGrok(localForm.ai_rewrite_provider, localForm.ai_prompt_mode)" label="改写比例">
-        <AiRewriteRatioField v-model="localForm.ai_rewrite_ratio" :provider="localForm.ai_rewrite_provider" />
-      </el-form-item>
-      <el-form-item label="改写提示词">
-        <AiPromptSelect :provider="localForm.ai_rewrite_provider" v-model="localForm.ai_prompt_template_id" v-model:mode="localForm.ai_prompt_mode" v-model:legacy="localForm.ai_rewrite_prompt" :prompts="aiPrompts" />
-      </el-form-item>
-    </template>
+    <AiTaskFields v-if="localForm.ai_rewrite_enabled" :form="localForm" :prompts="aiPrompts" />
   </section>
 
   <section class="form-section">
@@ -119,10 +105,8 @@
 <script setup>
 import VideoWatermark from "./VideoWatermark.vue"
 import { computed } from "vue"
-import { usesAdaptiveGrok } from "./aiContentTypes.mjs"
 import { parseJsonArray, uniqueStrings } from "./cloneKeywords.mjs"
-import AiPromptSelect from "./AiPromptSelect.vue"
-import AiRewriteRatioField from "./AiRewriteRatioField.vue"
+import AiTaskFields from "./AiTaskFields.vue"
 import ReplaceRulesEditor from "./ReplaceRulesEditor.vue"
 import TemplateRulePanel from "./TemplateRulePanel.vue"
 
@@ -167,7 +151,6 @@ function updateTemplateField({ key, value }) {
 .switch-grid { display: flex; flex-wrap: wrap; gap: 10px; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 10px;
   background: var(--el-fill-color-lighter); border-radius: var(--el-border-radius-base); }
-.ai-grid { margin-top: 10px; }
 @media (max-width: 900px) {
   .form-section :deep(.el-input-tag__input) { font-size: 16px; }
   .form-section :deep(.el-input-tag) { min-height: 40px; }

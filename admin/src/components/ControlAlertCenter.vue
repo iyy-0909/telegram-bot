@@ -1,10 +1,7 @@
 <template>
-  <section class="alert-center">
-    <header class="page-header">
-      <div>
-        <h2>系统告警</h2>
-        <p>集中查看克隆、监听、客服机器人和系统运行告警。</p>
-      </div>
+  <section class="alert-center desk-page">
+    <header class="page-header desk-heading">
+      <h1>系统告警</h1>
       <div class="header-actions">
         <request-button :icon="Refresh" :loading="loading" @click="loadAlerts">刷新</request-button>
         <request-button
@@ -19,35 +16,29 @@
       </div>
     </header>
 
-    <el-alert
-      type="info"
-      show-icon
-      :closable="false"
-      title="告警已改为后台系统接收，Telegram 不再发送告警和重复提醒；云台命令功能不受影响。"
-    />
+    <div class="table-panel desk-panel">
+      <div class="summary-grid" aria-label="全部告警统计">
+        <div class="summary-item summary-item--pending">
+          <span>待确认</span><strong>{{ stats?.pending ?? "—" }}</strong>
+        </div>
+        <div class="summary-item summary-item--error">
+          <span>错误</span><strong>{{ stats?.error ?? "—" }}</strong>
+        </div>
+        <div class="summary-item summary-item--warning">
+          <span>警告</span><strong>{{ stats?.warning ?? "—" }}</strong>
+        </div>
+        <div class="summary-item">
+          <span>已确认</span><strong>{{ stats?.acknowledged ?? "—" }}</strong>
+        </div>
+        <div class="summary-item summary-item--resolved">
+          <span>已恢复</span><strong>{{ stats?.resolved ?? "—" }}</strong>
+        </div>
+      </div>
 
-    <div class="summary-grid">
-      <div class="summary-item summary-item--pending">
-        <span>待确认</span><strong>{{ stats.pending || 0 }}</strong>
-      </div>
-      <div class="summary-item summary-item--error">
-        <span>错误</span><strong>{{ stats.error || 0 }}</strong>
-      </div>
-      <div class="summary-item summary-item--warning">
-        <span>警告</span><strong>{{ stats.warning || 0 }}</strong>
-      </div>
-      <div class="summary-item">
-        <span>已确认</span><strong>{{ stats.acknowledged || 0 }}</strong>
-      </div>
-      <div class="summary-item summary-item--resolved">
-        <span>已恢复</span><strong>{{ stats.resolved || 0 }}</strong>
-      </div>
-    </div>
-
-    <div class="table-panel">
-      <div class="filters">
+      <div class="filters desk-tools" role="search" aria-label="告警筛选">
         <el-input
           v-model="filters.q"
+          aria-label="搜索系统告警"
           :prefix-icon="Search"
           clearable
           placeholder="搜索标题 / 详情 / 任务 / 频道 / Bot"
@@ -66,19 +57,16 @@
           <el-option label="警告" value="warning" />
           <el-option label="信息" value="info" />
         </el-select>
-        <el-input
-          v-model="filters.module"
-          clearable
-          placeholder="模块，例如 listener_health"
-          @keyup.enter="applyFilters"
-          @clear="applyFilters"
-        />
-        <request-button type="primary" :icon="Search" @click="applyFilters">查询</request-button>
+        <el-button :icon="Filter" class="more-filters" plain :type="advancedLabels.length ? 'primary' : 'default'"
+          :title="advancedLabels.join('、') || '更多筛选'" aria-haspopup="dialog" @click="openFilters">
+          更多筛选{{ advancedLabels.length ? ' (' + advancedLabels.length + ')' : '' }}
+        </el-button>
+        <div class="query-actions">
+          <request-button type="primary" @click="applyFilters">查询</request-button>
+          <request-button link type="primary" @click="resetFilters">重置筛选</request-button>
+        </div>
       </div>
 
-      <el-checkbox v-if="filters.status === 'pending' && !filters.q.trim()" v-model="filters.grouped" @change="applyFilters">
-        合并同任务、同目标的同类告警（显示最新详情）
-      </el-checkbox>
       <el-alert v-if="loadError" type="error" show-icon :closable="false" class="load-error">
         <template #title>{{ loadError }}</template>
         <request-button link type="primary" :loading="loading" @click="loadAlerts">重新加载</request-button>
@@ -88,23 +76,13 @@
         v-else
         v-loading="loading"
         :data="alerts"
-        border
-        height="492"
-        empty-text="当前筛选条件下没有告警。"
+        class="desk-table"
+        max-height="580"
+        empty-text="当前没有匹配的告警，可调整或重置筛选。"
         row-key="id"
         :row-class-name="alertRowClass"
         @row-click="handleRowClick"
       >
-        <el-table-column v-if="!compact" label="时间" width="180">
-          <template #default="{ row }">{{ formatTime(row.updated_at || row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column v-if="!compact" label="级别" width="88" align="center">
-          <template #default="{ row }">
-            <span class="alert-badge" :class="`alert-badge--${row.level || 'info'}`">
-              {{ levelLabel(row.level) }}
-            </span>
-          </template>
-        </el-table-column>
         <el-table-column label="告警" :min-width="compact ? 145 : 242" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="alert-title">{{ row.title || "未命名告警" }}</div>
@@ -115,6 +93,17 @@
             <div class="alert-meta">{{ row.module || "系统" }} · #{{ row.id }}</div>
           </template>
         </el-table-column>
+        <el-table-column v-if="!compact" label="时间" width="180">
+          <template #default="{ row }">{{ formatTime(row.updated_at || row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column v-if="!compact" label="级别" width="88" align="center">
+          <template #default="{ row }">
+            <el-tag class="alert-badge" :class="`alert-badge--${row.level || 'info'}`" size="small"
+              :type="row.level === 'error' ? 'danger' : row.level === 'warning' ? 'warning' : 'info'">
+              {{ levelLabel(row.level) }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column v-if="!compact" label="关联对象" min-width="190" show-overflow-tooltip>
           <template #default="{ row }">{{ contextSummary(row) }}</template>
         </el-table-column>
@@ -123,12 +112,13 @@
         </el-table-column>
         <el-table-column v-if="!compact" label="状态" width="100" align="center">
           <template #default="{ row }">
-            <span class="alert-badge" :class="`alert-badge--${row.status || 'pending'}`">
+            <el-tag class="alert-badge" :class="`alert-badge--${row.status || 'pending'}`" size="small"
+              :type="row.status === 'resolved' ? 'success' : row.status === 'acknowledged' ? 'info' : 'warning'">
               {{ alertStatusLabel(row.status) }}
-            </span>
+            </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" :width="compact ? 100 : 236" :fixed="compact ? false : 'right'">
+        <el-table-column label="操作" align="center" :width="compact ? 108 : 236" :fixed="compact ? false : 'right'">
           <template #default="{ row }">
             <request-button
               v-if="taskType(row)"
@@ -137,7 +127,7 @@
               :icon="Document"
               @click.stop="openTask(row)"
             >任务</request-button>
-            <request-button link :icon="View" @click.stop="openDetail(row)">详情</request-button>
+            <request-button link type="primary" :icon="View" @click.stop="openDetail(row)">详情</request-button>
             <request-button
               v-if="row.status === 'pending'"
               type="primary"
@@ -152,19 +142,30 @@
         </el-table-column>
       </el-table>
 
-      <el-pagination
-        v-if="total > pageSize"
-        v-model:current-page="page"
-        background
-        layout="prev, pager, next, total"
-        :page-size="pageSize"
-        :total="total"
-        @current-change="loadAlerts"
-      />
+      <div v-if="!loadError && total" class="desk-pager">
+        <span role="status">共 {{ total }} {{ canGroup && filters.grouped ? "组" : "条" }}</span>
+        <el-pagination v-model:current-page="page" background layout="prev, pager, next" :pager-count="5"
+          :page-size="pageSize" :total="total" :disabled="loading" @current-change="loadAlerts" />
+      </div>
     </div>
+    <p class="notice">告警仅在后台接收，Telegram 不再发送告警和重复提醒。云台命令功能不受影响。</p>
 
-    <el-dialog v-model="detailVisible" title="告警详情" width="680px" class="alert-detail-dialog">
-      <el-descriptions v-if="selectedAlert" :column="2" border>
+    <el-dialog v-model="filtersVisible" title="更多筛选" class="form-dialog" align-center append-to-body width="min(440px, calc(100vw - 24px))">
+      <el-form label-position="top" @submit.prevent="applyAdvanced">
+        <el-form-item label="告警模块">
+          <el-input v-model="draft.module" clearable placeholder="模块，例如 listener_health" />
+        </el-form-item>
+        <el-checkbox v-if="canGroup" v-model="draft.grouped">合并同任务、同目标的同类告警</el-checkbox>
+        <p class="notice">{{ canGroup ? "合并后只显示最新详情，整组已读会确认组内所有告警。" : "仅在未输入关键词且状态是待确认时可以合并同类告警。" }}</p>
+      </el-form>
+      <template #footer>
+        <request-button @click="filtersVisible = false">取消</request-button>
+        <request-button type="primary" @click="applyAdvanced">应用筛选</request-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="detailVisible" title="告警详情" width="min(680px, calc(100vw - 24px))" align-center class="alert-detail-dialog form-dialog">
+      <el-descriptions v-if="selectedAlert" :column="compact ? 1 : 2" border>
         <el-descriptions-item label="告警 ID">{{ selectedAlert.id }}</el-descriptions-item>
         <el-descriptions-item label="状态">{{ alertStatusLabel(selectedAlert.status) }}</el-descriptions-item>
         <el-descriptions-item label="级别">{{ levelLabel(selectedAlert.level) }}</el-descriptions-item>
@@ -203,7 +204,7 @@ import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 const requestProps = defineProps({ requestActions: { type: Object, default: () => ({}) } })
 
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from "vue"
-import { CircleCheck, Document, Refresh, Search, View } from "@element-plus/icons-vue"
+import { CircleCheck, Document, Filter, Refresh, Search, View } from "@element-plus/icons-vue"
 import { ElMessage, ElMessageBox } from "element-plus"
 import {
   acknowledgeSelectedControlAlerts,
@@ -216,7 +217,7 @@ const compact = ref(media.matches)
 const updateLayout = () => { compact.value = media.matches }
 const alerts = ref([])
 const pendingIds = computed(() => alerts.value.filter(row => row.status === "pending").flatMap(row => row.alert_ids || [row.id]))
-const stats = ref({})
+const stats = ref(null)
 const total = ref(0)
 const page = ref(1)
 const pageSize = 10
@@ -227,7 +228,15 @@ const acknowledgingAll = ref(false)
 const detailVisible = ref(false)
 const selectedAlert = ref(null)
 
-const filters = reactive({ q: "", status: "pending", level: "all", module: "", grouped: true })
+const emptyFilters = { q: "", status: "all", level: "all", module: "", grouped: true }
+const filters = reactive({ ...emptyFilters, status: "pending" })
+const filtersVisible = ref(false)
+const draft = reactive({ module: "", grouped: true })
+const canGroup = computed(() => filters.status === "pending" && !filters.q.trim())
+const advancedLabels = computed(() => [
+  filters.module && `模块 ${filters.module}`,
+  canGroup.value && !filters.grouped && "不合并告警",
+].filter(Boolean))
 const rawEmit = defineEmits(["open-task"])
 const emit = useRequestEmit(rawEmit, requestProps)
 
@@ -261,11 +270,30 @@ async function fetchAlerts({ signal, silent }) {
     total.value = Number(response.data?.total || 0)
   } catch (error) {
     if (signal.aborted) return
+    stats.value = null
     loadError.value = errorText(error, "加载系统告警失败")
     return "failed"
   } finally {
     if (!signal.aborted) loading.value = false
   }
+}
+
+function openFilters() {
+  draft.module = filters.module
+  draft.grouped = filters.grouped
+  filtersVisible.value = true
+}
+
+function applyAdvanced() {
+  filters.module = draft.module.trim()
+  filters.grouped = draft.grouped
+  filtersVisible.value = false
+  return applyFilters()
+}
+
+function resetFilters() {
+  Object.assign(filters, emptyFilters)
+  return applyFilters()
 }
 
 function applyFilters() {
@@ -386,44 +414,53 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.alert-center { min-width: 0; }
-.page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
-.page-header h2 { margin: 0; font-size: 20px; }
-.page-header p { margin: 4px 0 0; color: var(--el-text-color-secondary, #6b7280); font-size: 13px; }
-.header-actions { display: flex; gap: 10px; }
-.summary-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
-.summary-item { display: flex; min-height: 64px; align-items: center; justify-content: space-between; padding: 0 16px; border: 1px solid var(--el-border-color, #e5e7eb); border-radius: 6px; background: var(--el-bg-color, #fff); }
-.summary-item span { color: var(--el-text-color-secondary, #6b7280); }
-.summary-item strong { font-size: 24px; }
-.summary-item--pending strong, .summary-item--warning strong { color: var(--el-color-warning, #e6a23c); }
-.summary-item--error strong { color: var(--el-color-danger, #f56c6c); }
-.summary-item--resolved strong { color: var(--el-color-success, #67c23a); }
-.table-panel { padding: 16px; border: 1px solid var(--el-border-color, #e5e7eb); border-radius: 6px; background: var(--el-bg-color, #fff); }
-.filters { display: grid; grid-template-columns: minmax(260px, 2fr) 140px 140px minmax(180px, 1fr) auto; gap: 10px; margin-bottom: 14px; }
+.header-actions, .query-actions { display: flex; align-items: center; gap: 10px; }
+.header-actions :deep(.el-button), .query-actions :deep(.el-button) { margin: 0; }
+.table-panel { container-type: inline-size; }
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 16px 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.summary-item { display: flex; align-items: center; justify-content: center; gap: 10px; min-width: 0; }
+.summary-item + .summary-item { border-left: 1px solid var(--el-border-color-lighter); }
+.summary-item span { color: var(--el-text-color-regular); }
+.summary-item strong { font-size: 18px; font-variant-numeric: tabular-nums; color: var(--el-text-color-primary); }
+.summary-item--pending strong, .summary-item--warning strong { color: var(--el-color-warning-dark-2); }
+.summary-item--error strong { color: var(--el-color-danger-dark-2); }
+.summary-item--resolved strong { color: var(--el-color-success-dark-2); }
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 360px) 132px 132px max-content max-content;
+  justify-content: start;
+}
+.filters > * { min-width: 0; }
+.notice { margin: 0; color: var(--el-text-color-regular); font-size: 13px; line-height: 1.5; }
 .load-error { margin-bottom: 14px; }
-.alert-title { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.alert-meta { margin-top: 3px; color: var(--el-text-color-secondary, #6b7280); font-size: 12px; }
-.alert-badge { display: inline-flex; min-width: 40px; height: 22px; align-items: center; justify-content: center; padding: 0 7px; border-radius: 4px; color: #fff; font-size: 12px; line-height: 1; }
-.alert-badge--error { background: var(--el-color-danger, #f56c6c); }
-.alert-badge--warning, .alert-badge--pending { background: var(--el-color-warning, #e6a23c); }
-.alert-badge--info { background: var(--el-text-color-secondary, #6b7280); }
-.alert-badge--acknowledged { background: var(--el-color-success, #67c23a); }
-.alert-badge--resolved { background: var(--el-color-info, #909399); }
+.alert-title { overflow: hidden; color: var(--el-text-color-primary); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.alert-meta { margin-top: 3px; color: var(--el-text-color-regular); font-size: 12px; }
 :deep(.alert-row--task) { cursor: pointer; }
 :deep(.alert-row--task:hover > td.el-table__cell) { background: var(--el-color-primary-light-9, #ecf5ff) !important; }
-.el-pagination { justify-content: flex-end; margin-top: 14px; }
 .detail-block { margin-top: 16px; }
 .detail-label { margin-bottom: 8px; font-weight: 600; }
 .detail-block pre { max-height: 260px; margin: 0; overflow: auto; padding: 12px; border: 1px solid var(--el-border-color, #e5e7eb); border-radius: 4px; background: var(--el-fill-color-light); font: inherit; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+@container (max-width: 800px) {
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)) max-content; gap: 8px; }
+  .filters .el-input { grid-column: span 2; }
+  .query-actions { grid-area: 1 / 3; }
+}
+@container (max-width: 620px) {
+  .summary-grid { padding-block: 12px; }
+  .summary-item { flex-direction: column; gap: 4px; font-size: 12px; }
+  .summary-item strong { font-size: 16px; }
+  .query-actions { gap: 6px; }
+  .filters :deep(.el-button:not(.is-link)) { padding-inline: 8px; }
+  .filters :deep(.el-select__wrapper) { padding-inline: 6px; gap: 2px; }
+}
 @media (max-width: 900px) {
-  .page-header { align-items: stretch; flex-direction: column; }
-  .header-actions { display: grid; grid-template-columns: 1fr 1fr; }
-  .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .filters { grid-template-columns: 1fr 1fr; }
-  .filters > :first-child, .filters > :nth-child(4) { grid-column: 1 / -1; }
-  .table-panel { padding: 12px; overflow: hidden; }
   .alert-title { white-space: normal; overflow-wrap: anywhere; }
   .table-panel :deep(.cell .el-button) { margin: 0; min-height: 36px; width: 100%; }
-  :deep(.alert-detail-dialog) { width: calc(100% - 24px) !important; margin: 12px auto; }
+  :deep(.alert-detail-dialog .el-descriptions__content) { overflow-wrap: anywhere; }
 }
 </style>

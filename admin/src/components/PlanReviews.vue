@@ -1,15 +1,27 @@
 <template>
   <section v-loading="loading" class="review-list">
-    <div class="filters">
+    <div class="filters desk-tools" role="search" aria-label="套餐申请筛选">
       <el-input v-model="keyword" :prefix-icon="Search" clearable placeholder="搜索用户名 / 账号 ID / 申请编号" aria-label="搜索套餐申请" />
       <el-select v-model="state" aria-label="申请状态">
         <el-option label="全部状态" value="all" />
         <el-option v-for="([label], key) in planStates" :key="key" :value="key" :label="label" />
       </el-select>
+      <request-button link type="primary" :disabled="!hasFilters" @click="resetFilters">重置筛选</request-button>
     </div>
-    <el-table :data="visibleRequests" height="492" row-key="id" border :empty-text="keyword || state !== 'all' ? '没有匹配的套餐申请' : '暂无套餐申请'">
+    <el-table :data="visibleRequests" class="desk-table" max-height="580" row-key="id"
+      :empty-text="hasFilters ? '没有匹配的套餐申请，请调整或重置筛选。' : '暂无套餐申请。'">
+      <el-table-column label="用户名" prop="username" min-width="190" show-overflow-tooltip>
+        <template #default="{ row }">
+          <div class="applicant">
+            <span class="desk-identity" aria-hidden="true">{{ Array.from(row.username || "用户")[0].toUpperCase() }}</span>
+            <div class="applicant-label">
+              <strong :title="row.username">{{ row.username || "用户" }}</strong>
+              <small>账号 #{{ row.user_id }}</small>
+            </div>
+          </div>
+        </template>
+      </el-table-column>
       <el-table-column label="申请编号" width="90"><template #default="{row}">#{{ row.id }}</template></el-table-column>
-      <el-table-column label="用户名" prop="username" min-width="144" show-overflow-tooltip />
       <el-table-column label="申请内容" min-width="140">
         <template #default="{row}">{{ label(row) }}</template>
       </el-table-column>
@@ -20,7 +32,9 @@
         <template #default="{row}">{{ row.previous_expiry ? planTime(row.previous_expiry) : "永久有效" }}</template>
       </el-table-column>
       <el-table-column label="状态" width="100" align="center">
-        <template #default="{row}"><el-tag :type="planStates[row.status][1]" size="small">{{ planStates[row.status][0] }}</el-tag></template>
+        <template #default="{ row }">
+          <el-tag :type="planStates[row.status]?.[1] || 'info'" size="small">{{ planStates[row.status]?.[0] || "未知" }}</el-tag>
+        </template>
       </el-table-column>
       <el-table-column label="审核结果" min-width="185" show-overflow-tooltip>
         <template #default="{row}">{{ row.reason || planTime(row.granted_until) }}</template>
@@ -31,9 +45,12 @@
         </template>
       </el-table-column>
     </el-table>
-    <el-pagination v-if="filtered.length > 10" v-model:current-page="page" layout="prev, pager, next" :pager-count="5" :page-size="10" :total="filtered.length" />
+    <div v-if="filtered.length" class="desk-pager">
+      <span role="status">共 {{ filtered.length }} 条</span>
+      <el-pagination v-model:current-page="page" layout="prev, pager, next" background :pager-count="5" :page-size="10" :total="filtered.length" :disabled="loading" />
+    </div>
 
-    <el-dialog v-model="visible" :title="pending ? '审核套餐申请' : '申请详情'" width="min(480px, 94vw)"
+    <el-dialog v-model="visible" class="form-dialog" align-center :title="pending ? '审核套餐申请' : '申请详情'" width="min(480px, 94vw)"
       append-to-body destroy-on-close :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving">
       <template v-if="selected">
         <el-descriptions :column="1" border label-width="108px" class="review-info">
@@ -87,6 +104,7 @@ const rawEmit = defineEmits(["reviewed"])
 const emit = useRequestEmit(rawEmit, props)
 const keyword = ref("")
 const state = ref("all")
+const hasFilters = computed(() => !!keyword.value || state.value !== "all")
 const page = ref(1)
 const selected = ref(null)
 const visible = ref(false)
@@ -101,11 +119,15 @@ const preview = computed(() => planTime(extendedExpiry(carry.value ? selected.va
 const filtered = computed(() => {
   const term = keyword.value.trim().toLowerCase().replace(/^#/, "")
   return props.rows.filter(row => (state.value === "all" || row.status === state.value) &&
-    (!term || row.username.toLowerCase().includes(term) || [String(row.id), String(row.user_id)].includes(term)))
+    (!term || (row.username || "").toLowerCase().includes(term) || [String(row.id), String(row.user_id)].includes(term)))
 })
 const visibleRequests = computed(() => filtered.value.slice((page.value - 1) * 10, page.value * 10))
 watch([keyword, state], () => { page.value = 1 })
 watch(filtered, rows => { page.value = Math.min(page.value, Math.ceil(rows.length / 10) || 1) })
+function resetFilters() {
+  keyword.value = ""
+  state.value = "all"
+}
 function label(row) {
   return `${row.kind === "renew" ? "续期" : "开通"}付费版 ${row.days} 天`
 }
@@ -137,12 +159,16 @@ async function review() {
 </script>
 
 <style scoped>
-.review-list { padding: 16px; background: var(--el-bg-color); min-width: 0; }
-.filters { display: grid; grid-template-columns: minmax(0, 380px) 150px; gap: 10px; margin-bottom: 14px; }
+.review-list { min-width: 0; container-type: inline-size; }
+.filters { display: grid; grid-template-columns: minmax(0, 360px) 140px max-content; justify-content: start; }
+.filters > * { min-width: 0; }
+.applicant { display: flex; align-items: center; gap: 10px; }
+.applicant-label { min-width: 0; line-height: 1.5; }
+.applicant-label strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-primary); }
+.applicant-label small { color: var(--el-text-color-regular); }
 .review-info { margin-bottom: 16px; overflow-wrap: anywhere; }
-.el-pagination { justify-content: flex-end; margin-top: 14px; }
-@media (max-width: 600px) {
-  .filters { grid-template-columns: 1fr; }
-  .review-list { padding: 10px; }
+@container (max-width: 520px) {
+  .filters { grid-template-columns: minmax(0, 1fr) max-content; }
+  .filters .el-input { grid-column: 1 / -1; }
 }
 </style>

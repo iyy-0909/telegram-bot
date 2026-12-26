@@ -94,7 +94,7 @@ class ImportAiPromptPackTests(unittest.TestCase):
             """
         )
         connection.execute(
-            "INSERT INTO user_accounts(id, username) VALUES(1, 'a18573530930')"
+            "INSERT INTO user_accounts(id, username) VALUES(1, 'a13800000000')"
         )
         connection.execute(
             "INSERT INTO ai_prompt_templates"
@@ -121,12 +121,12 @@ class ImportAiPromptPackTests(unittest.TestCase):
         result = import_prompt_pack(
             self.database,
             self.pack,
-            "a18573530930",
+            "a13800000000",
             update_system_default=True,
         )
         self.assertEqual(result["mode"], "dry-run")
         self.assertEqual(result["plan"]["owner_id"], 1)
-        self.assertEqual(result["plan"]["username"], "a18573530930")
+        self.assertEqual(result["plan"]["username"], "a13800000000")
         self.assertEqual(result["plan"]["schema_changes"], ["ai_prompt_templates.content_type"])
         self.assertEqual(self.database.read_bytes(), before)
         with self.assertRaises(ImportValidationError):
@@ -136,7 +136,7 @@ class ImportAiPromptPackTests(unittest.TestCase):
         result = import_prompt_pack(
             self.database,
             self.pack,
-            "a18573530930",
+            "a13800000000",
             apply=True,
             update_system_default=True,
         )
@@ -186,7 +186,7 @@ class ImportAiPromptPackTests(unittest.TestCase):
         second = import_prompt_pack(
             self.database,
             self.pack,
-            "a18573530930",
+            "a13800000000",
             apply=True,
             update_system_default=True,
         )
@@ -201,7 +201,7 @@ class ImportAiPromptPackTests(unittest.TestCase):
             import_prompt_pack(
                 self.database,
                 self.pack,
-                "a18573530930",
+                "a13800000000",
                 apply=True,
                 update_system_default=True,
             )
@@ -217,13 +217,13 @@ class ImportAiPromptPackTests(unittest.TestCase):
         finally:
             connection.close()
         with self.assertRaisesRegex(ImportValidationError, "同时存在新旧"):
-            import_prompt_pack(self.database, self.pack, "a18573530930")
+            import_prompt_pack(self.database, self.pack, "a13800000000")
 
     def test_system_default_is_untouched_without_explicit_flag(self):
         result = import_prompt_pack(
             self.database,
             self.pack,
-            "a18573530930",
+            "a13800000000",
             apply=True,
         )
         self.assertTrue(result["verified"])

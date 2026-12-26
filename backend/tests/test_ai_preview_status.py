@@ -26,7 +26,12 @@ class AiPreviewStatusTests(unittest.IsolatedAsyncioTestCase):
             release.set()
             body = first + b"".join([part async for part in stream])
         self.assertEqual(owners, [(7, 7)])
-        self.assertEqual(json.loads(body), {"text": "📚 读书会", "error": None, "rewrite_status": "changed"})
+        result = json.loads(body)
+        self.assertEqual(result["original_text"], "读书会")
+        self.assertEqual(result["text"], "📚 读书会")
+        self.assertEqual(result["rewritten_text"], result["text"])
+        self.assertEqual(result["rewrite_status"], "changed")
+        self.assertIsNone(result["error"])
 
     async def test_invalid_request_is_rejected_before_starting_stream(self):
         with self.assertRaises(HTTPException) as exc:
@@ -40,7 +45,10 @@ class AiPreviewStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.media_type, "application/json")
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertEqual(response.headers["x-accel-buffering"], "no")
-        self.assertEqual(body, {"text": "", "error": "模型额度不足（402）"})
+        self.assertEqual(body["error"], "模型额度不足（402）")
+        self.assertEqual(body["text"], "")
+        self.assertEqual(body["rewritten_text"], "")
+        self.assertEqual(body["status"], "failed")
 
     async def test_disconnect_and_deadline_both_stop_pending_preview(self):
         for disconnect in (True, False):

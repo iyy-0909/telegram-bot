@@ -1,134 +1,77 @@
 <template>
-  <div class="support-page">
-    <div class="page-hero">
-      <div>
-        <div class="title">客服机器人</div>
-        <div class="subtitle">群内客服模式：每个 Bot 独立 polling、客服群、欢迎语和话题会话。</div>
-      </div>
-      <div class="summary">
-        <div class="summary-item">
-          <span>配置</span>
-          <strong>{{ stats.total }}</strong>
+  <div class="desk-page">
+    <header class="desk-heading">
+      <h1>客服机器人</h1>
+      <request-button type="primary" :icon="Plus" @click="openCreate">新增客服 Bot</request-button>
+    </header>
+    <AssetList kind="support" label="客服机器人" :rows="items" :bots="bots" :loading="loading" :error="loadError" :retry="load"
+      placeholder="搜索名称、用户名、客服群 ID 或错误" empty-text="暂无客服 Bot，请点击“新增客服 Bot”创建客服接待配置。">
+      <template #summary>
+        <div class="support-summary">
+          <span>共 {{ stats.total }} 个配置，已启用接收 {{ stats.polling }} 个，<span :class="{ failure: stats.error }">异常 {{ stats.error }} 个</span></span>
+          <span>请在 Telegram 客服群话题内回复客户。</span>
         </div>
-        <div class="summary-item success">
-          <span>Polling</span>
-          <strong>{{ stats.polling }}</strong>
-        </div>
-        <div class="summary-item danger">
-          <span>异常</span>
-          <strong>{{ stats.error }}</strong>
-        </div>
-      </div>
-    </div>
+      </template>
+      <template #default="{ visibleRows, compact, page }">
+        <el-table :key="page" :data="visibleRows" v-loading="loading" class="desk-table" row-key="id"
+          :show-header="!compact" max-height="clamp(360px, 100dvh - 306px, 740px)" aria-label="客服机器人列表">
+          <el-table-column label="客服机器人" min-width="194">
+            <template #default="{ row }">
+              <AssetIdentity :row="row" :username="botUsername(row)" />
+            </template>
+          </el-table-column>
+          <el-table-column label="Bot 来源 / 价格" min-width="134">
+            <template #default="{ row }">
+              <span class="record-line" :title="supportBotLabel(row)">{{ supportBotLabel(row) }}</span>
+              <span class="record-meta record-line" :title="row.price">价格 {{ row.price || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="客服群 ID" min-width="154">
+            <template #default="{ row }">
+              <span v-if="compact" class="record-label">客服群 ID</span>
+              <CopyText v-if="row.support_group_chat_id" :value="row.support_group_chat_id" />
+              <span v-else>未配置</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态 / 接收消息" class-name="record-state" width="126">
+            <template #default="{ row }">
+              <div><StatusTag :status="row.status" /></div>
+              <StatusTag :status="supportReception(row)" :labels="receptionLabels" />
+            </template>
+          </el-table-column>
+          <el-table-column label="最后错误" min-width="108">
+            <template #default="{ row }">
+              <span v-if="compact" class="record-label">最后错误</span>
+              <ErrorText :message="row.last_error" />
+            </template>
+          </el-table-column>
+          <el-table-column label="欢迎语" min-width="120" class-name="record-wide" :show-overflow-tooltip="!compact">
+            <template #default="{ row }">
+              <span v-if="compact" class="record-label">欢迎语</span>
+              <el-tag v-if="row.welcome_message" size="small" effect="plain" class="welcome-type-tag">
+                {{ welcomeTextTypeLabel(row.welcome_text_type) }}
+              </el-tag>
+              {{ row.welcome_message || row.welcome_media_file_id || '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" class-name="record-actions" width="148" align="center">
+            <template #default="{ row }">
+              <request-button link type="primary" @click="openEdit(row)">编辑</request-button>
+              <request-button link type="primary" @click="testBot(row)">检测</request-button>
+              <AssetMore :label="row.name || '客服 Bot #' + row.id" subject="消息接收" remove-subject="客服 Bot" :enabled="row.polling_enabled"
+                :disable-notice="'确定停用“' + row.name + '”的消息接收？停用后将不再接收客户消息。'"
+                :toggle="() => togglePolling(row)" :remove="() => remove(row)" />
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+    </AssetList>
 
-    <div class="toolbar">
-      <el-alert
-        title="客服回复在 Telegram 客服群话题内完成，后台只负责配置和只读管理。"
-        type="info"
-        show-icon
-        :closable="false"
-        class="page-alert"
-      />
-      <request-button type="primary" @click="openCreate">
-        <el-icon><Plus /></el-icon>
-        新增客服 Bot
-      </request-button>
-    </div>
-
-    <el-card class="table-card">
-      <TableSearch v-model="keyword" label="搜索客服机器人" placeholder="搜索名称 / 用户名 / 客服群ID / 状态 / 错误" :count="filteredItems.length" :total="items.length" />
-      <el-table
-        :data="filteredItems"
-        v-loading="loading"
-        border
-        stripe
-        height="492"
-        :empty-text="keyword.trim() ? '没有匹配的客服机器人，请调整或清空搜索。' : '暂无客服 Bot，请点击“新增客服 Bot”创建客服接待配置。'"
-      >
-        <el-table-column prop="name" label="名称" min-width="150" />
-        <el-table-column prop="price" label="价格" min-width="110" show-overflow-tooltip>
-          <template #default="{ row }">
-            {{ row.price || "-" }}
-          </template>
-        </el-table-column>
-        <el-table-column label="Bot用户名" min-width="150" show-overflow-tooltip>
-          <template #default="{ row }">
-            <CopyText
-              v-if="botUsername(row)"
-              :value="botUsername(row)"
-              :text="botUsername(row)"
-              tone="primary"
-            />
-            <span v-else>-</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="Bot" min-width="160">
-          <template #default="{ row }">
-            <el-tag size="small" effect="plain">
-              {{ botLabel(row) }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="客服群 chat_id" min-width="170">
-          <template #default="{ row }">
-            <span class="mono-text">{{ row.support_group_chat_id || "-" }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="polling" width="100">
-          <template #default="{ row }">
-            <StatusTag :status="row.polling_enabled ? 'running' : 'stopped'" />
-          </template>
-        </el-table-column>
-        <el-table-column prop="status" label="状态" width="100">
-          <template #default="{ row }">
-            <StatusTag :status="row.status" />
-          </template>
-        </el-table-column>
-        <el-table-column label="最后错误" min-width="220" show-overflow-tooltip>
-          <template #default="{ row }">
-            <ErrorText :message="row.last_error" />
-          </template>
-        </el-table-column>
-        <el-table-column label="欢迎语" min-width="220" show-overflow-tooltip>
-          <template #default="{ row }">
-            <el-tag
-              v-if="row.welcome_message"
-              size="small"
-              effect="plain"
-              class="welcome-type-tag"
-            >
-              {{ welcomeTextTypeLabel(row.welcome_text_type) }}
-            </el-tag>
-            {{ row.welcome_message || row.welcome_media_file_id || "-" }}
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="280" fixed="right">
-          <template #default="{ row }">
-            <div class="row-actions">
-              <request-button size="small" @click="openEdit(row)">
-                <el-icon><Edit /></el-icon>
-                编辑
-              </request-button>
-              <request-button size="small" @click="testBot(row)">
-                <el-icon><CircleCheck /></el-icon>
-                检测
-              </request-button>
-              <request-button size="small" @click="togglePolling(row)">
-                {{ row.polling_enabled ? "停用" : "启用" }}
-              </request-button>
-              <request-button size="small" type="danger" plain @click="remove(row)">
-                <el-icon><Delete /></el-icon>
-                删除
-              </request-button>
-            </div>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
-
-    <el-dialog v-model="dialogVisible" :title="form.id ? '编辑客服 Bot' : '新增客服 Bot'" width="760px">
-      <el-form label-width="150px">
-        <el-form-item label="名称">
+    <el-dialog v-model="dialogVisible" class="form-dialog" align-center :close-on-click-modal="false"
+      :show-close="!saving" :close-on-press-escape="!saving" :title="form.id ? '编辑客服 Bot' : '新增客服 Bot'" width="min(760px, calc(100vw - 24px))"
+      :before-close="done => { welcomeUpload.reset(); done() }">
+      <el-form label-width="150px" class="support-form" :disabled="saving">
+        <el-form-item label="名称" required :error="attempted && !form.name.trim() ? '请填写名称' : ''">
           <el-input v-model="form.name" placeholder="例如：杭州客服 Bot" />
         </el-form-item>
 
@@ -136,17 +79,23 @@
           <el-input v-model="form.price" placeholder="例如：基础版 99/月，或填写备注价格" />
         </el-form-item>
 
-        <el-form-item label="复用已有 Bot">
+        <el-form-item label="Bot 来源">
+          <el-radio-group v-model="form.bot_mode">
+            <el-radio-button value="bound">复用已有 Bot</el-radio-button>
+            <el-radio-button value="independent">独立 Bot</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="form.bot_mode === 'bound'" label="复用已有 Bot" :error="identityError">
           <BotSelect v-model="form.bot_id" :bots="props.bots" placeholder="选择 Bot" />
         </el-form-item>
 
-        <el-form-item label="或填写 Bot Token">
+        <el-form-item v-else label="独立 Bot Token" :error="identityError">
           <el-input
             v-model="form.bot_token"
             type="password"
             show-password
             autocomplete="new-password"
-            :placeholder="form.id ? '留空表示不修改 Token' : '填写独立客服 Bot Token'"
+            :placeholder="form.has_bot_token ? '留空表示不修改 Token' : '填写独立客服 Bot Token'"
           />
           <div class="field-tip">
             已保存的 Token 不会回显，避免在浏览器中泄露。需要更换时再填写新 Token。
@@ -157,8 +106,8 @@
           <el-input v-model="form.support_group_chat_id" placeholder="-100..." />
         </el-form-item>
 
-        <el-form-item label="polling">
-          <el-switch v-model="form.polling_enabled" />
+        <el-form-item label="接收消息">
+          <el-switch v-model="form.polling_enabled" aria-label="接收消息" />
         </el-form-item>
 
         <el-form-item label="后台链接">
@@ -174,7 +123,7 @@
         </el-form-item>
 
         <el-form-item label="欢迎媒体类型">
-          <el-select v-model="form.welcome_media_type">
+          <el-select v-model="form.welcome_media_type" :disabled="uploadingMedia || saving">
             <el-option label="纯文本" value="text" />
             <el-option label="图片 photo" value="photo" />
             <el-option label="视频 video" value="video" />
@@ -192,20 +141,22 @@
                 accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.zip,.rar,.7z,.txt"
                 :show-file-list="false"
                 :http-request="uploadWelcomeMedia"
-                :before-upload="beforeWelcomeMediaUpload"
+                :disabled="saving"
               >
-                <request-button :loading="uploadingMedia">
-                  上传媒体
+                <request-button :disabled="saving">
+                  {{ uploadingMedia ? "重新选择媒体" : "上传媒体" }}
                 </request-button>
               </el-upload>
               <request-button
-                v-if="form.welcome_media_file_id"
-                @click="clearWelcomeMedia"
+                v-if="form.welcome_media_file_id || uploadingMedia"
+                :disabled="saving"
+                @click="welcomeUpload.clear"
               >
                 清空媒体
               </request-button>
             </div>
-            <div class="field-tip">
+            <div v-if="uploadingMedia" class="field-tip" role="status">欢迎媒体上传中，完成后可保存。</div>
+            <div v-else class="field-tip">
               上传后 /start 时优先发送媒体，欢迎文本作为 caption。已配置：{{ welcomeMediaLabel }}
             </div>
           </div>
@@ -221,24 +172,25 @@
         <el-form-item label="营业时间">
           <div class="row">
             <el-switch v-model="form.business_hours_enabled" />
-            <el-input-number v-model="form.business_start_hour" :min="0" :max="23" />
+            <el-input-number v-model="form.business_start_hour" :min="0" :max="23" :precision="0" aria-label="营业开始小时" />
             <span>至</span>
-            <el-input-number v-model="form.business_end_hour" :min="0" :max="23" />
+            <el-input-number v-model="form.business_end_hour" :min="0" :max="23" :precision="0" aria-label="营业结束小时" />
           </div>
+          <div class="field-tip">0 表示午夜。结束小时早于开始小时，按次日结束。</div>
         </el-form-item>
 
         <el-form-item label="状态">
           <el-select v-model="form.status">
-            <el-option label="enabled" value="enabled" />
-            <el-option label="disabled" value="disabled" />
-            <el-option label="error" value="error" />
+            <el-option label="正常" value="enabled" />
+            <el-option label="已禁用" value="disabled" />
+            <el-option label="异常" value="error" />
           </el-select>
         </el-form-item>
       </el-form>
 
       <template #footer>
-        <request-button @click="dialogVisible = false">取消</request-button>
-        <request-button type="primary" :loading="saving" @click="save">保存</request-button>
+        <request-button :disabled="saving" @click="dialogVisible = false">取消</request-button>
+        <request-button type="primary" :loading="saving" :disabled="uploadingMedia" @click="save">保存</request-button>
       </template>
     </el-dialog>
   </div>
@@ -246,9 +198,12 @@
 
 <script setup>
 import TelegramEditor from "../../../frontend-shared/TelegramEditor.vue"
-import { computed, onMounted, reactive, ref } from "vue"
+import { receptionLabels, supportIdentityDraft, supportIdentityError, supportBotLabel, supportPayload, supportReception, supportSwitchNotice } from "../../../frontend-shared/supportIdentity.mjs"
+import { requireDeletedItem, requireSavedItem } from "../../../frontend-shared/formResult.mjs"
+import { computed, onMounted, onScopeDispose, reactive, ref, watch } from "vue"
+import { createSupportUpload } from "../../../frontend-shared/supportUpload.mjs"
 import { ElMessage, ElMessageBox } from "element-plus"
-import { CircleCheck, Delete, Edit, Plus } from "@element-plus/icons-vue"
+import { Plus } from "@element-plus/icons-vue"
 import {
   createSupportBot,
   deleteSupportBot,
@@ -261,7 +216,9 @@ import BotSelect from "./BotSelect.vue"
 import CopyText from "./CopyText.vue"
 import ErrorText from "./ErrorText.vue"
 import StatusTag from "./StatusTag.vue"
-import { searchRows } from "../utils/search"
+import AssetList from "./AssetList.vue"
+import AssetIdentity from "./AssetIdentity.vue"
+import AssetMore from "./AssetMore.vue"
 
 const props = defineProps({
   bots: {
@@ -271,16 +228,25 @@ const props = defineProps({
 })
 
 const items = ref([])
-const keyword = ref("")
-const filteredItems = computed(() => searchRows(items.value, keyword.value, "support", row => [props.bots.find(bot => bot.id === row.bot_id)?.name]))
+const loadError = ref("")
 const dialogVisible = ref(false)
 const loading = ref(false)
 const saving = ref(false)
+const attempted = ref(false)
+const identityError = computed(() => attempted.value ? supportIdentityError(form) : "")
 const uploadingMedia = ref(false)
 const form = reactive(emptyForm())
+const uploadWelcomeMedia = ref(null)
+const welcomeUpload = createSupportUpload({
+  form, active: () => dialogVisible.value && !saving.value, upload: uploadSupportMedia,
+  setBusy: busy => { uploadingMedia.value = busy },
+  notify: (type, message) => ElMessage({ type, message }),
+})
+watch(dialogVisible, visible => { if (!visible) welcomeUpload.reset() }, { flush: "sync" })
+onScopeDispose(welcomeUpload.reset)
 const stats = computed(() => ({
   total: items.value.length,
-  polling: items.value.filter((item) => item.polling_enabled).length,
+  polling: items.value.filter((item) => supportReception(item) === "enabled").length,
   error: items.value.filter((item) => item.status === "error").length,
 }))
 const welcomeMediaLabel = computed(() => {
@@ -296,6 +262,8 @@ function emptyForm() {
     id: null,
     name: "",
     bot_id: null,
+    bot_mode: "bound",
+    original_bot_id: null,
     bot_token: "",
     has_bot_token: false,
     price: "",
@@ -315,66 +283,88 @@ function emptyForm() {
   }
 }
 
+let loadId = 0
 async function load() {
+  const id = ++loadId
   loading.value = true
   try {
     const res = await getSupportBots()
+    if (id !== loadId) return
     items.value = res.data.items || []
+    loadError.value = ""
+  } catch (error) {
+    if (id !== loadId || error?.code === "ERR_CANCELED") return
+    if ([401, 403].includes(error?.response?.status)) items.value = []
+    const detail = error?.response?.data?.detail
+    loadError.value = typeof detail === "string" ? detail : "加载客服机器人失败，请重试。"
   } finally {
-    loading.value = false
+    if (id === loadId) loading.value = false
   }
 }
 
 function openCreate() {
+  attempted.value = false
   Object.assign(form, emptyForm())
+  if (!props.bots.some(bot => bot.enabled)) form.bot_mode = "independent"
+  uploadWelcomeMedia.value = welcomeUpload.open()
   dialogVisible.value = true
 }
 
 function openEdit(row) {
+  attempted.value = false
   Object.assign(form, {
     ...emptyForm(),
     ...row,
     bot_id: row.bot_id || null,
-    bot_token: "",
+    ...supportIdentityDraft(row),
     polling_enabled: Boolean(row.polling_enabled),
     business_hours_enabled: Boolean(row.business_hours_enabled),
-    business_start_hour: Number(row.business_start_hour || 9),
-    business_end_hour: Number(row.business_end_hour || 22),
+    business_start_hour: Number(row.business_start_hour ?? 9),
+    business_end_hour: Number(row.business_end_hour ?? 22),
   })
+  uploadWelcomeMedia.value = welcomeUpload.open()
   dialogVisible.value = true
 }
 
 async function save() {
+  if (uploadingMedia.value || saving.value) return
+  attempted.value = true
   if (!form.name.trim()) {
     ElMessage.warning("请填写名称")
     return
   }
-  if (!form.bot_id && !form.has_bot_token && !form.bot_token.trim()) {
-    ElMessage.warning("请选择已有 Bot 或填写 Bot Token")
+  if (identityError.value) {
+    ElMessage.warning(identityError.value)
     return
   }
 
   const payload = {
-    ...form,
+    ...supportPayload(form),
     name: form.name.trim(),
     price: form.price.trim(),
     support_group_chat_id: form.support_group_chat_id.trim(),
     welcome_text_type: normalizeWelcomeTextType(form.welcome_text_type),
   }
 
-  if (form.bot_token.trim()) {
-    payload.bot_token = form.bot_token.trim()
-  } else {
-    delete payload.bot_token
+  const notice = supportSwitchNotice(form, payload)
+  const original = items.value.find(item => item.id === form.id)
+  const disabling = original && original.status !== "disabled" && (
+    form.status === "disabled" || (original.polling_enabled && !form.polling_enabled)
+  )
+  if (notice || disabling) {
+    const message = [notice, disabling && "保存后将停用此客服 Bot 的消息接收。"].filter(Boolean).join(" ")
+    await ElMessageBox.confirm(message, notice ? "确认更换客服 Bot" : "确认停用", {
+      type: "warning", confirmButtonText: "确定保存", cancelButtonText: "取消",
+    })
   }
 
   saving.value = true
   try {
     if (form.id) {
-      await updateSupportBot(form.id, payload)
+      requireSavedItem(await updateSupportBot(form.id, payload), form.id, "客服 Bot")
       ElMessage.success("客服 Bot 已保存")
     } else {
-      await createSupportBot(payload)
+      requireSavedItem(await createSupportBot(payload), null, "客服 Bot")
       ElMessage.success("客服 Bot 已新增")
     }
 
@@ -383,50 +373,6 @@ async function save() {
   } finally {
     saving.value = false
   }
-}
-
-function beforeWelcomeMediaUpload(file) {
-  const maxSize = 50 * 1024 * 1024
-  if (file.size > maxSize) {
-    ElMessage.warning("欢迎媒体不能超过 50MB")
-    return false
-  }
-  form.welcome_media_type = inferWelcomeMediaType(file)
-  return true
-}
-
-function inferWelcomeMediaType(file) {
-  const type = file.type || ""
-  const name = file.name || ""
-  if (type.startsWith("image/")) {
-    return name.toLowerCase().endsWith(".gif") ? "animation" : "photo"
-  }
-  if (type.startsWith("video/")) return "video"
-  if (type.startsWith("audio/")) return "audio"
-  return "document"
-}
-
-async function uploadWelcomeMedia(options) {
-  uploadingMedia.value = true
-  try {
-    const res = await uploadSupportMedia(options.file)
-    form.welcome_media_file_id = res.data.media_ref || ""
-    ElMessage.success("欢迎媒体已上传")
-    options.onSuccess?.(res.data)
-  } catch (error) {
-    const message = error?.response?.data?.detail
-      || error?.response?.data?.message
-      || error?.message
-      || "上传欢迎媒体失败"
-    ElMessage.error(message)
-    options.onError?.(error)
-  } finally {
-    uploadingMedia.value = false
-  }
-}
-
-function clearWelcomeMedia() {
-  form.welcome_media_file_id = ""
 }
 
 async function testBot(row) {
@@ -446,28 +392,23 @@ async function testBot(row) {
 }
 
 async function togglePolling(row) {
-  await updateSupportBot(row.id, {
+  const result = await updateSupportBot(row.id, {
     polling_enabled: !row.polling_enabled,
     status: row.status === "disabled" ? "enabled" : row.status,
   })
+  requireSavedItem(result, row.id, "客服 Bot")
+  ElMessage.success("消息接收设置已更新")
   await load()
 }
 
 async function remove(row) {
-  await ElMessageBox.confirm("确定删除这个客服 Bot 配置？历史客户和消息不会删除。", "确认删除", {
+  await ElMessageBox.confirm(`确定删除“${row.name}”的客服 Bot 配置？历史客户和消息不会删除。`, "确认删除", {
     type: "warning",
   })
   const res = await deleteSupportBot(row.id)
-  if (res.data.ok) {
-    ElMessage.success("客服 Bot 已删除")
-    await load()
-  }
-}
-
-function botLabel(row) {
-  const bot = props.bots.find((item) => Number(item.id) === Number(row.bot_id))
-  if (bot) return `${bot.name} (#${bot.id})`
-  return row.has_bot_token ? "自定义 Token" : "-"
+  requireDeletedItem(res, "客服 Bot")
+  ElMessage.success("客服 Bot 已删除")
+  await load()
 }
 
 function botUsername(row) {
@@ -492,158 +433,28 @@ function welcomeTextTypeLabel(value) {
 </script>
 
 <style scoped>
-.support-page {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.page-hero,
-.toolbar {
+.support-summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-}
-
-.page-hero {
-  padding: 18px 20px;
-  border: 1px solid #e5e7eb;
-  border-radius: 8px;
-  background: #ffffff;
-}
-
-.toolbar {
-  align-items: stretch;
-}
-
-.title {
-  font-size: 18px;
-  font-weight: 700;
-}
-
-.subtitle {
-  margin-top: 4px;
-  color: #6b7280;
-  font-size: 13px;
-}
-
-.summary {
-  display: flex;
-  gap: 10px;
   flex-wrap: wrap;
+  gap: 4px 12px;
 }
-
-.summary-item {
-  min-width: 78px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: #f5f7fa;
-  border: 1px solid #e5e7eb;
-}
-
-.summary-item span {
-  display: block;
-  color: #909399;
-  font-size: 12px;
-}
-
-.summary-item strong {
-  display: block;
-  margin-top: 2px;
-  font-size: 18px;
-  color: #303133;
-}
-
-.summary-item.success strong {
-  color: #67c23a;
-}
-
-.summary-item.danger strong {
-  color: #f56c6c;
-}
-
-.page-alert {
-  flex: 1;
-}
-
-.table-card {
-  border-radius: 8px;
-  border: 1px solid #e5e7eb;
-}
-
-.mono-text {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  color: #606266;
-}
-
-.welcome-type-tag {
-  margin-right: 6px;
-}
-
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.row-actions .el-button {
-  margin-left: 0;
-}
-
+.failure { color: var(--el-color-danger-dark-2); }
+.welcome-type-tag { margin-right: 6px; }
+.support-form :deep(.el-form-item__content) { min-width: 0; }
 .field-tip {
   margin-top: 6px;
-  color: #909399;
-  font-size: 12px;
-  line-height: 1.4;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
-
-.upload-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.upload-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-@media (max-width: 900px) {
-  .page-hero,
-  .toolbar {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .summary {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    width: 100%;
-  }
-
-  .page-alert {
-    flex: none;
-  }
-
-  .upload-actions,
-  .row {
-    align-items: stretch;
-    flex-direction: column;
-  }
-}
-
-@media (max-width: 520px) {
-  .summary {
-    grid-template-columns: 1fr;
-  }
+.upload-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.upload-actions, .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+@media (max-width: 560px) {
+  .support-form :deep(.el-form-item) { flex-direction: column; }
+  .support-form :deep(.el-form-item__label) { justify-content: flex-start; }
+  .support-form :deep(.el-input-number) { width: 104px; }
 }
 </style>

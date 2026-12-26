@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  channelsForTab, collectionSearchValues, missingSubmitterLabel, submitterIdentifier,
+  channelAvatarStyle, channelInitial, channelsForTab, collectionSearchValues, missingSubmitterLabel, submitterIdentifier,
 } from "../../frontend-shared/channelCard.mjs"
 
 test("仅已停用频道移入独立标签，异常与待检测频道仍可处理", () => {
@@ -59,4 +59,13 @@ test("失效前的慢响应不能覆盖刷新后的频道列表", async () => {
   release({ data: "old" })
   await old
   assert.equal(await current(), "new")
+})
+
+test("频道头像优先使用标题的完整字符，缺少标题时使用用户名或占位符", () => {
+  assert.equal(channelInitial({ title: " 海风", username: "@music" }), "海")
+  assert.equal(channelInitial({ title: "📷 摄影周刊" }), "📷")
+  assert.equal(channelInitial({ title: " ", username: "@music" }), "M")
+  assert.equal(channelInitial({ username: "@" }), "频")
+  assert.equal(channelInitial({}), "频")
+  assert.deepEqual(channelAvatarStyle({ id: 3 }), channelAvatarStyle({ id: "3", title: "新名称" }))
 })

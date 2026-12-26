@@ -47,6 +47,7 @@ from db.models import PlanRequest
 from db.models import UserSession
 from migrate_task_event_indexes import missing_indexes, create_indexes
 from migrate_account_ids import needs_account_id_upgrade, upgrade_account_ids
+from migrate_task_ids import backfill_legacy_limits, needs_task_id_upgrade, upgrade_task_ids
 
 
 # Importing the model classes above registers every table on Base.metadata.
@@ -489,13 +490,18 @@ def init_db(*, allow_legacy_unowned=False):
         and "plan_tier" not in existing_columns.get("user_accounts", set())
     )
     upgrade_ids = not allow_legacy_unowned and needs_account_id_upgrade(engine)
-    needs_migration = upgrade_ids or schema_needs_migration()
+    upgrade_tasks = not allow_legacy_unowned and needs_task_id_upgrade(engine)
+    legacy_limits = ("clone_tasks" in existing_tables
+                     and "clone_delivered_count" not in existing_columns.get("clone_tasks", set()))
+    needs_migration = upgrade_ids or upgrade_tasks or schema_needs_migration()
     backup_path = backup_database_if_needed(
         needs_migration,
         db_existed_before_check,
     )
     if upgrade_ids and engine.url.database not in (None, "", ":memory:") and not backup_path:
         raise RuntimeError("缺少可校验的数据库备份，已停止账号编号迁移")
+    if (upgrade_tasks or legacy_limits) and engine.url.database not in (None, "", ":memory:") and not backup_path:
+        raise RuntimeError("缺少可校验的数据库备份，已停止任务迁移")
 
     Base.metadata.create_all(bind=engine)
     add_missing_columns()
@@ -521,6 +527,10 @@ def init_db(*, allow_legacy_unowned=False):
 
     if upgrade_ids:
         upgrade_account_ids(engine)
+    if legacy_limits or upgrade_tasks:
+        backfill_legacy_limits(engine)
+    if upgrade_tasks:
+        upgrade_task_ids(engine)
 
     migrate_task_channel_links(engine)
     if not allow_legacy_unowned:

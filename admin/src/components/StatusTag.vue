@@ -40,6 +40,7 @@ const STATUS_MAP = {
   done: { label: "已完成", type: "success" },
   success: { label: "成功", type: "success" },
   failed: { label: "失败", type: "danger" },
+  unconfirmed: { label: "待核对", type: "warning" },
   empty: { label: "空内容", type: "warning" },
   filtered: { label: "过滤", type: "warning" },
   deduped: { label: "去重", type: "warning" },

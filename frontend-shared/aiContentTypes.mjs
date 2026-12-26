@@ -11,10 +11,11 @@ export function contentTypeLabel(value) {
   return aiContentTypes.find((item) => item.value === value)?.label || "仅固定选择"
 }
 
-export function normalizePromptMode(mode) {
-  return mode === "auto" || mode === "routed" ? mode : "fixed"
+export function promptUsageLabel(row) {
+  const total = (row.usage_count || 0) + " 个"
+  return row.scheduled_task_count ? total + "（含定时 " + row.scheduled_task_count + " 个）" : total
 }
 
-export function usesAdaptiveGrok(provider, mode) {
-  return provider === "grok" && mode === "auto"
+export function normalizePromptMode(mode) {
+  return mode === "auto" || mode === "routed" ? mode : "fixed"
 }

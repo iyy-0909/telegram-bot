@@ -196,12 +196,12 @@ class ManualSubmissionAccountTests(unittest.TestCase):
                 1,
                 None,
                 "https://t.me/shanghai_channel",
-                manual_account_id="5397112677",
+                manual_account_id="1234567890",
                 submit_status="manual",
             )
 
         self.assertIsNone(item["account_id"])
-        self.assertEqual(item["manual_account_id"], "5397112677")
+        self.assertEqual(item["manual_account_id"], "1234567890")
 
     def test_submission_status_changes_are_audited(self):
         with patch.object(crud_search_bots, "SessionLocal", self.session_factory):

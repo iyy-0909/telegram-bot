@@ -81,7 +81,7 @@ class AuthSecurityTests(unittest.TestCase):
         self.assertFalse(verify_password("wrong123", first))
 
     def test_legacy_support_settings_never_return_plaintext_bot_token(self):
-        secret = "123456789:AAExampleSecretToken"
+        secret = "123456789:AAAAAAAAAAAAAAAAAAAA"
         raw_settings = {
             "support_bot_token": secret,
             "welcome_message": "hello",
@@ -100,7 +100,7 @@ class AuthSecurityTests(unittest.TestCase):
         self.assertNotIn(secret, json.dumps(response))
 
     def test_empty_legacy_support_token_does_not_clear_stored_secret(self):
-        secret = "123456789:AAExampleSecretToken"
+        secret = "123456789:AAAAAAAAAAAAAAAAAAAA"
         updated_settings = {
             "support_bot_token": secret,
             "welcome_message": "updated",
@@ -130,7 +130,7 @@ class AuthSecurityTests(unittest.TestCase):
             username="delivery_bot",
             bot_link="https://t.me/delivery_bot",
             enabled=True,
-            token="123456789:AAExampleSecretToken",
+            token="123456789:AAAAAAAAAAAAAAAAAAAA",
             remark="private note",
             last_error="proxy=http://user:password@example.test:8080",
         )
@@ -150,7 +150,7 @@ class AuthSecurityTests(unittest.TestCase):
         )
 
     def test_sensitive_error_text_redacts_proxy_credentials_and_bot_tokens(self):
-        bot_token = "123456789:AAExampleSecretTokenValue"
+        bot_token = "123456789:" + "X" * 35
         raw = (
             "proxy=socks5://alice:secret@example.test:1080 "
             f"url=https://api.telegram.org/bot{bot_token}/getMe "
@@ -166,7 +166,7 @@ class AuthSecurityTests(unittest.TestCase):
         self.assertIn("/bot<hidden>/getMe", safe)
 
     def test_historical_bot_error_is_redacted_in_management_response(self):
-        bot_token = "123456789:AAExampleSecretTokenValue"
+        bot_token = "123456789:" + "X" * 35
         bot = SimpleNamespace(
             id=9,
             name="Delivery Bot",
@@ -191,7 +191,7 @@ class AuthSecurityTests(unittest.TestCase):
         self.assertEqual(response["token"], "******")
 
     def test_historical_support_message_error_is_redacted(self):
-        bot_token = "123456789:AAExampleSecretTokenValue"
+        bot_token = "123456789:" + "X" * 35
         raw_error = (
             "proxy=http://alice:secret@example.test:8080 "
             f"https://api.telegram.org/bot{bot_token}/sendMessage"
@@ -996,7 +996,7 @@ class UserSessionTests(unittest.TestCase):
             id=7,
             name="Collector",
             username="collector_user",
-            phone="+8613800001234",
+            phone="+8613800000000",
             session_path="data/sessions/private.session",
             proxy="socks5://user:password@127.0.0.1:1080",
             enabled=True,
@@ -1008,7 +1008,7 @@ class UserSessionTests(unittest.TestCase):
         result = server.account_to_dict(account)
 
         self.assertEqual(result["phone"], "")
-        self.assertNotIn("13800001234", result["phone_masked"])
+        self.assertNotIn("13800000000", result["phone_masked"])
         self.assertTrue(result["has_phone"])
         self.assertEqual(result["session_path"], "")
         self.assertTrue(result["has_session_path"])
@@ -1026,7 +1026,7 @@ class UserSessionTests(unittest.TestCase):
             session_path="../../other-user/session",
         ).model_dump(exclude_unset=True)
         login_payload = server.AccountLoginStart(
-            phone="+8613800001234",
+            phone="+8613800000000",
             session_path="../../other-user/session",
             update_existing=True,
         ).model_dump()
@@ -1105,10 +1105,10 @@ class AuthClientKeyTests(unittest.TestCase):
 
     def test_public_direct_client_cannot_spoof_forwarded_ip(self):
         request = SimpleNamespace(
-            client=SimpleNamespace(host="45.76.176.48"),
+            client=SimpleNamespace(host="1.0.0.1"),
             headers={"x-forwarded-for": "8.8.8.8"},
         )
-        self.assertEqual(server._auth_client_key(request), "45.76.176.48")
+        self.assertEqual(server._auth_client_key(request), "1.0.0.1")
 
 
 class AuthMigrationTests(unittest.TestCase):

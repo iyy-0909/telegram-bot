@@ -1,7 +1,8 @@
 import asyncio
 from typing import Dict
 
-from bot.cloner import clone_task
+from bot.cloner import clone_task, get_clone_message_range
+from bot.clone_send_events import pending_delivery_message
 from bot.logger import logger
 from auth.runtime_access import get_owner_runtime_access
 from auth.tenant import bind_tenant, reset_tenant
@@ -29,6 +30,27 @@ class CloneWorkerManager:
     def is_running(self, task_id: int) -> bool:
         worker = self.workers.get(task_id)
         return bool(worker and not worker.done())
+
+    def _start_error(self, task):
+        if not getattr(task, "enabled", True):
+            return "任务已停用，请先启用后再启动"
+        try:
+            get_clone_message_range(task)
+        except ValueError as exc:
+            return f"克隆范围无效，请核对源频道及起止链接。{redact_sensitive_text(exc)}"
+        return pending_delivery_message(task)
+
+    @staticmethod
+    def _mark_running(task_id):
+        # The editor may disable a task after our first read. The storage
+        # layer checks the transition again while holding the write lock.
+        try:
+            task = update_clone_task(task_id, {"status": "running"})
+        except ValueError as exc:
+            return None, {"ok": False, "message": redact_sensitive_text(exc), "task_id": task_id}
+        if not task:
+            return None, {"ok": False, "message": "clone task not found", "task_id": task_id}
+        return task, None
 
     async def start(self, task_id: int, *, restoring=False):
         task = get_clone_task(task_id)
@@ -64,23 +86,29 @@ class CloneWorkerManager:
                 "task_id": task_id,
             }
 
+        error = self._start_error(task)
+        if error:
+            if restoring:
+                update_clone_task(task_id, {"status": "error"})
+            return {"ok": False, "message": error, "task_id": task_id}
+
+        task, rejected = self._mark_running(task_id)
+        if rejected:
+            return rejected
+
+        from bot.handlers import reload_handlers
+        from db.crud_listener import sync_clone_task_to_listener_tasks
+
+        listener_sync = sync_clone_task_to_listener_tasks(task)
+        if listener_sync.get("suspended"):
+            reload_handlers()
+            logger.info(
+                "克隆启动，关联监听已暂停 | "
+                f"task_id={task_id} | listener_sync={listener_sync}"
+            )
+
         stop_event = asyncio.Event()
         self.stop_events[task_id] = stop_event
-
-        task = update_clone_task(task_id, {"status": "running"})
-
-        if task:
-            from bot.handlers import reload_handlers
-            from db.crud_listener import sync_clone_task_to_listener_tasks
-
-            listener_sync = sync_clone_task_to_listener_tasks(task)
-            if listener_sync.get("suspended"):
-                reload_handlers()
-                logger.info(
-                    "克隆启动，关联监听已暂停 | "
-                    f"task_id={task_id} | listener_sync={listener_sync}"
-                )
-
         worker = asyncio.create_task(
             self._run(task_id, stop_event, restoring=restoring)
         )
@@ -205,9 +233,11 @@ class CloneWorkerManager:
                 "task_id": task_id,
             }
 
+        pending = self.is_running(task_id) and bool(pending_delivery_message(task))
         return {
             "ok": True,
-            "message": "clone paused",
+            "message": "已暂停，正在等待在途请求回执" if pending else "已暂停",
+            "in_flight": pending,
             "task_id": task_id,
         }
 
@@ -238,7 +268,14 @@ class CloneWorkerManager:
             }
 
         if self.is_running(task_id):
-            update_clone_task(task_id, {"status": "running"})
+            if self.stop_events.get(task_id) and self.stop_events[task_id].is_set():
+                return {"ok": False, "task_id": task_id, "message": "任务正在停止，请稍后启动"}
+            error = self._start_error(task)
+            if error:
+                return {"ok": False, "message": error, "task_id": task_id}
+            _, rejected = self._mark_running(task_id)
+            if rejected:
+                return rejected
 
             return {
                 "ok": True,
@@ -260,15 +297,17 @@ class CloneWorkerManager:
         if stop_event:
             stop_event.set()
 
-        update_clone_task(task_id, {"status": "stopped"})
+        task = update_clone_task(task_id, {"status": "stopped"})
 
         logger.warning(
             f"clone worker soft stop requested | task_id={task_id}"
         )
 
+        pending = bool(task and self.is_running(task_id) and pending_delivery_message(task))
         return {
             "ok": True,
-            "message": "clone stop requested",
+            "message": "已停止，正在等待在途请求回执" if pending else "已停止",
+            "in_flight": pending,
             "task_id": task_id,
         }
 

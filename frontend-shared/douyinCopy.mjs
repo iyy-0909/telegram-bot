@@ -22,6 +22,31 @@ export function draftLengthHint(text, hasVideo = false) {
     : "超过视频配文上限 1024，仍可使用纯文字或复制全文。"
 }
 
+export function initialDouyinProvider(profiles, defaultId) {
+  const available = profiles.filter(item => item.configured)
+  return available.find(item => item.id === defaultId)?.id || available[0]?.id || ""
+}
+
+export function douyinModel(profile) {
+  return profile?.kind === "deepseek" ? "deepseek-flash" : profile?.model || ""
+}
+
+// Preserve the downloaded MP4 bytes. An explicit save never requests a caption.
+export function downloadDouyinVideo(video) {
+  const link = document.createElement("a")
+  const url = URL.createObjectURL(video)
+  try {
+    link.href = url
+    link.download = "抖音视频.mp4"
+    document.body.appendChild(link)
+    link.click()
+  } finally {
+    link.remove()
+    // Let the browser consume the blob URL before releasing it.
+    setTimeout(() => URL.revokeObjectURL(url), 30000)
+  }
+}
+
 export async function readDouyinSource(api, source, signal) {
   if (source instanceof Blob) return { video: source }
   const { data, headers } = await api.readDouyinVideo(source, signal)

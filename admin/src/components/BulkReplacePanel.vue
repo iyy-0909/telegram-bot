@@ -1,126 +1,105 @@
 <template>
-  <div class="page">
-    <div class="page-header">
-      <div>
-        <h2>批量替换</h2>
-        <p>基于系统已保存的发送记录，批量编辑频道历史消息里的文本或媒体说明。</p>
+  <section class="page desk-page">
+    <header class="page-header desk-heading">
+      <h1>批量替换</h1>
+    </header>
+
+    <section class="panel-card desk-panel" aria-label="批量替换配置">
+      <div class="result-header">
+        <h2>扫描配置</h2>
+        <p>仅扫描系统已保存的发送记录，可编辑频道历史消息的文本或媒体说明。</p>
       </div>
-    </div>
-
-    <el-card class="panel-card">
       <el-form :disabled="previewLoading || executeLoading" label-position="top" class="filter-form">
-        <el-form-item label="选择频道">
-          <ChannelSelect
-            v-model="form.channel_ids"
-            multiple
-            value-key="id"
-            placeholder="请选择一个或多个我的频道"
-          />
-        </el-form-item>
-
         <div class="form-grid">
-          <el-form-item label="操作类型">
+          <el-form-item label="选择频道" class="channel-field" required :error="channelError">
+            <ChannelSelect v-model="form.channel_ids" multiple value-key="id" placeholder="请选择一个或多个我的频道" />
+          </el-form-item>
+          <el-form-item label="操作类型" class="operation-field">
             <el-select v-model="form.action_type">
               <el-option label="替换内容" value="replace" />
               <el-option label="删除整条内容" value="delete_message" />
             </el-select>
           </el-form-item>
-
-          <el-form-item label="旧内容">
-            <el-input
-              v-model="form.old_text"
-              clearable
-              placeholder="例如 123455"
-            />
+          <el-form-item label="扫描范围" class="scope-field">
+            <el-button :icon="Filter" :title="scopeSummary" aria-haspopup="dialog" @click="openScope">
+              {{ scopeSummary }}
+            </el-button>
+          </el-form-item>
+          <el-form-item label="旧内容" class="old-field" required :error="oldTextError">
+            <el-input v-model="form.old_text" clearable placeholder="输入要匹配的原文" />
+          </el-form-item>
+          <el-form-item label="新内容" class="new-field">
+            <el-input v-model="form.new_text" clearable :disabled="form.action_type === 'delete_message'"
+              :placeholder="form.action_type === 'delete_message' ? '匹配后将删除整条消息' : '留空仅移除匹配文字'" />
           </el-form-item>
 
-          <el-form-item label="新内容">
-            <el-input
-              v-model="form.new_text"
-              clearable
-              :disabled="form.action_type === 'delete_message'"
-              placeholder="例如 111111，留空仅移除匹配文字"
-            />
-          </el-form-item>
-
-          <el-form-item label="消息类型">
-            <el-select v-model="form.message_type">
-              <el-option label="全部" value="all" />
-              <el-option label="文本" value="text" />
-              <el-option label="媒体 caption" value="caption" />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="任务来源">
-            <el-select v-model="form.source_type">
-              <el-option label="全部" value="all" />
-              <el-option label="克隆发送" value="clone" />
-              <el-option label="监听发送" value="listener" />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="时间范围">
-            <el-date-picker
-              v-model="form.date_range"
-              type="datetimerange"
-              start-placeholder="开始时间"
-              end-placeholder="结束时间"
-              value-format="YYYY-MM-DDTHH:mm:ss"
-              clearable
-            />
-          </el-form-item>
-
-          <el-form-item label="最大扫描数量">
-            <el-input-number
-              v-model="form.limit"
-              :min="1"
-              :max="5000"
-              :step="100"
-            />
-          </el-form-item>
+          <div class="actions scan-actions">
+            <request-button type="primary" :loading="previewLoading" @click="handlePreview">扫描预览</request-button>
+            <request-button @click="resetForm">重置</request-button>
+          </div>
         </div>
+      </el-form>
+    </section>
 
-        <div class="actions">
-          <request-button
-            type="primary"
-            :loading="previewLoading"
-            @click="handlePreview"
-          >
-            扫描预览
+    <el-dialog v-model="scopeVisible" title="扫描范围" width="min(520px, calc(100vw - 24px))" align-center append-to-body>
+      <el-form class="scan-scope" label-position="top" @submit.prevent>
+        <el-form-item label="消息类型">
+          <el-select v-model="draft.message_type">
+            <el-option label="全部" value="all" />
+            <el-option label="文本" value="text" />
+            <el-option label="媒体说明" value="caption" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="任务来源">
+          <el-select v-model="draft.source_type">
+            <el-option label="全部" value="all" />
+            <el-option label="克隆发送" value="clone" />
+            <el-option label="监听发送" value="listener" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="时间范围" class="range-field">
+          <el-date-picker
+            v-model="draft.date_range"
+            type="datetimerange"
+            start-placeholder="开始时间"
+            end-placeholder="结束时间"
+            value-format="YYYY-MM-DDTHH:mm:ss"
+            popper-class="bulk-time-range"
+            clearable
+          />
+        </el-form-item>
+        <el-form-item label="最大扫描数量" class="limit-field">
+          <el-input-number v-model="draft.limit" :min="1" :max="5000" :step="100" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="scopeVisible = false">取消</el-button>
+        <el-button type="primary" :disabled="!draft.limit" @click="applyScope">应用范围</el-button>
+      </template>
+    </el-dialog>
+
+    <section class="panel-card desk-panel" aria-label="预览结果">
+      <div class="result-header">
+        <h2>预览结果</h2>
+        <div class="result-stats">
+          <el-tag size="small" type="success">已选 {{ selectedItems.length }} / 可编辑 {{ editableItems.length }}</el-tag>
+          <el-tag size="small" type="info">命中 {{ previewItems.length }}</el-tag>
+          <el-tag v-if="unavailableCount" size="small" type="warning">缺少正文 {{ unavailableCount }}</el-tag>
+        </div>
+        <div class="actions execute-actions">
+          <request-button :disabled="previewLoading || !selectedItems.length" :loading="executeLoading" @click="handleExecute(true)">
+            模拟执行
           </request-button>
-          <request-button @click="resetForm">重置</request-button>
           <request-button
-            :type="form.action_type === 'delete_message' ? 'danger' : 'success'"
-            :disabled="!selectedItems.length"
+            :type="form.action_type === 'delete_message' ? 'danger' : 'primary'"
+            :disabled="previewLoading || !selectedItems.length"
             :loading="executeLoading"
             @click="handleExecute(false)"
           >
             {{ form.action_type === "delete_message" ? "删除所选" : "替换所选" }} ({{ selectedItems.length }})
           </request-button>
-          <request-button
-            :disabled="!selectedItems.length"
-            :loading="executeLoading"
-            @click="handleExecute(true)"
-          >
-            模拟执行
-          </request-button>
         </div>
-      </el-form>
-    </el-card>
-
-    <el-card class="panel-card">
-      <template #header>
-        <div class="result-header">
-          <span>预览结果</span>
-          <div class="result-stats">
-            <el-tag type="success">已选 {{ selectedItems.length }} / 可编辑 {{ editableItems.length }}</el-tag>
-            <el-tag type="info">命中 {{ previewItems.length }}</el-tag>
-            <el-tag v-if="unavailableCount" type="warning">
-              缺少正文 {{ unavailableCount }}
-            </el-tag>
-          </div>
-        </div>
-      </template>
+      </div>
 
       <el-alert
         v-if="unavailableCount"
@@ -131,16 +110,18 @@
         title="部分记录缺少原文，无法安全替换，已跳过。"
       />
 
-      <TableSearch v-model="previewKeyword" label="搜索预览结果" placeholder="搜索频道 / 消息ID / 正文 / 类型 / 状态" :count="filteredPreviewItems.length" :total="previewItems.length" />
+      <div class="desk-tools">
+        <TableSearch v-model="previewKeyword" label="搜索预览结果" placeholder="搜索频道 / 消息ID / 正文 / 类型 / 状态"
+          :disabled="executeLoading" :count="filteredPreviewItems.length" :total="previewItems.length" />
+      </div>
       <el-table
         ref="previewTable"
         :data="filteredPreviewItems"
         @selection-change="rows => selection = rows"
         v-loading="previewLoading"
-        border
-        stripe
-        height="492"
-        :empty-text="previewKeyword.trim() ? '没有匹配的预览记录，请调整或清空搜索。' : '暂无命中记录，请选择频道并输入旧内容后扫描。'"
+        class="desk-table"
+        max-height="492"
+        :empty-text="previewEmptyText"
       >
         <el-table-column type="selection" :selectable="row => row.can_edit && !executeLoading" width="48" />
         <el-table-column prop="source_type" label="来源" width="76" :formatter="sourceLabel" />
@@ -149,7 +130,7 @@
         <el-table-column prop="message_type" label="类型" width="96" :formatter="messageLabel" />
         <el-table-column label="操作" width="100">
           <template #default="{ row }">
-            <el-tag :type="row.action_type === 'delete_message' ? 'danger' : 'info'">
+            <el-tag size="small" :type="row.action_type === 'delete_message' ? 'danger' : 'info'">
               {{ row.action_label || (row.action_type === "delete_message" ? "删除整条" : "替换") }}
             </el-tag>
           </template>
@@ -168,49 +149,50 @@
         </el-table-column>
         <el-table-column label="状态" width="130">
           <template #default="{ row }">
-            <el-tag :type="row.can_edit ? 'success' : 'warning'">
+            <el-tag size="small" :type="row.can_edit ? 'success' : 'warning'">
               {{ row.can_edit ? "可编辑" : "不可编辑" }}
             </el-tag>
             <div v-if="row.reason" class="reason">{{ row.reason }}</div>
           </template>
         </el-table-column>
       </el-table>
-    </el-card>
+    </section>
 
-    <el-card v-if="jobResult" class="panel-card">
-      <template #header>
-        <div class="result-header">
-          <span>执行结果 #{{ jobResult.id }}</span>
-          <div class="result-stats">
-            <el-tag type="success">成功 {{ jobResult.success_count }}</el-tag>
-            <el-tag type="danger">失败 {{ jobResult.failed_count }}</el-tag>
-            <el-tag type="warning">跳过 {{ jobResult.skipped_count }}</el-tag>
-          </div>
+    <section v-if="jobResult" class="panel-card desk-panel" aria-label="执行结果">
+      <div class="result-header">
+        <h2>{{ jobResult.dryRun ? "模拟执行结果" : "执行结果" }} #{{ jobResult.id }}</h2>
+        <div class="result-stats">
+          <el-tag size="small" type="success">成功 {{ jobResult.success_count }}</el-tag>
+          <el-tag size="small" type="danger">失败 {{ jobResult.failed_count }}</el-tag>
+          <el-tag size="small" type="warning">跳过 {{ jobResult.skipped_count }}</el-tag>
         </div>
-      </template>
-
-      <TableSearch v-model="resultKeyword" label="搜索批量执行结果" placeholder="搜索消息ID / 来源 / 类型 / 状态 / 错误" :count="filteredResultItems.length" :total="jobResult.items?.length || 0" />
-      <el-table :data="filteredResultItems" border stripe height="492" :empty-text="resultKeyword.trim() ? '没有匹配的执行结果，请调整或清空搜索。' : '暂无执行结果'">
+      </div>
+      <div class="desk-tools">
+        <TableSearch v-model="resultKeyword" label="搜索批量执行结果" placeholder="搜索消息ID / 来源 / 类型 / 状态 / 错误"
+          :count="filteredResultItems.length" :total="jobResult.items?.length || 0" />
+      </div>
+      <el-table :data="filteredResultItems" class="desk-table" max-height="492" :empty-text="resultKeyword.trim() ? '没有匹配的执行结果，请调整或清空搜索。' : '暂无执行结果'">
         <el-table-column prop="source_type" label="来源" width="76" :formatter="sourceLabel" />
         <el-table-column prop="target_message_id" label="消息ID" width="86" show-overflow-tooltip />
         <el-table-column prop="message_type" label="类型" width="96" :formatter="messageLabel" />
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag :type="resultTagType(row.status)">{{ row.status }}</el-tag>
+            <el-tag size="small" :type="resultTagType(row.status)">{{ searchLabel(row.status) || row.status }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="error_message" label="错误原因" min-width="240" show-overflow-tooltip />
       </el-table>
-    </el-card>
-  </div>
+    </section>
+  </section>
 </template>
 
 <script setup>
 import { computed, reactive, ref, watch } from "vue"
 import { ElMessage, ElMessageBox } from "element-plus"
+import { Filter } from "@element-plus/icons-vue"
 import ChannelSelect from "./ChannelSelect.vue"
 import { executeBulkReplace, previewBulkReplace } from "../api/bulkReplace"
-import { searchRows } from "../utils/search"
+import { searchLabel, searchRows } from "../utils/search"
 
 const defaultForm = () => ({
   channel_ids: [],
@@ -224,15 +206,44 @@ const defaultForm = () => ({
 })
 
 const form = reactive(defaultForm())
+const scopeVisible = ref(false)
+const draft = reactive({})
+const scopeSummary = computed(() => [
+  form.message_type === "all" ? "全部消息" : messageLabel(form),
+  form.source_type === "all" ? "" : sourceLabel(form),
+  form.date_range?.length ? "指定时段" : "",
+  "最多 " + form.limit + " 条",
+].filter(Boolean).join(" · "))
+
+function openScope() {
+  const { message_type, source_type, date_range, limit } = form
+  Object.assign(draft, { message_type, source_type, date_range: date_range?.slice() ?? [], limit })
+  scopeVisible.value = true
+}
+
+function applyScope() {
+  Object.assign(form, draft)
+  scopeVisible.value = false
+}
+
+const showValidation = ref(false)
+const channelError = computed(() => showValidation.value && !form.channel_ids.length ? "请选择至少一个频道" : "")
+const oldTextError = computed(() => showValidation.value && !form.old_text.trim() ? "旧内容不能为空" : "")
 const previewItems = ref([])
+const scanned = ref(false)
 const unavailableCount = ref(0)
 const previewLoading = ref(false)
 const executeLoading = ref(false)
 const jobResult = ref(null)
 const previewKeyword = ref("")
 const resultKeyword = ref("")
-const filteredPreviewItems = computed(() => searchRows(previewItems.value, previewKeyword.value, "bulk", row => [row.can_edit ? '可编辑' : '不可编辑']))
-const filteredResultItems = computed(() => searchRows(jobResult.value?.items, resultKeyword.value, "bulk"))
+const filteredPreviewItems = computed(() => searchRows(previewItems.value, previewKeyword.value, "bulk", row => [messageLabel(row), row.can_edit ? '可编辑' : '不可编辑']))
+const filteredResultItems = computed(() => searchRows(jobResult.value?.items, resultKeyword.value, "bulk", row => [messageLabel(row)]))
+const previewEmptyText = computed(() => {
+  if (!scanned.value) return "请选择频道并输入旧内容，点击「扫描预览」查看匹配消息。"
+  if (previewKeyword.value.trim()) return "没有匹配的预览记录，请调整或清空搜索。"
+  return "未找到匹配消息，请调整旧内容或扫描范围。"
+})
 
 const previewTable = ref(null)
 const selection = ref([])
@@ -250,6 +261,7 @@ function clearSelection() {
 
 function invalidatePreview() {
   revision++
+  scanned.value = false
   clearSelection()
   previewItems.value = []
   unavailableCount.value = 0
@@ -259,24 +271,18 @@ watch(form, invalidatePreview, { deep: true, flush: "sync" })
 watch(previewKeyword, clearSelection, { flush: "sync" })
 
 function resetForm() {
+  showValidation.value = false
   Object.assign(form, defaultForm())
-  previewItems.value = []
-  unavailableCount.value = 0
+  previewKeyword.value = ""
+  resultKeyword.value = ""
   jobResult.value = null
 }
 
 function validateForm() {
-  if (!form.channel_ids.length) {
-    ElMessage.error("请选择至少一个频道")
-    return false
-  }
-
-  if (!form.old_text.trim()) {
-    ElMessage.error("旧内容不能为空")
-    return false
-  }
-
-  return true
+  showValidation.value = true
+  const message = channelError.value || oldTextError.value
+  if (message) ElMessage.error(message)
+  return !message
 }
 
 async function handlePreview(clearJob = true) {
@@ -299,6 +305,7 @@ async function handlePreview(clearJob = true) {
       action_type: form.action_type,
     })
     if (requestRevision !== revision) return
+    scanned.value = true
     previewItems.value = res.data.items || []
     unavailableCount.value = res.data.unavailable_count || 0
     ElMessage.success(`扫描完成，命中 ${previewItems.value.length} 条`)
@@ -350,7 +357,7 @@ async function handleExecute(dryRun) {
       source_type: form.source_type,
       dry_run: dryRun,
     })
-    jobResult.value = res.data
+    jobResult.value = { ...res.data, dryRun }
     if (jobResult.value.failed_count) {
       ElMessage.warning(`成功 ${jobResult.value.success_count} 项，失败 ${jobResult.value.failed_count} 项，请核对执行结果`)
     } else {
@@ -382,39 +389,7 @@ function resultTagType(status) {
 </script>
 
 <style scoped>
-.page {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.page-header h2 {
-  margin: 0 0 6px;
-  font-size: 22px;
-  color: #111827;
-}
-
-.page-header p {
-  margin: 0;
-  color: #6b7280;
-}
-
-.panel-card {
-  border-radius: 8px;
-}
-
-.filter-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(220px, 1fr));
-  gap: 12px 16px;
-}
-
+.panel-card { container-type: inline-size; }
 .actions,
 .result-header,
 .result-stats {
@@ -423,42 +398,45 @@ function resultTagType(status) {
   gap: 10px;
   flex-wrap: wrap;
 }
-
+.actions :deep(.el-button) { margin: 0; height: 36px; }
 .result-header {
-  justify-content: space-between;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
 }
-
-.hint {
-  margin-bottom: 12px;
+.result-header h2 { margin: 0; font-size: 16px; color: var(--el-text-color-primary); }
+.result-header p { margin: 0; color: var(--el-text-color-regular); font-size: 13px; }
+.execute-actions { margin-left: auto; }
+.filter-form { padding: 16px 20px 20px; }
+.form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 0.65fr) minmax(220px, 0.85fr);
+  gap: 18px 16px;
 }
-
-.text-cell {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.form-grid > * { min-width: 0; margin: 0; }
+.scope-field :deep(.el-form-item__content) { min-width: 0; }
+.scope-field .el-button { width: 100%; height: 36px; justify-content: flex-start; padding-inline: 10px; }
+.scope-field :deep(.el-button span) { overflow: hidden; text-overflow: ellipsis; display: block; }
+.scan-scope { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
+.scan-scope .range-field { grid-column: 1 / -1; }
+.scan-scope :deep(.el-input-number), .scan-scope :deep(.el-date-editor) { min-width: 0; width: 100%; }
+.form-grid :deep(.el-input__wrapper), .form-grid :deep(.el-select__wrapper) { min-height: 36px; }
+.scan-actions { align-self: end; justify-content: flex-end; }
+.panel-card :deep(.table-search) { margin: 0; }
+.text-cell { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reason { margin-top: 4px; font-size: 12px; color: var(--el-text-color-regular); overflow-wrap: anywhere; white-space: normal; }
+@container (max-width: 840px) {
+  .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .form-grid .channel-field, .form-grid .scan-actions { grid-column: 1 / -1; }
 }
-
-.reason {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #9ca3af;
+@container (max-width: 580px) {
+  .result-header, .filter-form { padding: 12px; }
+  .form-grid { gap: 18px 10px; }
+  .form-grid > :is(.old-field, .new-field) { grid-column: 1 / -1; }
+  .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; margin-left: 0; }
+  .actions :deep(.el-button) { min-height: 40px; min-width: 0; padding-inline: 6px; }
+  .result-stats { gap: 6px; }
 }
-
-@media (max-width: 900px) {
-  .form-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .result-header,
-  .actions {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .result-header > *,
-  .actions > * {
-    width: 100%;
-  }
+@media (max-width: 680px) {
+  :global(.bulk-time-range .el-date-range-picker) { max-width: calc(100vw - 24px); overflow-x: auto; }
 }
 </style>

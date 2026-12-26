@@ -5,7 +5,7 @@
         <div>
           <div class="card-title">提示词库</div>
           <div class="card-subtitle">
-            固定模式按任务选择；自动模式按适用类型匹配最近保存且启用的提示词，未配置时使用内置规则。
+            固定模式使用指定模板，分类模式优先使用同类型中最近保存的已启用模板。两种模式都应用供应商的专属要求。
           </div>
         </div>
         <request-button type="primary" @click="emit('add')">新增提示词</request-button>
@@ -24,12 +24,14 @@
     />
 
     <p v-if="compact" class="card-subtitle">左右滑动表格查看适用类型和操作。</p>
-    <TableSearch v-model="keyword" label="搜索提示词" placeholder="搜索提示词名称 / 类型 / 内容 / ID / 状态" :count="filteredPrompts.length" :total="prompts.length" />
-    <el-table
+    <ConfigFilters v-model="keyword" v-model:status="status" v-model:category="category"
+      label="搜索提示词" placeholder="搜索提示词名称、内容或 ID" :categories="categories"
+      :count="filteredPrompts.length" :total="prompts.length" />
+    <el-table class="desk-table"
       :data="filteredPrompts"
       v-loading="loading"
-      height="520"
-      :empty-text="keyword.trim() ? '没有匹配的提示词，请调整或清空搜索。' : '暂无提示词，请点击“新增提示词”创建。'"
+      max-height="520"
+      :empty-text="keyword.trim() || category || status ? '没有匹配的提示词，请调整或重置筛选。' : '暂无提示词，请点击“新增提示词”创建。'"
     >
       <el-table-column label="提示词名称" min-width="190">
         <template #default="{ row }">
@@ -45,18 +47,18 @@
       <el-table-column label="适用类型" width="130">
         <template #default="{ row }"><el-tag type="info">{{ contentTypeLabel(row.content_type) }}</el-tag></template>
       </el-table-column>
-      <el-table-column label="内容预览" min-width="260" show-overflow-tooltip>
+      <el-table-column label="内容预览" min-width="190" show-overflow-tooltip>
         <template #default="{ row }">
           <span class="content-preview">{{ compactContent(row.content) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="固定引用" width="110" align="center">
-        <template #default="{ row }">{{ row.usage_count || 0 }} 个</template>
+      <el-table-column label="固定引用" width="125" align="center" show-overflow-tooltip>
+        <template #default="{ row }">{{ promptUsageLabel(row) }}</template>
       </el-table-column>
       <el-table-column label="更新时间" width="170">
         <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="250" :fixed="compact ? false : 'right'">
+      <el-table-column label="操作" width="206" :fixed="compact ? false : 'right'">
         <template #default="{ row }">
           <request-button link type="primary" @click="emit('edit', row)">编辑</request-button>
           <request-button
@@ -96,7 +98,8 @@
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
-import { contentTypeLabel } from "../../../frontend-shared/aiContentTypes.mjs"
+import ConfigFilters from "./ConfigFilters.vue"
+import { contentTypeLabel, promptUsageLabel } from "../../../frontend-shared/aiContentTypes.mjs"
 import AiCommonRulesEditor from "../../../frontend-shared/AiCommonRulesEditor.vue"
 import { aiPromptsApi } from "../api/aiPrompts"
 import { getAuthGeneration, isAuthGenerationCurrent, isCanceledAuthRequest } from "../authSession"
@@ -115,7 +118,17 @@ const rawEmit = defineEmits(["add", "edit", "delete", "set-default"])
 const emit = useRequestEmit(rawEmit, props)
 const defaultPrompt = computed(() => props.prompts.find((item) => item.is_default))
 const keyword = ref("")
-const filteredPrompts = computed(() => searchRows(props.prompts, keyword.value, "templates", row => [contentTypeLabel(row.content_type), row.is_default ? '系统默认' : '']))
+const status = ref("")
+const category = ref("")
+const categories = computed(() => [...new Set(props.prompts.map(row => contentTypeLabel(row.content_type)))])
+const filteredPrompts = computed(() => {
+  const matches = searchRows(props.prompts, keyword.value, "templates", row => [
+    contentTypeLabel(row.content_type), row.is_default ? "系统默认" : "",
+  ])
+  return matches.filter(row =>
+    (!category.value || category.value === contentTypeLabel(row.content_type))
+    && (!status.value || Boolean(row.enabled) === (status.value === "enabled")))
+})
 const compact = ref(false)
 const mediaQuery = window.matchMedia("(max-width: 900px)")
 const updateCompact = () => { compact.value = mediaQuery.matches }
@@ -136,9 +149,7 @@ function formatTime(value) {
 </script>
 
 <style scoped>
-.prompt-card {
-  border-radius: 8px;
-}
+.prompt-card .config-filters { padding-inline: 0; }
 
 .card-header {
   display: flex;
@@ -155,8 +166,9 @@ function formatTime(value) {
 
 .card-subtitle {
   margin-top: 4px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--desk-muted);
+  line-height: 1.6;
+  font-size: 13px;
 }
 
 .default-alert {

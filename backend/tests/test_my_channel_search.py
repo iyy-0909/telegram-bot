@@ -31,15 +31,15 @@ class MyChannelSearchTest(unittest.TestCase):
                     MyChannel(
                         owner_user_id=1,
                         title="上海频道 A",
-                        username="@shanghaiktval",
+                        username="@sample_14",
                         chat_id="-100000001",
                     ),
                     MyChannel(
                         owner_user_id=1,
                         title="上海频道 B",
-                        username="@shanghaiktvyl",
+                        username="@sample_15",
                         chat_id="-100000002",
-                        clone_status="克隆完成--源频道 @shanghaiktval",
+                        clone_status="克隆完成--源频道 @sample_14",
                     ),
                 ]
             )
@@ -56,9 +56,9 @@ class MyChannelSearchTest(unittest.TestCase):
             "SessionLocal",
             self.session_factory,
         ):
-            rows = crud_my_channels.list_my_channels(keyword="shanghaiktval")
+            rows = crud_my_channels.list_my_channels(keyword="sample_14")
 
-        self.assertEqual([row.username for row in rows], ["@shanghaiktval"])
+        self.assertEqual([row.username for row in rows], ["@sample_14"])
 
     def test_telegram_link_matches_username(self):
         with patch.object(
@@ -67,15 +67,15 @@ class MyChannelSearchTest(unittest.TestCase):
             self.session_factory,
         ):
             rows = crud_my_channels.list_my_channels(
-                keyword="https://t.me/shanghaiktval"
+                keyword="https://t.me/sample_14"
             )
 
-        self.assertEqual([row.username for row in rows], ["@shanghaiktval"])
+        self.assertEqual([row.username for row in rows], ["@sample_14"])
 
     def test_telegram_link_is_normalized_to_username(self):
         self.assertEqual(
-            crud_my_channels.normalize_username("https://t.me/xianktv1"),
-            "@xianktv1",
+            crud_my_channels.normalize_username("https://t.me/sample_16"),
+            "@sample_16",
         )
 
     def test_collection_status_shows_reviewing_when_any_submission_is_reviewing(self):
@@ -141,7 +141,7 @@ class MyChannelSearchTest(unittest.TestCase):
             )
 
         self.assertEqual(updated.title, "上海频道 A")
-        self.assertEqual(updated.username, "@shanghaiktval")
+        self.assertEqual(updated.username, "@sample_14")
         self.assertEqual(updated.chat_id, "-100000001")
         self.assertEqual(updated.channel_type, "channel")
         self.assertEqual(updated.member_count, 321)

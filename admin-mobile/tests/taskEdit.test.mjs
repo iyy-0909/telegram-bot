@@ -1,8 +1,66 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { taskAiValues, taskConfig, targetChannelOptions, validateTaskFields } from "../src/utils/taskEdit.mjs"
+import { listenerChanges } from "../../frontend-shared/taskSetup.mjs"
+import { ruleEntries, templateItems } from "../src/utils/templateItems.mjs"
+
+test("reopening a mobile filter preserves group order without changing other rules", () => {
+  const rows = [{ id: 8, parent_id: 7 }, { id: 5, parent_id: 1 }, { id: 3, parent_id: 1 }]
+  assert.deepEqual(ruleEntries({ id: 1, type: "filter" }, rows).map(r => r.id), [3, 5])
+  assert.deepEqual(ruleEntries({ id: 1, type: "link" }, rows).map(r => r.id), [5, 3])
+})
 
 const form = { source_channel: "@source", target_channels: '["@target"]', account_id: 1 }
+
+test("clone settings preserve a disabled creation and allow explicit re-enabling without starting", () => {
+  const draft = { ...form, enabled: false, status: "idle", single_delay: 2 }
+  const create = taskConfig("clone", draft, {})
+  assert.equal(create.enabled, false)
+  assert.equal(create.status, "idle")
+  const saved = { ...draft, id: 4 }
+  assert.ok(!("enabled" in taskConfig("clone", { ...saved, name: "改名" }, saved)))
+  const enable = taskConfig("clone", { ...saved, enabled: true }, saved)
+  assert.equal(enable.enabled, true)
+  assert.ok(!("status" in enable))
+  assert.equal(taskConfig("clone", saved, { ...saved, enabled: true }).enabled, false)
+})
+
+test("mobile listener patches preserve a stop from another client and include explicit toggles", () => {
+  const original = { ...form, id: 4, enabled: true, status: "running", edit_version: "before" }
+  const payload = draft => taskConfig("listener", draft, original)
+  const patch = changes => listenerChanges(payload(original), payload({ ...original, ...changes }))
+  assert.deepEqual(patch({ name: "改名" }), { edit_version: "before", name: "改名" })
+  assert.deepEqual(patch({ enabled: false }), { edit_version: "before", enabled: false, status: "stopped" })
+})
+
+test("mobile filters edit groups in place, retain disabled groups and support adding, deleting and clearing", () => {
+  const draft = { type: "filter", items: [
+    { id: 1, enabled: true, weight: 3, content: "原关键词" },
+    { id: 2, name: "暂时停用", enabled: false, weight: 6, content: "不启用" },
+  ] }
+  draft.items[0].content = "新关键词\n第二个词"
+  draft.items.push({ content: "新增" })
+  const items = templateItems(draft)
+  assert.deepEqual(items[0], { id: 1, name: "关键词组 1", enabled: true, weight: 3, content: "新关键词\n第二个词" })
+  assert.deepEqual(items[1], draft.items[1])
+  assert.equal(items[2].id, null)
+  assert.equal(items[2].content, "新增")
+  draft.items.splice(1, 2)
+  assert.equal(templateItems(draft).length, 1)
+  draft.items[0].content = "  \n "
+  assert.deepEqual(templateItems(draft), [])
+})
+
+test("mobile clone checks source identity, rejects invalid limits and preserves explicit zero", () => {
+  const clone = { ...form, single_delay: 2, clone_limit: 0 }
+  assert.deepEqual(validateTaskFields("clone", clone, false, true), {})
+  assert.equal(taskConfig("clone", clone, {}).clone_limit, 0)
+  const edited = { ...clone, id: 3 }
+  assert.ok(!("clone_limit" in taskConfig("clone", { ...edited, name: "仅改名" }, edited)))
+  assert.equal(taskConfig("clone", { ...edited, clone_limit: 2 }, edited).clone_limit, 2)
+  assert.ok(validateTaskFields("clone", { ...clone, clone_limit: -1 }, false, true).clone_limit)
+  assert.ok(validateTaskFields("clone", { ...clone, start_message_url: "@other/3" }, false, true).start_message_url)
+})
 
 test("new tasks follow the default provider, existing tasks retain zero and legacy prompts", () => {
   const defaults = taskAiValues({}, "deepseek")
@@ -22,6 +80,20 @@ test("new tasks follow the default provider, existing tasks retain zero and lega
   assert.equal(values.ai_prompt_template_id, 5)
   assert.equal(values.ai_rewrite_failure_mode, "skip")
   assert.equal(taskConfig("listener", values, {}).ai_rewrite_prompt, "保留原文")
+})
+
+test("custom provider IDs survive new and edited listener and clone task submissions", () => {
+  const defaults = taskAiValues({}, "p_2")
+  assert.equal(defaults.ai_rewrite_provider, "p_2")
+  const saved = {
+    id: 9, ai_rewrite_provider: "p_1", ai_rewrite_model: "custom-model",
+    ai_prompt_mode: "routed", ai_prompt_template_id: 3, ai_rewrite_ratio: 35,
+  }
+  for (const type of ["listener", "clone"]) {
+    const values = taskAiValues(saved, "p_2")
+    const submitted = taskConfig(type, { ...saved, ...values }, saved)
+    for (const key of Object.keys(saved)) assert.equal(submitted[key], saved[key], key)
+  }
 })
 
 test("AI inputs stay within the shared task limits", () => {

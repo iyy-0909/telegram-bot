@@ -22,7 +22,7 @@ test("HTTP failures show their category, code and time without exposing response
 })
 
 test("validation errors identify the invalid field, never the submitted input", () => {
-  for (const [field, expected] of [["text", /16000/], ["provider", /Grok/], ["max_chars", /4000/], ["rewrite_ratio", /比例/]]) {
+  for (const [field, expected] of [["text", /16000/], ["provider", /供应商/], ["max_chars", /4000/], ["rewrite_ratio", /比例/]]) {
     const detail = [{ loc: ["body", field], input: "private data" }]
     const text = previewRequestError({ response: { status: 422, data: { detail } } }, 210)
     assert.match(text, expected)

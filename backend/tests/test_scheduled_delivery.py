@@ -16,6 +16,7 @@ from auth.tenant import current_tenant_user_id, tenant_scope
 from bot import bot_sender, scheduled_tasks as worker
 from db import crud_scheduled_tasks as store, crud_my_channels
 from db.models import Base, BotAccount, MyChannel, ScheduledTask, UserAccount
+from db.scheduled_request import ScheduledRequest
 
 
 class ScheduleFixture(unittest.IsolatedAsyncioTestCase):
@@ -30,7 +31,7 @@ class ScheduleFixture(unittest.IsolatedAsyncioTestCase):
         self.Session = sessionmaker(bind=self.engine, autoflush=False)
         for module in (worker, store, crud_my_channels):
             self.enterContext(patch.object(module, "SessionLocal", self.Session))
-        models = (UserAccount, BotAccount, MyChannel, ScheduledTask)
+        models = (UserAccount, BotAccount, MyChannel, ScheduledTask, ScheduledRequest)
         Base.metadata.create_all(self.engine, tables=[model.__table__ for model in models])
         with self.Session.begin() as db:
             db.add(UserAccount(id=1, username="owner", password_hash="unused", plan_tier="paid"))
@@ -52,6 +53,10 @@ class ScheduleFixture(unittest.IsolatedAsyncioTestCase):
             "content": "活动 🗓\n<a>原样发送</a>", **kwargs,
         }
         with tenant_scope(1):
+            versions = {c["id"]: c["binding"] for c in store.list_tasks(1)["channels"]}
+            payload["target_bindings"] = [versions[i] for i in [
+                3, *payload.get("clone", {}).get("additional_channel_ids", []),
+            ]]
             return store.save_task(1, payload, now=self.due - self.day)["id"]
 
     def item(self):
@@ -59,6 +64,17 @@ class ScheduleFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class ScheduledDeliveryTests(ScheduleFixture):
+    async def test_sender_rebound_after_save_is_not_used_even_when_target_stays_the_same(self):
+        task_id = self.create()
+        with self.Session.begin() as db:
+            db.add(BotAccount(id=3, owner_user_id=1, name="replacement", token="new-fake"))
+            db.flush()
+            db.get(MyChannel, 3).bot_id = 3
+        await worker.dispatch_task(1, task_id, now=self.due)
+        self.post.assert_not_called()
+        self.assertEqual(self.item()["status"], "failed")
+        self.assertIn("Bot", self.item()["last_error"])
+
     async def test_html_opt_in_survives_reload_and_dispatch(self):
         message = '<b>活动</b> <tg-emoji emoji-id="5368324170671202286">⭐</tg-emoji>'
         task_id = self.create(content=message, content_is_html=True)
@@ -274,6 +290,143 @@ class ScheduledDeliveryTests(ScheduleFixture):
         self.assertEqual(db.execute("SELECT title FROM my_channels WHERE id=3 AND owner_user_id=1").fetchone(), ("活动",))
 
 
+class ScheduledCapacityTests(ScheduleFixture):
+    def setUp(self):
+        super().setUp()
+        with self.Session.begin() as db:
+            db.add(UserAccount(id=2, username="second", password_hash="unused", plan_tier="paid"))
+            db.add(MyChannel(id=4, owner_user_id=2, title="另一用户", bot_id=2, chat_id="-100456"))
+
+    def add_due(self, *, owner=1, due=None, video=False, end_time=None, interval=None):
+        with self.Session.begin() as db:
+            task = ScheduledTask(
+                owner_user_id=owner, my_channel_id=3 if owner == 1 else 4,
+                target_channel="-100123" if owner == 1 else "-100456", content="notice",
+                schedule_date="2027-01-01", send_time="09:30", end_time=end_time,
+                next_run_at=due or self.due, repeat="interval" if interval else "once",
+                interval_minutes=interval, video={"name": "unit.mp4", "size": 128} if video else None,
+            )
+            db.add(task)
+            db.flush()
+            return task.id
+
+    def test_deadlines_then_owner_rotation_and_original_wait_within_owner(self):
+        normal = [self.add_due() for _ in range(8)]
+        other = self.add_due(owner=2)
+        urgent = self.add_due(end_time="09:31")
+        expired = self.add_due(due=self.due - self.day)
+        ready = worker.due_tasks(self.due)
+        self.assertEqual(ready[:3], [(1, urgent), (2, other), (1, normal[0])])
+        self.assertEqual(len(ready), 8)
+        self.assertNotIn((1, expired), ready)
+        self.assertEqual(ready[2:], [(1, task) for task in normal[:6]])
+
+    def test_interval_uses_latest_slot_and_next_occurrence_as_deadline(self):
+        broad = self.add_due(end_time="10:30")
+        interval = self.add_due(due=self.due - self.day, interval=1)
+        self.assertEqual(worker.due_tasks(self.due), [(1, interval), (1, broad)])
+
+    async def test_equal_deadlines_rotate_across_single_slot_refills(self):
+        first = [self.add_due(end_time="09:31") for _ in range(10)]
+        second = self.add_due(owner=2, end_time="09:31")
+        now = self.due
+        busy = tuple(worker._Job(3, 100 + i, True) for i in range(7))
+        original = worker._dispatch_plan
+        order = []
+        done = asyncio.Event()
+
+        def with_videos(*, active, **kwargs):
+            return original(now=now, active=busy + active, **kwargs)
+
+        async def process(job):
+            nonlocal now
+            await worker.dispatch_task(job.owner, job.task_id, now=now, allow_long=job.long_running)
+            order.append(job.task_id)
+            now += timedelta(seconds=8)
+            if len(order) == len(first) + 1:
+                done.set()
+
+        self.post.side_effect = None
+        self.post.return_value = {"result": {"message_id": 80}}
+        with patch.object(worker, "_dispatch_plan", side_effect=with_videos), patch.object(
+            worker, "_run_one", side_effect=process,
+        ):
+            supervisor = asyncio.create_task(worker.scheduled_task_worker())
+            try:
+                await asyncio.wait_for(done.wait(), timeout=15)
+            finally:
+                supervisor.cancel()
+                await asyncio.gather(supervisor, return_exceptions=True)
+        self.assertEqual(order[:3], [first[0], second, first[1]])
+        self.assertEqual(self.post.call_count, 8)
+        with self.Session() as db:
+            self.assertEqual(db.get(ScheduledTask, second).last_status, "sent")
+            self.assertEqual(db.get(ScheduledTask, first[-1]).last_status, "missed")
+
+    async def test_short_lane_cannot_claim_a_video_added_since_scan(self):
+        task_id = self.add_due()
+        job, = worker._dispatch_plan(self.due)
+        self.assertFalse(job.long_running)
+        with self.Session.begin() as db:
+            db.get(ScheduledTask, task_id).video = {"name": "new.mp4", "size": 512}
+        await worker.dispatch_task(1, task_id, now=self.due, allow_long=job.long_running)
+        self.assertEqual(self.item()["status"], "pending")
+        self.assertTrue(worker._dispatch_plan(self.due)[0].long_running)
+        self.post.assert_not_called()
+
+    async def test_running_videos_leave_capacity_for_another_owners_notice_then_miss_expired_video(self):
+        due = datetime.utcnow() - timedelta(seconds=2)
+        videos = [self.add_due(due=due, video=True) for _ in range(8)]
+        ready, release, notified = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        jobs, destinations = set(), []
+        active = peak = 0
+
+        async def hold_video(*args, **kwargs):
+            nonlocal active, peak
+            jobs.add(asyncio.current_task())
+            active += 1
+            peak = max(peak, active)
+            if active >= 7:
+                ready.set()
+            await release.wait()
+            active -= 1
+            return {"result": {"message_id": 10}}
+
+        async def text(token, target, body, **kwargs):
+            nonlocal peak
+            jobs.add(asyncio.current_task())
+            destinations.append((current_tenant_user_id(), target))
+            peak = max(peak, active + 1)
+            notified.set()
+            return {"result": {"message_id": 20}}
+
+        with (
+            patch.object(worker, "video_path", return_value=self.path.parent / "unit.mp4"),
+            patch.object(worker, "bot_send_single_file", side_effect=hold_video) as send_video,
+            patch.object(worker, "bot_send_text", side_effect=text) as send_text,
+        ):
+            supervisor = asyncio.create_task(worker.scheduled_task_worker())
+            try:
+                await asyncio.wait_for(ready.wait(), timeout=15)
+                self.assertEqual(active, 7)
+                notice = self.add_due(owner=2, due=due)
+                await asyncio.wait_for(notified.wait(), timeout=12)
+                self.assertEqual(active, 7)
+                self.assertEqual(peak, 8)
+            finally:
+                supervisor.cancel()
+                await asyncio.gather(supervisor, return_exceptions=True)
+                release.set()
+                await asyncio.gather(*jobs)
+            self.assertEqual(destinations, [(2, "-100456")])
+            await worker.dispatch_task(1, videos[-1], now=due + timedelta(minutes=10, seconds=1))
+            send_text.assert_awaited_once()
+            self.assertEqual(send_video.await_count, 7)
+        with self.Session() as db:
+            self.assertEqual(db.get(ScheduledTask, videos[-1]).status, "missed")
+            self.assertEqual(db.get(ScheduledTask, notice).last_message_id, 20)
+
+
 class ScheduledCloneTests(ScheduleFixture):
     def setUp(self):
         from types import SimpleNamespace
@@ -313,9 +466,11 @@ class ScheduledCloneTests(ScheduleFixture):
         opts = SingleClone(source_url="https://t.me/sample/51", account_id=9)
         now = datetime(2027, 1, 1, 16, 0, 12, 123456)
         payload = dict(my_channel_id=3, clone=opts.model_dump(), content="", repeat="once",
-                       enabled=True, send_now=True, buttons=[], end_time=None)
+                       enabled=True, send_now=True, buttons=[], end_time=None, request_id="a" * 32)
         with tenant_scope(1):
+            payload["target_bindings"] = [next(c["binding"] for c in store.list_tasks(1)["channels"] if c["id"] == 3)]
             item = store.save_task(1, payload, now=now)
+            self.assertEqual(store.save_task(1, payload, now=now), item)
         task_id = item["id"]
         self.assertEqual(item["next_run_at"], "2027-01-02 00:00:12")
         self.assertFalse(worker.due_tasks(now - timedelta(microseconds=1)))
@@ -332,6 +487,38 @@ class ScheduledCloneTests(ScheduleFixture):
         self.post.assert_called_once()
         self.assertEqual(self.item()["status"], "completed")
         self.assertIsNone(self.item()["next_run_at"])
+        self.assertEqual(store.save_task(1, payload, now=now)["status"], "completed")
+        self.assertFalse(worker.due_tasks(now + self.day))
+
+    async def test_plain_post_keeps_all_1404_characters_through_dispatch(self):
+        self.message.message = "文" * 1400 + "核对尾部"
+        await worker.dispatch_task(1, self.clone(), now=self.due)
+        self.assertEqual(self.item()["last_status"], "sent", self.item())
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[2]["text"], self.message.message)
+
+    async def test_incomplete_fixed_rewrite_obeys_skip_before_bot_request(self):
+        from unittest.mock import AsyncMock, MagicMock
+        task = self.clone(ai_rewrite_enabled=True, ai_rewrite_provider="deepseek",
+                          ai_prompt_mode="fixed", ai_rewrite_failure_mode="skip")
+        answer = MagicMock()
+        reply = answer.__aenter__.return_value
+        reply.status = 200
+        reply.json = AsyncMock(return_value={"choices": [
+            {"message": {"content": "这篇文章还没写"}, "finish_reason": "length"}
+        ]})
+        with (patch("db.crud_settings.get_ai_provider_config",
+                    return_value={"api_key": "offline", "model": "deepseek-chat"}),
+              patch("db.crud_ai_prompts.get_prompt_content_for_task", return_value="保留原意"),
+              patch("bot.grok_rewriter.build_common_rewrite_rules", return_value=""),
+              patch("bot.rewrite_comparison.save_rewrite_history") as history,
+              patch("aiohttp.ClientSession.post", return_value=answer) as provider):
+            await worker.dispatch_task(1, task, now=self.due)
+        provider.assert_called_once()
+        self.assertEqual(history.call_args.kwargs["status"], "skipped")
+        self.assertEqual(history.call_args.kwargs["rewritten_text"], "")
+        self.assertEqual(self.item()["last_status"], "filtered")
+        self.post.assert_not_called()
 
     async def test_interval_clone_fetches_same_link_each_time_and_keeps_filter_schedule(self):
         task = self.clone(repeat="interval", interval_minutes=90, blocked_keywords='["原文"]')
@@ -507,6 +694,195 @@ class ScheduledCloneTests(ScheduleFixture):
         self.assertIn("1/2", self.item()["last_error"])
         self.post.assert_called_once()
 
+    def three_targets(self, **kwargs):
+        with self.Session.begin() as db:
+            db.add(MyChannel(id=5, owner_user_id=1, title="第三个", bot_id=1, chat_id="-1007890"))
+        self.post.side_effect = None
+        self.post.return_value = {"ok": True, "result": {"message_id": 88}}
+        return self.clone(additional_channel_ids=[4, 5], target_delay=1, **kwargs)
+
+    def disable(self, channel_id):
+        with self.Session.begin() as db:
+            db.get(MyChannel, channel_id).status = "disabled"
+
+    def sent_to(self):
+        return [call.args[2]["chat_id"] for call in self.post.call_args_list]
+
+    async def test_disabled_secondary_does_not_block_other_targets_or_pause_daily_clone(self):
+        task = self.three_targets(repeat="daily")
+        self.disable(4)
+        await worker.dispatch_task(1, task, now=self.due)
+        self.assertEqual(self.sent_to(), ["-100123", "-1007890"])
+        item = self.item()
+        self.assertEqual((item["status"], item["last_status"]), ("pending", "sent"))
+        self.assertIn("2/3", item["last_error"])
+        self.assertIn("已停用", item["last_error"])
+        self.assertIn("-100456", item["last_error"])
+        self.assertEqual([r["status"] for r in item["last_target_results"]], ["sent", "disabled", "sent"])
+        with self.Session.begin() as db:
+            db.get(MyChannel, 4).status = "enabled"
+        await worker.dispatch_task(1, task, now=self.due + timedelta(minutes=1))
+        self.assertEqual(self.post.call_count, 2)
+        await worker.dispatch_task(1, task, now=self.due + self.day)
+        self.assertEqual(self.sent_to()[2:], ["-100123", "-100456", "-1007890"])
+        self.assertEqual(self.item()["last_error"], "")
+        self.assertEqual([r["status"] for r in self.item()["last_target_results"]], ["sent"] * 3)
+
+    async def test_resume_with_primary_disabled_still_sends_bound_secondaries(self):
+        task = self.three_targets()
+        store.set_enabled(1, task, False)
+        self.disable(3)
+        with self.Session.begin() as db:
+            primary = db.get(MyChannel, 3)
+            primary.last_check_at = self.due
+            primary.bot_is_member = False
+        store.set_enabled(1, task, True, now=self.due - self.day)
+        await worker.dispatch_task(1, task, now=self.due)
+        self.assertEqual(self.sent_to(), ["-100456", "-1007890"])
+        self.assertEqual(self.item()["status"], "completed")
+        self.assertIn("目标 1（-100123）已停用", self.item()["last_error"])
+
+    async def test_all_disabled_pause_daily_without_reading_the_post(self):
+        task = self.three_targets(repeat="daily")
+        for channel_id in (3, 4, 5):
+            self.disable(channel_id)
+        await worker.dispatch_task(1, task, now=self.due)
+        self.assertEqual((self.item()["status"], self.item()["last_status"]), ("paused", "failed"))
+        self.assertIn("均已停用", self.item()["last_error"])
+        self.assertEqual([r["status"] for r in self.item()["last_target_results"]], ["disabled"] * 3)
+        self.client.get_entity.assert_not_awaited()
+        self.post.assert_not_called()
+
+    async def test_all_disabled_while_ai_is_working_pauses_without_any_send(self):
+        from bot import cloner
+
+        task = self.three_targets(repeat="daily")
+
+        async def disable_during_processing(*args, **kwargs):
+            for channel in (3, 4, 5):
+                self.disable(channel)
+            return {"text": "改写后"}
+
+        with patch.object(cloner, "process_clone_content", side_effect=disable_during_processing):
+            await worker.dispatch_task(1, task, now=self.due)
+        item = self.item()
+        self.assertEqual((item["status"], item["last_status"]), ("paused", "failed"))
+        self.assertIsNone(item["next_run_at"])
+        self.assertEqual([r["status"] for r in item["last_target_results"]], ["disabled"] * 3)
+        self.post.assert_not_called()
+
+    async def test_disable_all_after_first_receipt_keeps_that_slot_successful(self):
+        task = self.three_targets(repeat="daily")
+
+        def disable_all(*args):
+            for channel in (3, 4, 5):
+                self.disable(channel)
+            return {"result": {"message_id": 75}}
+
+        self.post.side_effect = disable_all
+        await worker.dispatch_task(1, task, now=self.due)
+        self.assertEqual(self.sent_to(), ["-100123"])
+        item = self.item()
+        self.assertEqual((item["status"], item["last_status"], item["last_message_id"]), ("pending", "sent", 75))
+        self.assertEqual([r["status"] for r in item["last_target_results"]], ["sent", "disabled", "disabled"])
+
+    async def test_disable_middle_during_delivery_preserves_receipts_before_next_request(self):
+        task = self.three_targets()
+        observed = []
+
+        def receive(token, method, data, files):
+            if data["chat_id"] == "-100123":
+                self.disable(4)
+                return {"result": {"message_id": 21}}
+            observed.extend(self.item()["last_target_results"])
+            return {"result": {"message_id": 23}}
+
+        self.post.side_effect = receive
+        await asyncio.gather(*(worker.dispatch_task(1, task, now=self.due) for _ in range(2)))
+        self.assertEqual(self.sent_to(), ["-100123", "-1007890"])
+        self.assertEqual([r["status"] for r in observed], ["sent", "disabled"])
+        self.assertEqual([r["message_id"] for r in self.item()["last_target_results"]], [21, None, 23])
+        self.assertEqual(self.item()["last_message_id"], 23)
+        await worker.dispatch_task(1, task, now=self.due + self.day)
+        self.assertEqual(self.post.call_count, 2)
+
+    async def test_disabled_target_cannot_hide_changed_binding(self):
+        task = self.three_targets()
+        with self.Session.begin() as db:
+            channel = db.get(MyChannel, 4)
+            channel.status = "disabled"
+            channel.chat_id = "-100999"
+        await worker.dispatch_task(1, task, now=self.due)
+        self.assertEqual(self.item()["status"], "failed")
+        self.assertIn("变化", self.item()["last_error"])
+        self.client.get_entity.assert_not_awaited()
+        self.post.assert_not_called()
+
+    async def test_disabled_target_cannot_mask_rebound_bot_mid_delivery(self):
+        task = self.three_targets()
+
+        def rebind(*args):
+            with self.Session.begin() as db:
+                db.add(BotAccount(id=3, owner_user_id=1, name="changed", token="replacement"))
+                db.flush()
+                channel = db.get(MyChannel, 4)
+                channel.status = "disabled"
+                channel.bot_id = 3
+            return {"result": {"message_id": 72}}
+
+        self.post.side_effect = rebind
+        await worker.dispatch_task(1, task, now=self.due)
+        self.assertEqual(self.sent_to(), ["-100123"])
+        self.assertEqual(self.item()["last_status"], "failed")
+        self.assertIn("Bot 已变化", self.item()["last_error"])
+        self.assertEqual(self.item()["last_message_id"], 72)
+
+    async def test_disabled_target_cannot_mask_revoked_access_mid_delivery(self):
+        task = self.three_targets()
+
+        def revoke(*args):
+            with self.Session.begin() as db:
+                db.get(MyChannel, 4).status = "disabled"
+                db.get(UserAccount, 1).status = "disabled"
+            return {"result": {"message_id": 21}}
+
+        self.post.side_effect = revoke
+        await worker.dispatch_task(1, task, now=self.due)
+        self.assertEqual(self.sent_to(), ["-100123"])
+        self.assertEqual(store.list_tasks(1)["items"], [])
+        with self.Session() as db:
+            row = db.get(ScheduledTask, task)
+            self.assertEqual((row.status, row.last_message_id), ("failed", 21))
+            self.assertEqual([r["status"] for r in row.clone_config["last_target_results"]], ["sent", "failed"])
+
+    async def test_stale_claim_after_partial_delivery_keeps_receipts_without_resend(self):
+        from bot import scheduled_clone
+
+        task = self.three_targets()
+        self.disable(4)
+        with patch.object(scheduled_clone, "bot_send_prepared", side_effect=[
+            {"result": {"message_id": 21}}, asyncio.CancelledError(),
+        ]) as send:
+            with self.assertRaises(asyncio.CancelledError):
+                await worker.dispatch_task(1, task, now=self.due)
+            self.assertEqual(self.item()["status"], "sending")
+            stale = max(self.due, datetime.utcnow()) + worker.STALE_AFTER
+            await worker.dispatch_task(1, task, now=stale)
+            await worker.dispatch_task(1, task, now=stale + self.day)
+        self.assertEqual([call.args[1] for call in send.await_args_list], ["-100123", "-1007890"])
+        item = self.item()
+        self.assertEqual((item["status"], item["last_message_id"]), ("failed", 21))
+        self.assertIn("未收到确认", item["last_error"])
+        self.assertEqual([r["status"] for r in item["last_target_results"]], ["sent", "disabled", "unknown"])
+
+    async def test_scheduler_keeps_text_capacity_when_many_clones_are_due(self):
+        clones = [self.clone() for _ in range(worker.MAX_IN_FLIGHT)]
+        notice = self.create()
+        batch = worker.due_tasks(self.due)
+        self.assertEqual(len(batch), worker.MAX_IN_FLIGHT)
+        self.assertIn((1, notice), batch)
+        self.assertNotIn((1, clones[-1]), batch)
+
     async def test_album_from_middle_sorted_no_neighbours_or_repeat_on_button_error(self):
         from types import SimpleNamespace
         from bot import cloner
@@ -521,7 +897,13 @@ class ScheduledCloneTests(ScheduleFixture):
             files.append(str(file))
         self.post.side_effect = None
         self.post.return_value = {"ok": True, "result": [{"message_id": i} for i in [5, 6, 7]]}
-        self.edit.side_effect = RuntimeError("private-test")
+        during_edit = []
+
+        def button_error(*args):
+            during_edit.append(self.item())
+            raise RuntimeError("private-test")
+
+        self.edit.side_effect = button_error
         with patch.object(cloner, "prepare_album", return_value={"ok": True, "files": files, "type": "album"}) as prepare:
             await worker.dispatch_task(1, task, now=self.due)
             await worker.dispatch_task(1, task, now=self.due)
@@ -532,6 +914,11 @@ class ScheduledCloneTests(ScheduleFixture):
         self.assertEqual(len(json.loads(self.post.call_args.args[2]["media"])), 3)
         self.edit.assert_called_once()
         self.assertEqual(self.edit.call_args.args[2]["message_id"], 7)
+        self.assertEqual(during_edit[0]["last_message_id"], 7)
+        receipt, = during_edit[0]["last_target_results"]
+        self.assertEqual((receipt["status"], receipt["message_ids"]), ("sent", [5, 6, 7]))
+        final, = self.item()["last_target_results"]
+        self.assertEqual((final["status"], final["buttons"], final["message_id"]), ("sent", "failed", 7))
         self.assertIn("添加按钮失败", self.item()["last_error"])
         self.assertNotIn("private-test", self.item()["last_error"])
         self.assertFalse(any(Path(f).exists() for f in files))
@@ -558,6 +945,7 @@ class ScheduledCloneTests(ScheduleFixture):
         # Reproduce a task saved before new tasks required channel-bound delivery.
         with self.Session.begin() as db:
             row = db.get(ScheduledTask, task)
+            row.delivery_binding = None
             row.clone_config = {**row.clone_config, "settings": {**row.clone_config["settings"], "bot_id": 3}}
         file = self.path.parent / "photo.jpg"
         file.write_bytes(b"test")

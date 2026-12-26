@@ -3,6 +3,7 @@ import re
 from html import escape, unescape
 
 from bot import grok_contacts
+from bot.entity_formatter import html_to_plain_text, utf16_len
 from bot.logger import logger
 from bot.link_rules import VISIBLE_URL, get_link_rules
 from db.crud_templates import DEFAULT_CONTACT_RULE_CONFIG, get_contact_rule_config, get_filter_keywords, pick_template_content
@@ -444,16 +445,9 @@ def strip_html_tags(text: str) -> str:
     return unescape(HTML_TAG_RE.sub("", text or ""))
 
 
-def trim_to_telegram_limit(text: str, limit: int = CAPTION_SAFE_LIMIT) -> str:
-    text = text or ""
-
-    if len(text) <= limit:
-        return text
-
-    logger.warning(
-        f"内容超过 Telegram 安全长度，已截断 | length={len(text)} | limit={limit}"
-    )
-    return text[: max(limit - 1, 0)].rstrip()
+def visible_length(text, parse_mode=None):
+    visible = html_to_plain_text(text) if str(parse_mode or "").upper() == "HTML" else text
+    return utf16_len(visible)
 
 
 def get_template_part(task, template_type: str) -> str:
@@ -486,10 +480,10 @@ def apply_content_templates(text: str, task) -> str:
         return text or ""
 
 
-def _protect_grok_caption(task):
+def _protect_rewrite_caption(task):
     from bot.grok_rewriter import is_rewrite_enabled, resolve_rewrite_provider
 
-    return is_rewrite_enabled(task) and resolve_rewrite_provider(task) == "grok"
+    return is_rewrite_enabled(task) and resolve_rewrite_provider(task) != "deepseek"
 
 
 def _oversize_original(source):
@@ -497,7 +491,7 @@ def _oversize_original(source):
             "filter_detail": "原文和模板也超过发送长度，为保留完整信息已停止发送，请缩短原文或模板"}
 
 
-def apply_content_templates_with_format(text: str, task, text_is_html: bool = False, *, trim_output: bool = True):
+def apply_content_templates_with_format(text: str, task, text_is_html: bool = False):
     try:
         head = get_template_part(task, "head")
         body = get_template_part(task, "body")
@@ -519,9 +513,6 @@ def apply_content_templates_with_format(text: str, task, text_is_html: bool = Fa
                 footer_html,
                 footer_leading_blank_line,
             )
-            if trim_output and len(html_text) > CAPTION_SAFE_LIMIT and not _protect_grok_caption(task):
-                html_text = trim_to_telegram_limit(html_text)
-
             return {
                 "text": html_text,
                 "plain_text": strip_html_tags(html_text),
@@ -567,7 +558,7 @@ def compose_content_templates_html(result, content_html: str) -> str:
     )
     # Restoring target links can expand hrefs without changing visible length.
     # Never slice a link, a protected field or the footer after that mapping.
-    return composed if result.get("_protect_caption") else trim_to_telegram_limit(composed)
+    return composed
 
 
 def normalize_collected_text(text: str) -> str:
@@ -697,11 +688,6 @@ def process_content(raw_text: str, task, apply_templates: bool = True):
 
     template_result = apply_content_templates_with_format(text, task)
     text = template_result.get("text") or ""
-    # Old footer function is intentionally disabled.
-    # text = append_footer(text, legacy_footer)
-    if not template_result.get("parse_mode"):
-        text = trim_to_telegram_limit(text)
-
     result = {
         "blocked": False,
         "text": text,
@@ -726,8 +712,17 @@ def process_content(raw_text: str, task, apply_templates: bool = True):
     return result
 
 
-async def process_content_async(raw_text: str, task):
-    """清理源文。自动模式和 Grok 去联系模式都在改写后追加目标模板。"""
+async def process_content_async(raw_text: str, task, *, has_media=None):
+    from bot.rewrite_comparison import RewriteComparison
+
+    comparison = RewriteComparison(task, raw_text)
+    result = await _process_content_async(raw_text, task, comparison, has_media)
+    await comparison.finish(result)
+    return result
+
+
+async def _process_content_async(raw_text, task, comparison, has_media):
+    """清理源文。自动模式和 增强联系方式清理模式都在改写后追加目标模板。"""
     # 第一阶段只做过滤、联系方式、链接和替换词等基础处理。
     result = process_content(raw_text, task, apply_templates=False)
     if result.get("blocked"):
@@ -736,23 +731,26 @@ async def process_content_async(raw_text: str, task):
     if getattr(task, "selected_link_template_group_id", None):
         result["_link_source_text"] = result["text"]
 
-    from bot.grok_rewriter import is_rewrite_enabled, rewrite_text
+    from bot.grok_rewriter import is_rewrite_enabled
 
-    if _protect_grok_caption(task):
+    if _protect_rewrite_caption(task):
         result["_protect_caption"] = True
+    # Legacy preview callers without a post type retain their protected caption
+    # budget. Real sends recheck the final payload after target link restoration.
+    limit = CAPTION_SAFE_LIMIT if has_media or (has_media is None and result.get("_protect_caption")) else TEXT_LIMIT
 
     if is_rewrite_enabled(task) and (
         getattr(task, "ai_prompt_mode", "fixed") in ("auto", "routed") or grok_contacts.enabled(task)
     ):
         source = result.get("text") or ""
         if result.get("_protect_caption") and getattr(task, "ai_prompt_mode", None) == "auto":
-            # This is also the fallback for unavailable Grok and overlong captions.
+            # This is also the fallback for unavailable providers and overlong captions.
             from bot.grok_adaptive import tidy_decorations
             source = tidy_decorations(source)
         if not has_meaningful_rewrite_input(strip_html_tags(source)):
             return {"blocked": True, "text": "", "reason": "empty_after_process",
                     "filter_detail": "源正文没有可分析的内容"}
-        rewritten, error = await rewrite_text(task, source)
+        rewritten, error = await comparison.rewrite(source)
         # Recheck the final normalized body before merging any destination contacts.
         if not error and grok_contacts.enabled(task):
             try:
@@ -765,13 +763,13 @@ async def process_content_async(raw_text: str, task):
             return {"blocked": True, "text": "", "reason": "empty_after_process",
                     "filter_detail": "AI 未返回可发布正文"}
         # Attached templates must never influence source classification.
-        rendered = apply_content_templates_with_format(source if error else rewritten, task, text_is_html=not error, trim_output=False)
-        if not error and len(rendered.get("text") or "") > CAPTION_SAFE_LIMIT:
+        rendered = apply_content_templates_with_format(source if error else rewritten, task, text_is_html=not error)
+        if not error and visible_length(rendered["text"], rendered.get("parse_mode")) > limit:
             error = "追加模板后超过 Telegram 安全长度，自动模式未截断正文"
             if getattr(task, "ai_rewrite_failure_mode", "fallback") == "skip":
                 return {"blocked": True, "text": source, "reason": "ai_rewrite_failed", "filter_detail": error}
             rendered = apply_content_templates_with_format(source, task)
-        if len(rendered.get("text") or "") > CAPTION_SAFE_LIMIT and result.get("_protect_caption"):
+        if visible_length(rendered["text"], rendered.get("parse_mode")) > limit:
             return _oversize_original(source)
         result.update(rendered)
         result["ai_rewritten"] = not bool(error)
@@ -804,8 +802,6 @@ async def process_content_async(raw_text: str, task):
 
     # 第三阶段让 AI 接收已经追加模板的完整内容。AI 成功后，模板不再重复追加。
     if not is_rewrite_enabled(task):
-        if not template_result.get("parse_mode"):
-            result["text"] = trim_to_telegram_limit(templated_text)
         return result
 
     if not has_meaningful_rewrite_input(strip_html_tags(templated_text)):
@@ -816,9 +812,9 @@ async def process_content_async(raw_text: str, task):
             "filter_detail": "内容仅包含数字、符号或表情，已跳过 AI 改写",
         }
 
-    rewritten, error = await rewrite_text(task, templated_text)
+    rewritten, error = await comparison.rewrite(templated_text)
     final_html = sanitize_template_html(rewritten) if not error else ""
-    if len(final_html) > CAPTION_SAFE_LIMIT and result.get("_protect_caption"):
+    if visible_length(final_html, "HTML") > limit:
         error = "改写结果超过发送长度，未截断正文"
     if error:
         if getattr(task, "ai_rewrite_failure_mode", "fallback") == "skip":
@@ -829,10 +825,8 @@ async def process_content_async(raw_text: str, task):
                 "filter_detail": error,
             }
         result["ai_rewrite_error"] = error
-        if len(templated_text) > CAPTION_SAFE_LIMIT and result.get("_protect_caption"):
+        if visible_length(templated_text, template_result.get("parse_mode")) > limit:
             return _oversize_original(templated_text)
-        if not template_result.get("parse_mode"):
-            result["text"] = trim_to_telegram_limit(templated_text)
         return result
 
     if not rewritten.strip():
@@ -844,8 +838,8 @@ async def process_content_async(raw_text: str, task):
             "ai_rewritten": True,
         }
 
-    final_html = trim_to_telegram_limit(final_html)
     return {
+        "_protect_caption": bool(result.get("_protect_caption")),
         "_link_source_text": result.get("_link_source_text"),
         "blocked": False,
         "text": final_html,

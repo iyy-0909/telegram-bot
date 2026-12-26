@@ -28,8 +28,6 @@
           :data="visibleBotPage"
           v-loading="botLoading"
           row-key="id"
-          border
-          stripe
           height="520"
           style="width: 100%"
         >
@@ -45,7 +43,7 @@
           <el-table-column label="状态" width="88" align="center">
             <template #default="{ row }"><StatusTag :status="row.status" /></template>
           </el-table-column>
-          <el-table-column prop="remark" label="备注" min-width="180" show-overflow-tooltip>
+          <el-table-column prop="remark" label="备注" min-width="116" show-overflow-tooltip>
             <template #default="{ row }">
               <span v-if="row.remark">{{ row.remark }}</span>
               <span v-else class="muted-text">-</span>
@@ -75,9 +73,9 @@
           <el-table-column label="操作" width="170" fixed="right" align="center">
             <template #default="{ row }">
               <div class="row-actions">
-                <request-button size="small" @click="openBotEdit(row)">编辑</request-button>
-                <request-button size="small" type="warning" plain :loading="checkingId === row.id" @click="detectBot(row)">检测</request-button>
-                <request-button size="small" type="danger" @click="removeBot(row)">删除</request-button>
+                <request-button text type="primary" @click="openBotEdit(row)">编辑</request-button>
+                <request-button text type="primary" :loading="checkingId === row.id" @click="detectBot(row)">检测</request-button>
+                <request-button text type="danger" @click="removeBot(row)">删除</request-button>
               </div>
             </template>
           </el-table-column>
@@ -107,8 +105,6 @@
           :data="visibleSubmissionPage"
           v-loading="submissionLoading"
           row-key="id"
-          border
-          stripe
           height="520"
           style="width: 100%"
         >
@@ -821,10 +817,10 @@ const { pageRows: visibleSubmissionPage, pager: recordPager } = useLocalPages(vi
 .permission-panel summary { cursor: pointer; color: var(--el-color-primary); overflow-wrap: anywhere; }
 .permission-panel[open] summary { margin-bottom: 10px; }
 .search-bot-panel { display: flex; flex-direction: column; gap: 12px; }
-.panel-summary { display: flex; flex-wrap: wrap; gap: 8px; }
-.panel-summary > div { min-width: 110px; padding: 9px 12px; border: 1px solid var(--el-border-color-light); border-radius: 6px; background: var(--el-fill-color-lighter); }
-.panel-summary span { display: block; color: var(--el-text-color-secondary); font-size: 12px; }
-.panel-summary strong { display: block; margin-top: 2px; font-size: 18px; }
+.panel-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.panel-summary > div { padding: 12px 16px; border-radius: var(--el-border-radius-base); background: var(--el-fill-color-light); }
+.panel-summary span { display: block; color: var(--el-text-color-regular); font-size: 13px; }
+.panel-summary strong { display: block; margin-top: 4px; font-size: 20px; font-variant-numeric: tabular-nums; }
 .success-text { color: var(--el-color-success); }
 .danger-text { color: var(--el-color-danger); }
 .toolbar, .filters, .row-actions { display: flex; align-items: center; gap: 8px; }
@@ -832,7 +828,7 @@ const { pageRows: visibleSubmissionPage, pager: recordPager } = useLocalPages(vi
 .filters { flex: 1; flex-wrap: wrap; }
 .filters .el-input { width: min(340px, 100%); }
 .filters .el-select { width: 150px; }
-.inner-tabs, .dialog-form { margin-top: 12px; }
+.dialog-form { margin-top: 12px; }
 .row-actions { justify-content: center; gap: 6px; white-space: nowrap; }
 .row-actions .el-button { margin-left: 0; }
 .channel-metrics { display: flex; align-items: center; gap: 18px; }
@@ -840,11 +836,11 @@ const { pageRows: visibleSubmissionPage, pager: recordPager } = useLocalPages(vi
 .channel-metrics small { color: var(--el-text-color-secondary); font-size: 12px; }
 .channel-metrics strong { color: var(--el-text-color-primary); font-size: 14px; font-weight: 600; }
 .channel-metrics .metric-danger small, .channel-metrics .metric-danger strong { color: var(--el-color-danger); }
-.muted-text { color: var(--el-text-color-placeholder); }
+.muted-text { color: var(--el-text-color-regular); }
 .no-wrap { white-space: nowrap; }
-:deep(.el-table th.el-table__cell) { background: var(--el-fill-color-light); color: var(--el-text-color-regular); font-weight: 600; }
+:deep(.el-table th.el-table__cell) { font-size: 13px; font-weight: 600; }
 :deep(.el-table .cell) { line-height: 22px; }
-.row-actions :deep(.el-button) { min-width: 42px; padding: 5px 9px; }
+.row-actions :deep(.el-button) { min-width: 42px; padding: 5px 7px; }
 .submission-actions :deep(.el-button:first-child) { min-width: 68px; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 .form-grid .el-select, .form-grid .el-input-number, .dialog-form .el-select { width: 100%; }

@@ -51,6 +51,10 @@ def get_bot_api_proxies():
     }
 
 
+class MessageLengthError(ValueError):
+    """A local rejection before any upload or network request."""
+
+
 class BotApiError(Exception):
     def __init__(self, message="", *, error_code=None, description=""):
         self.error_code = error_code
@@ -825,6 +829,12 @@ async def bot_send_prepared_once(
     entities=None,
     reply_markup=None,
 ):
+    from bot.content_processor import CAPTION_SAFE_LIMIT, TEXT_LIMIT, visible_length
+
+    limit = CAPTION_SAFE_LIMIT if files else TEXT_LIMIT
+    if visible_length(text, parse_mode) > limit:
+        kind = "媒体说明" if files else "消息正文"
+        raise MessageLengthError(f"{kind}超过 {limit} 个字符的发送上限，未截断或发送，请缩短内容或模板")
     if files:
         if message_type == "album":
             if len(files) < 2:

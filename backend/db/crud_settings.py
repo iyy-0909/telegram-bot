@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from auth.tenant import current_tenant_user_id
+from db import ai_profiles
 from db.database import SessionLocal
 from db.models import SystemSetting
 
@@ -11,10 +12,7 @@ DEFAULT_SEND_SETTINGS = {
     "send_retry_delay": 5,
 }
 
-AI_PROVIDERS = {
-    "grok": {"default_model": "grok-4.3"},
-    "deepseek": {"default_model": "deepseek-v4-flash"},
-}
+AI_PROVIDERS = ai_profiles.BUILTINS
 DEFAULT_AI_PROVIDER = "grok"
 
 AI_COMMON_REWRITE_RULES_KEY = "ai_common_rewrite_rules"
@@ -234,53 +232,30 @@ def update_send_settings(data, owner_user_id=None):
 
 
 def get_ai_settings(owner_user_id=None):
-    resolved_owner_user_id = _resolve_owner_user_id(owner_user_id)
-    """Return UI-safe AI settings. API keys must never be sent to clients."""
-    providers = {}
-    for name, defaults in AI_PROVIDERS.items():
-        providers[name] = {
-            "configured": bool((get_setting(f"ai_{name}_api_key", "", resolved_owner_user_id) or "").strip()),
-            "model": (get_setting(f"ai_{name}_model", defaults["default_model"], resolved_owner_user_id) or defaults["default_model"]).strip(),
-        }
+    """Only return public profile attributes, never secret values."""
+    from bot.provider_prompts import prompt_defaults
+
+    owner = _resolve_owner_user_id(owner_user_id)
+    with SessionLocal() as db:
+        profiles, default = ai_profiles.list_profiles(db, owner)
     return {
-        "providers": providers,
-        "default_provider": get_default_ai_provider(resolved_owner_user_id),
-        "default_rewrite_prompt": get_default_ai_rewrite_prompt(resolved_owner_user_id),
+        "providers": {key: {"model": item["model"], "configured": item["configured"]}
+                      for key, item in profiles.items()},
+        "profiles": profiles,
+        "prompt_defaults": prompt_defaults(),
+        "default_provider": default,
+        "default_rewrite_prompt": get_default_ai_rewrite_prompt(owner),
     }
 
 
 def update_ai_settings(data, owner_user_id=None):
     resolved_owner_user_id = _resolve_owner_user_id(owner_user_id)
-    if data.get("default_provider") is not None:
-        default_provider = str(data["default_provider"] or "").strip().lower()
-        if default_provider not in AI_PROVIDERS:
-            raise ValueError("不支持的 AI 供应商")
-        set_setting(
-            "ai_default_provider",
-            default_provider,
-            remark="任务新建与文案试写默认使用的 AI 供应商",
-            owner_user_id=resolved_owner_user_id,
-        )
-
-    for name, defaults in AI_PROVIDERS.items():
-        api_key = data.get(f"{name}_api_key")
-        if api_key is not None:
-            api_key = str(api_key).strip()
-            if api_key:
-                set_setting(f"ai_{name}_api_key", api_key, remark=f"{name} AI API key", owner_user_id=resolved_owner_user_id)
-
-        clear_key = bool(data.get(f"clear_{name}_api_key", False))
-        if clear_key:
-            set_setting(f"ai_{name}_api_key", "", remark=f"{name} AI API key", owner_user_id=resolved_owner_user_id)
-
-        model = data.get(f"{name}_model")
-        if model is not None:
-            set_setting(
-                f"ai_{name}_model",
-                str(model).strip() or defaults["default_model"],
-                remark=f"{name} AI default model",
-                owner_user_id=resolved_owner_user_id,
-            )
+    if data.get("remove_provider") is not None and set(data) != {"remove_provider"}:
+        raise ValueError("请单独提交移除供应商操作")
+    if data.get("profile") is not None and set(data) - {"profile", "default_provider"}:
+        raise ValueError("请单独提交供应商设置")
+    with SessionLocal.begin() as db:
+        ai_profiles.update_profiles(db, resolved_owner_user_id, data)
     if "default_rewrite_prompt" in data and data["default_rewrite_prompt"] is not None:
         content = str(data["default_rewrite_prompt"]).strip() or DEFAULT_AI_REWRITE_PROMPT
         set_setting(
@@ -312,16 +287,11 @@ def get_default_ai_provider(owner_user_id=None):
         )
         or ""
     ).strip().lower()
-    return provider if provider in AI_PROVIDERS else DEFAULT_AI_PROVIDER
+    # An unavailable saved provider must not redirect a task to another service.
+    return provider or DEFAULT_AI_PROVIDER
 
 
 def get_ai_provider_config(provider, owner_user_id=None):
     name = (provider or "").strip().lower()
-    if name not in AI_PROVIDERS:
-        return None
-    defaults = AI_PROVIDERS[name]
-    resolved_owner_user_id = _resolve_owner_user_id(owner_user_id)
-    return {
-        "api_key": (get_setting(f"ai_{name}_api_key", "", resolved_owner_user_id) or "").strip(),
-        "model": (get_setting(f"ai_{name}_model", defaults["default_model"], resolved_owner_user_id) or defaults["default_model"]).strip(),
-    }
+    with SessionLocal() as db:
+        return ai_profiles.read_config(db, _resolve_owner_user_id(owner_user_id), name)

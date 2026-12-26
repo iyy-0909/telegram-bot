@@ -1,6 +1,6 @@
 const previewFieldErrors = {
   text: "请填写 1 到 16000 字的源文案。",
-  provider: "请选择 Grok 或 DeepSeek。",
+  provider: "请选择可用的模型供应商。",
   max_chars: "最大输出字数应为 100 到 4000 的整数。",
   rewrite_ratio: "改写比例应为 0 到 100 的整数。",
 }
@@ -36,8 +36,10 @@ export function previewRequestError(err, elapsedMs) {
 
 export function aiPromptApi(http, base = "") {
   const prompts = base + "/api/ai/prompts"
+  const history = base + "/api/ai/rewrite-history"
   const commonRules = base + "/api/ai/common-rules"
   return {
+    getDouyinSettings: signal => http.get(base + "/api/settings/ai", { signal }),
     readDouyinVideo: (share, signal) => http.post(base + "/api/ai/douyin/source?metadata=true", { share },
       { responseType: "blob", timeout: 90000, signal }),
     transcribeDouyin: (audio, signal) => {
@@ -45,9 +47,12 @@ export function aiPromptApi(http, base = "") {
       form.append("audio", audio, "speech.pcm")
       return http.post(base + "/api/ai/douyin/speech", form, { timeout: 270000, signal })
     },
-    writeDouyinCopy: (sheets, signal, transcript = "", notes = "", metadata = {}) =>
-      http.post(base + "/api/ai/douyin/caption", { sheets, transcript, notes, ...metadata }, { timeout: 270000, signal }),
+    writeDouyinCopy: (sheets, signal, transcript = "", notes = "", metadata = {}, provider) =>
+      http.post(base + "/api/ai/douyin/caption", {
+        sheets, transcript, notes, ...metadata, ...(provider ? { provider } : {}),
+      }, { timeout: 270000, signal }),
     douyinChannels: () => http.get(base + "/api/ai/douyin/channels"),
+    douyinReceipts: before => http.get(base + "/api/ai/douyin/receipts", { params: { before } }),
     publishDouyin: (payload, video) => {
       const form = new FormData()
       form.append("payload", JSON.stringify(payload))
@@ -59,6 +64,8 @@ export function aiPromptApi(http, base = "") {
     updateAiCommonRules: data => http.put(commonRules, data),
     getAiPrompts: () => http.get(prompts),
     getAiPromptPresets: () => http.get(prompts + "/presets"),
+    listRewriteHistory: (page, pageSize, signal) => http.get(history, { params: { page, page_size: pageSize }, signal }),
+    getRewriteHistory: (id, signal) => http.get(history + "/" + id, { signal }),
     previewAiRewrite: data => http.post(prompts + "/preview", data, { timeout: 620000 }),
     createAiPrompt: data => http.post(prompts, data),
     updateAiPrompt: (id, data) => http.put(prompts + "/" + id, data),

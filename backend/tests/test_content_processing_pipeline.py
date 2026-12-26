@@ -76,7 +76,7 @@ class ContentProcessingPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(current_task, task)
             return {"blocked": False, "text": "清洗后的正文"}
 
-        async def rewrite_text(current_task, text):
+        async def rewrite_text(current_task, text, *, details):
             calls.append(("ai", text))
             self.assertIs(current_task, task)
             return (

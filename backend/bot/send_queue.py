@@ -192,6 +192,7 @@ class SendQueue:
                         runtime_queue_state.cancel(queue_item_id, "任务已停止")
                         return False
 
+                    sender_returned = False
                     try:
                         runtime_queue_state.mark_sending(
                             queue_item_id,
@@ -199,6 +200,7 @@ class SendQueue:
                         )
                         with tenant_scope(owner_user_id, is_admin=False):
                             result = await sender_func(*args, **kwargs)
+                            sender_returned = True
                         if isinstance(result, dict) and result.get("filtered") is True:
                             reason = str(result.get("message") or "内容被过滤，已取消发送")
                             runtime_queue_state.cancel(queue_item_id, reason)
@@ -225,6 +227,10 @@ class SendQueue:
                     except Exception as e:
                         self.last_sent_at = time.monotonic()
                         safe_error = redact_sensitive_text(e)
+                        if sender_returned:
+                            # A failed dashboard update is not a failed delivery.
+                            logger.warning("发送完成后更新队列状态失败，不重发 | %s", safe_error)
+                            return result
 
                         if isinstance(e, LocalApiError) or attempt >= attempts:
                             logger.exception(
@@ -249,6 +255,7 @@ class SendQueue:
                             runtime_queue_state.update_current(
                                 status="retrying",
                                 reason=f"发送异常，{retry_delay}s 后重试",
+                                estimated_send_remaining_seconds=retry_delay,
                                 error=safe_error,
                             )
                             stopped = await wait_or_stop(retry_delay, stop_event)

@@ -90,7 +90,9 @@ test('search control is clearable, labelled and emits only a filter change', () 
 test('all desktop data tables use a searched or server-filtered data source', () => {
   const directory = new URL('../src/components/', import.meta.url)
   let tableCount = 0
-  for (const file of readdirSync(directory).filter(name => name.endsWith('.vue'))) {
+  const files = readdirSync(directory).filter(name => name.endsWith('.vue'))
+  files.push('../../../frontend-shared/AiSettingsPanel.vue')
+  for (const file of files) {
     const source = readFileSync(new URL(file, directory), 'utf8')
     for (const [, attributes] of source.matchAll(/<el-table(?=[\s>])([^>]+)>/g)) {
       tableCount++

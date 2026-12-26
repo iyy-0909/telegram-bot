@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -17,6 +18,7 @@ from bot import scheduled_video
 from db import crud_scheduled_tasks, crud_users
 from db.database import Base
 from db.models import Account, AiPromptTemplate, ContentTemplate, BotAccount, MyChannel, ScheduledTask, UserAccount, UserSession
+from db.scheduled_request import ScheduledRequest
 
 
 class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
@@ -27,7 +29,8 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
         path = Path(directory) / "schedule.db"
         engine = create_engine(f"sqlite:///{path.as_posix()}", connect_args={"check_same_thread": False})
         self.addCleanup(engine.dispose)
-        models = (Account, ContentTemplate, AiPromptTemplate, UserAccount, UserSession, BotAccount, MyChannel, ScheduledTask)
+        models = (Account, ContentTemplate, AiPromptTemplate, UserAccount, UserSession,
+                  BotAccount, MyChannel, ScheduledTask, ScheduledRequest)
         Base.metadata.create_all(engine, tables=[model.__table__ for model in models])
         self.Session = sessionmaker(bind=engine, autoflush=False)
         for module in (crud_users, crud_scheduled_tasks):
@@ -61,7 +64,22 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
         }
 
     async def request(self, method="GET", suffix="", data=None, *, user=1, expected=200,
-                      path="/api/scheduled-tasks", upload=None):
+                      path="/api/scheduled-tasks", upload=None, preview=True):
+        # Older scenarios use a fresh preview. Conflict tests pass the original
+        # request unchanged, even when a second tab has edited the same data.
+        if (preview and user and data and path == "/api/scheduled-tasks"
+                and method in ("POST", "PUT", "PATCH") and suffix != "/receipt"):
+            listing = crud_scheduled_tasks.list_tasks(user)
+            data = data.copy()
+            if method != "POST":
+                task_id = int(suffix.split("/")[1])
+                data.setdefault("revision", next((t["revision"] for t in listing["items"] if t["id"] == task_id), None))
+            if method != "PATCH":
+                bindings = {c["id"]: c["binding"] for c in listing["channels"]}
+                ids = [data.get("my_channel_id"), *(data.get("clone") or {}).get("additional_channel_ids", [])]
+                data.setdefault("target_bindings", [bindings[i] for i in ids if i in bindings])
+                if data.get("send_now"):
+                    data.setdefault("request_id", uuid4().hex)
         # In-process ASGI requests keep the test offline and avoid an httpx dependency.
         body = json.dumps(data).encode() if data else b""
         if upload is None:
@@ -459,6 +477,112 @@ class ScheduledTasksApiTests(unittest.IsolatedAsyncioTestCase):
         changed = (await self.request("PUT", path, payload))["item"]
         self.assertTrue(changed["send_now"])
         self.assertEqual(len((await self.request())["items"]), 1)
+
+    async def immediate_preview(self, user=1, key="a" * 32):
+        channel, = (await self.request(user=user))["channels"]
+        return {
+            "my_channel_id": channel["id"], "target_bindings": [channel["binding"]],
+            "clone": {"account_id": user, "source_url": "https://t.me/example/123"},
+            "repeat": "once", "send_now": True, "request_id": key,
+        }
+
+    async def test_concurrent_confirmation_timeout_and_refresh_return_one_task_per_owner(self):
+        payload = await self.immediate_preview()
+        key = {"request_id": payload["request_id"]}
+        self.assertIsNone((await self.request("POST", "/receipt", key))["item"])
+        responses = await asyncio.gather(*(self.request("POST", data=payload, preview=False) for _ in range(4)))
+        self.assertTrue(all(r == responses[0] for r in responses))
+        item = responses[0]["item"]
+        self.assertEqual((await self.request())["items"], [item])
+        self.assertIsNone((await self.request("POST", "/receipt", key, user=2))["item"])
+        other = await self.request("POST", data=await self.immediate_preview(2), user=2, preview=False)
+        self.assertNotEqual(other["item"]["id"], item["id"])
+        await self.request("POST", "/receipt", key, user=3, expected=403)
+        with self.Session.begin() as db:
+            db.get(ScheduledTask, item["id"]).status = "sending"
+        retry = await self.request("POST", data=payload, preview=False)
+        self.assertEqual(retry["item"]["status"], "sending")
+        self.assertEqual(retry, await self.request("POST", "/receipt", key))
+        different = dict(payload, clone={**payload["clone"], "name": "另一个确认"})
+        await self.request("POST", data=different, preview=False, expected=409)
+        await self.request("POST", data=dict(payload, request_id=None), preview=False, expected=400)
+        with self.Session.begin() as db:
+            db.get(ScheduledTask, item["id"]).status = "completed"
+        again = await self.request("POST", data=dict(payload, request_id="b" * 32), preview=False)
+        self.assertNotEqual(again["item"]["id"], item["id"])
+        self.assertEqual(len((await self.request())["items"]), 2)
+
+    async def test_immediate_edit_replays_before_version_check_and_never_recreates_deleted_task(self):
+        payload = await self.immediate_preview()
+        created = (await self.request("POST", data=payload, preview=False))["item"]
+        path = f"/{created['id']}"
+        update = dict(payload, request_id="b" * 32, revision=created["revision"])
+        edited = await self.request("PUT", path, update, preview=False)
+        self.assertEqual(edited, await self.request("PUT", path, update, preview=False))
+        self.assertEqual(len((await self.request())["items"]), 1)
+        await self.request("DELETE", path)
+        await self.request("POST", data=payload, preview=False, expected=409)
+        self.assertFalse((await self.request())["items"])
+        # A restored or legacy database might reuse a deleted local identifier.
+        new = (await self.request("POST", data=self.payload))["item"]
+        with self.Session.begin() as db:
+            db.get(ScheduledTask, new["id"]).id = created["id"]
+        await self.request("POST", "/receipt", {"request_id": payload["request_id"]}, expected=409)
+        await self.request("PUT", path, update, preview=False, expected=409)
+
+    async def test_old_editor_cannot_resume_paused_task_or_replace_latest_text(self):
+        item = (await self.request("POST", data=self.payload))["item"]
+        target = (await self.request())["channels"][0]["binding"]
+        path = f"/{item['id']}"
+        edit = {"revision": item["revision"], "content": "本地文案", "target_bindings": [target]}
+        paused = (await self.request("PATCH", path + "/enabled", {"enabled": False}))["item"]
+        for values in (edit, dict(edit, enabled=True), dict(edit, revision=None)):
+            await self.request("PUT", path, values, preview=False, expected=409)
+        await self.request("PUT", path + "/video", edit, upload=self.video_bytes(), preview=False, expected=409)
+        self.assertFalse(list(self.videos.rglob("*.mp4")))
+        self.assertEqual((await self.request())["items"], [paused])
+        changed = (await self.request("PUT", path, dict(edit, revision=paused["revision"]), preview=False))["item"]
+        self.assertEqual(changed["status"], "paused")
+        self.assertIsNone(changed["next_run_at"])
+        self.assertEqual(changed["buttons"], self.payload["buttons"])
+        self.assertEqual(changed["content"], edit["content"])
+        await self.request("PATCH", path + "/enabled", {"enabled": True, "revision": paused["revision"]},
+                           expected=409, preview=False)
+        await self.request("PUT", path, dict(edit, enabled=True, revision=changed["revision"]),
+                           expected=409, preview=False)
+        resumed = await self.request("PATCH", path + "/enabled", {"enabled": True, "revision": changed["revision"]})
+        self.assertEqual(resumed["item"]["status"], "pending")
+
+    async def test_a_channel_or_sender_rebound_after_preview_cannot_receive_a_post(self):
+        payload = await self.immediate_preview()
+        await self.request("POST", data=self.payload, preview=False, expected=409)
+        with self.Session.begin() as db:
+            db.add(BotAccount(id=4, name="另一个", owner_user_id=1, token="private-test-4"))
+            db.get(MyChannel, 12).status = "enabled"
+        bindings = {c["id"]: c["binding"] for c in (await self.request())["channels"]}
+        payload["target_bindings"].append(bindings[12])
+        payload["clone"]["additional_channel_ids"] = [12]
+        for model, key, field, replacement in (
+            (MyChannel, 11, "chat_id", "-1005555"), (MyChannel, 12, "chat_id", "-1006666"),
+            (MyChannel, 11, "bot_id", 4), (MyChannel, 12, "bot_id", 4),
+            (MyChannel, 12, "status", "disabled"),
+            (BotAccount, 1, "token", "private-test-replaced"),
+        ):
+            with self.Session.begin() as db:
+                before = getattr(db.get(model, key), field)
+                setattr(db.get(model, key), field, replacement)
+            await self.request("POST", data=payload, preview=False, expected=409)
+            self.assertFalse((await self.request())["items"])
+            with self.Session.begin() as db:
+                setattr(db.get(model, key), field, before)
+        item = (await self.request("POST", data=payload, preview=False))["item"]
+        bots = (await self.request(suffix="/clone-options"))["bots"]
+        override = dict(payload, request_id="e" * 32, revision=item["revision"],
+                        clone={**payload["clone"], "bot_id": 4}, bot_binding=bots[-1]["binding"])
+        with self.Session.begin() as db:
+            db.get(BotAccount, 4).token = "private-test-replaced"
+        await self.request("PUT", f"/{item['id']}", override, preview=False, expected=409)
+        self.assertEqual((await self.request())["items"], [item])
 
     async def test_single_clone_text_watermark_round_trip(self):
         mark = {"enabled": True, "method": "text", "mode": "manual", "target_text": "频道名\nDemo TV",

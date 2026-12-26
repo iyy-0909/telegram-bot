@@ -1,5 +1,5 @@
 <template>
-  <el-card class="settings-card">
+  <el-card class="settings-card desk-panel" shadow="never">
     <template #header>
       <div class="card-header">
         <div>
@@ -14,7 +14,7 @@
     </template>
 
     <el-form label-position="top" class="settings-form">
-      <el-form-item label="全局发送间隔秒">
+      <el-form-item label="全局发送间隔（秒）">
         <el-input-number v-model="localForm.global_send_delay" :min="0" :step="1" />
       </el-form-item>
 
@@ -22,7 +22,7 @@
         <el-input-number v-model="localForm.send_retry_count" :min="0" :step="1" />
       </el-form-item>
 
-      <el-form-item label="重试等待秒">
+      <el-form-item label="重试等待（秒）">
         <el-input-number v-model="localForm.send_retry_delay" :min="0" :step="1" />
       </el-form-item>
     </el-form>
@@ -88,42 +88,25 @@ function submit() {
 </script>
 
 <style scoped>
-.settings-card {
-  border-radius: 8px;
-}
-
 .card-header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-}
-
-.card-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: #303133;
-}
-
-.card-subtitle {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #909399;
-}
-
-.settings-form {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  justify-content: space-between;
   gap: 12px;
 }
-.settings-form :deep(.el-form-item) { margin-bottom: 0; }
-:deep(.el-input-number) { width: 100%; }
-
-@media (max-width: 900px) {
-  .card-header {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 10px;
-  }
-
+.card-header .el-button { min-height: var(--desk-height); }
+.card-title { font-size: 16px; font-weight: 600; }
+.card-subtitle { margin-top: 4px; color: var(--desk-muted); font-size: 13px; line-height: 1.5; }
+.settings-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--desk-gutter);
+}
+.settings-form :deep(.el-form-item) { min-width: 0; margin-bottom: 0; }
+.settings-form :deep(.el-input-number) { width: 100%; }
+@media (max-width: 640px) {
+  .settings-form { grid-template-columns: minmax(0, 1fr); }
+  .settings-form :deep(.el-form-item) { display: flex; align-items: center; }
+  .settings-form :deep(.el-form-item__label) { width: 48%; margin-bottom: 0; }
 }
 </style>

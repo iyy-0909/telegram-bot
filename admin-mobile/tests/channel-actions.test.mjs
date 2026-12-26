@@ -21,12 +21,12 @@ function deferred() {
   return { promise, resolve }
 }
 
-async function explorer(requestActions) {
+async function explorer(requestActions, overview = null) {
   const events = []
   let view
   await renderToString(createSSRApp({
     setup() {
-      view = Explorer.setup({ requestActions }, {
+      view = Explorer.setup({ requestActions, overview }, {
         emit: (...args) => events.push(args),
         expose() {},
       })
@@ -52,6 +52,23 @@ test("频道查询等待详情请求，筛选输入仍走普通事件", async ()
   resolve(true)
   assert.equal(await result, true)
   assert.equal(button.pending, false)
+})
+
+test("频道详情只展示有权查看的任务，运行中筛选保留独立空状态", async () => {
+  const tasks = [{ id: 1, is_running: false }, { id: 2, is_running: true }]
+  const permissions = { listener_tasks: true, clone_tasks: false }
+  const { view } = await explorer({}, { tasks, permissions })
+  assert.deepEqual(view.visibleTasks.value, tasks)
+  view.openChannel({ id: 7 }, true)
+  assert.deepEqual(view.visibleTasks.value, [tasks[1]])
+
+  const empty = await explorer({}, { permissions })
+  empty.view.openChannel({ id: 7 }, true)
+  assert.deepEqual(empty.view.visibleTasks.value, [])
+  const restricted = await explorer({}, { tasks, permissions: { listener_tasks: false, clone_tasks: false } })
+  assert.deepEqual(restricted.view.visibleTasks.value, [])
+  restricted.view.openChannel({ id: 7 }, true)
+  assert.deepEqual(restricted.view.visibleTasks.value, [])
 })
 
 test("删除频道等待确认及刷新，取消或失败后可以重试", async () => {

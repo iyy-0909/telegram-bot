@@ -10,6 +10,10 @@ export function getCloneSendEvents(params, signal) {
   return axios.get(`${API}/api/clone-send-events`, { params, signal })
 }
 
+export function reviewCloneReceipt(taskId, eventId, data) {
+  return axios.post(`${API}/api/clone-tasks/${taskId}/receipts/${eventId}/review`, data)
+}
+
 // 创建克隆任务
 export function createCloneTask(data) {
   return axios.post(`${API}/api/clone-tasks`, data)

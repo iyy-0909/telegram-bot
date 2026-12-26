@@ -1,150 +1,80 @@
 <template>
-  <el-card class="binding-card">
-    <template #header>
-      <div class="card-header">
-        <div>
-          <div class="card-title">目标频道绑定</div>
-          <div class="card-subtitle">配置每个目标频道使用哪个 Bot 分发</div>
-        </div>
-
-        <request-button type="primary" @click="emit('add')">
-          新增绑定
-        </request-button>
-      </div>
-    </template>
-
-    <TableSearch v-model="keyword" label="搜索频道绑定" placeholder="搜索频道 / Bot名称 / ID / 备注" :count="filteredBindings.length" :total="bindings.length" />
-    <el-table
-      :data="filteredBindings"
-      border
-      stripe
-      height="492"
-      style="width: 100%"
-      :empty-text="keyword.trim() ? '没有匹配的绑定，请调整或清空搜索。' : '暂无绑定'"
-    >
-      <el-table-column prop="id" label="ID" width="70" align="center" />
-
-      <el-table-column prop="target_channel" label="目标频道" min-width="180" />
-
-      <el-table-column label="Bot" min-width="180">
-        <template #default="{ row }">
-          {{ getBotName(row.bot_id) }}
-        </template>
-      </el-table-column>
-
-      <el-table-column label="启用" width="100" align="center">
-        <template #default="{ row }">
-          <request-switch
-            :model-value="row.enabled"
-            size="small"
-            @change="value => emit('toggle', row, value)"
-          />
-        </template>
-      </el-table-column>
-
-      <el-table-column prop="remark" label="备注" min-width="180" />
-
-      <el-table-column label="操作" width="160" fixed="right">
-        <template #default="{ row }">
-          <div class="action-buttons">
-            <request-button
-              size="small"
-              @click="emit('edit', row)"
-            >
-              编辑
-            </request-button>
-
-            <request-button
-              size="small"
-              type="danger"
-              @click="emit('delete', row.id)"
-            >
-              删除
-            </request-button>
-          </div>
-        </template>
-      </el-table-column>
-    </el-table>
-  </el-card>
+  <section class="desk-page">
+    <header class="desk-heading">
+      <h2>目标频道绑定</h2>
+      <request-button :icon="Plus" @click="emit('add')">新增绑定</request-button>
+    </header>
+    <AssetList kind="bindings" label="频道绑定" :rows="bindings" :loading="loading" :bots="bots"
+      placeholder="搜索频道、Bot 名称、ID 或备注" empty-text="暂无绑定，请点击“新增绑定”选择频道使用的分发 Bot。">
+      <template #default="{ visibleRows, compact, page }">
+        <el-table :key="page" :data="visibleRows" v-loading="loading" class="desk-table" row-key="id"
+          :show-header="!compact" max-height="clamp(360px, 100dvh - 306px, 740px)" aria-label="目标频道绑定列表">
+          <el-table-column label="目标频道" min-width="200">
+            <template #default="{ row }">
+              <strong class="record-line" :title="row.target_channel">{{ row.target_channel || '—' }}</strong>
+              <span class="record-meta">绑定 #{{ row.id }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="分发 Bot" min-width="180" :show-overflow-tooltip="!compact">
+            <template #default="{ row }">
+              <span v-if="compact" class="record-label">分发 Bot</span>{{ getBotName(row.bot_id) }}
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="125" class-name="record-state">
+            <template #default="{ row }">
+              <request-switch :model-value="row.enabled" :aria-label="'启用绑定 · ' + row.target_channel"
+                @change="value => toggle(row, value)" />
+              <span class="record-meta">{{ row.enabled ? '正常' : '已禁用' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="remark" label="备注" min-width="160" :show-overflow-tooltip="!compact">
+            <template #default="{ row }">
+              <span v-if="compact" class="record-label">备注</span>{{ row.remark || '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="130" align="center" class-name="record-actions">
+            <template #default="{ row }">
+              <request-button link type="primary" @click="emit('edit', row)">编辑</request-button>
+              <request-button link type="danger" @click="emit('delete', row.id)">删除</request-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+    </AssetList>
+  </section>
 </template>
 
 <script setup>
-import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
-import { computed, ref } from "vue"
-import { searchRows } from "../utils/search"
+import { Plus } from "@element-plus/icons-vue"
+import { ElMessageBox } from "element-plus"
+import { useRequestEmit } from "../../../frontend-shared/requestActions.mjs"
+import AssetList from "./AssetList.vue"
 
 const props = defineProps({
   requestActions: { type: Object, default: () => ({}) },
-  bindings: {
-    type: Array,
-    required: true,
-  },
-  bots: {
-    type: Array,
-    default: () => [],
-  },
+  bindings: { type: Array, required: true },
+  bots: { type: Array, default: () => [] },
+  loading: Boolean,
 })
-
-const rawEmit = defineEmits([
-  "add",
-  "edit",
-  "delete",
-  "toggle",
-])
+const rawEmit = defineEmits(["add", "edit", "delete", "toggle"])
 const emit = useRequestEmit(rawEmit, props)
-const keyword = ref("")
-const filteredBindings = computed(() => searchRows(props.bindings, keyword.value, "bindings", row => [getBotName(row.bot_id), props.bots.find(bot => bot.id === row.bot_id)?.username]))
 
-const getBotName = (botId) => {
+function getBotName(botId) {
   const bot = props.bots.find(item => item.id === botId)
+  return bot ? `${bot.name} (#${bot.id})` : `Bot #${botId}`
+}
 
-  if (!bot) {
-    return `Bot #${botId}`
+async function toggle(row, value) {
+  if (!value) {
+    await ElMessageBox.confirm(`确定停用“${row.target_channel}”与 ${getBotName(row.bot_id)} 的绑定？`, "停用绑定", {
+      type: "warning", confirmButtonText: "停用", cancelButtonText: "取消",
+    })
   }
-
-  return `${bot.name} (#${bot.id})`
+  return emit("toggle", row, value)
 }
 </script>
 
 <style scoped>
-.binding-card {
-  border-radius: 8px;
-}
-
-.card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.card-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: #303133;
-}
-
-.card-subtitle {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #909399;
-}
-
-.action-buttons {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.action-buttons .el-button {
-  margin-left: 0;
-}
-
-@media (max-width: 900px) {
-  .card-header,
-  .action-buttons {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 10px;
-  }
-}
+h2 { margin: 0; font-size: 18px; color: var(--el-text-color-primary); }
+.el-switch { margin-right: 6px; }
 </style>

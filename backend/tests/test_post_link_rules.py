@@ -14,9 +14,9 @@ from bot.message_links import album_source_ids
 from db.models import CloneSendEvent, ContentTemplate, ListenerSendEvent
 
 
-SOURCE = "https://t.me/KTV8899899/3"
-TARGET = "https://t.me/tianjin_ktv3/2"
-DEST = "@tianjin_ktv3"
+SOURCE = "https://t.me/SAMPLE_55/3"
+TARGET = "https://t.me/sample_17/2"
+DEST = "@sample_17"
 
 
 class PostLinkRulesTest(unittest.IsolatedAsyncioTestCase):
@@ -31,7 +31,7 @@ class PostLinkRulesTest(unittest.IsolatedAsyncioTestCase):
         config = {"remove_links": True, "keywords": ["电话", "tg", "telegram"]}
         for module in ("bot.content_processor", "bot.entity_formatter"):
             self.enterContext(patch(module + ".get_contact_rule_config", return_value=config))
-        self.task = NS(id=58, owner_user_id=4, source_channel="@ktv8899899",
+        self.task = NS(id=58, owner_user_id=4, source_channel="@sample_55",
                        selected_link_template_group_id=131, remove_contact_lines=True)
         with self.sessions.begin() as db:
             db.add(ContentTemplate(id=131, owner_user_id=4, type="link", name="天津"))
@@ -54,13 +54,13 @@ class PostLinkRulesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(normalize_link_rules({"unmatched_action": "bogus"})["unmatched_action"], "keep")
 
     def test_strict_post_parsing(self):
-        for url in (SOURCE, "telegram.me/KTV8899899/3?single", "https://t.me/s/ktv8899899/3#abc",
-                    "tg://resolve?domain=KTV8899899&post=3", "t.me/ktv8899899/5/3"):
+        for url in (SOURCE, "telegram.me/SAMPLE_55/3?single", "https://t.me/s/sample_55/3#abc",
+                    "tg://resolve?domain=SAMPLE_55&post=3", "t.me/sample_55/5/3"):
             self.assertEqual(parse_tg_url(url), {"kind": "message_link", "message_id": 3,
-                                                 "channel_key": "ktv8899899"})
-        for url in ("https://t.me/ktv8899899", "https://t.me.evil.test/ktv8899899/3",
-                    "https://else.test/t.me/KTV8899899/3", SOURCE + "/bad", "t.me/ktv8899899/0",
-                    "https://[invalid", "tg://resolve?domain=ktv8899899"):
+                                                 "channel_key": "sample_55"})
+        for url in ("https://t.me/sample_55", "https://t.me.evil.test/sample_55/3",
+                    "https://else.test/t.me/SAMPLE_55/3", SOURCE + "/bad", "t.me/sample_55/0",
+                    "https://[invalid", "tg://resolve?domain=sample_55"):
             self.assertNotEqual(parse_tg_url(url)["kind"], "message_link")
         self.assertEqual(parse_tg_url("t.me/c/12345/3?single")["channel_key"], "c/12345")
         self.assertEqual(parse_tg_url("tg://privatepost?channel=12345&post=3")["channel_key"], "c/12345")
@@ -68,7 +68,7 @@ class PostLinkRulesTest(unittest.IsolatedAsyncioTestCase):
     def test_no_wrong_mapping_between_owners_tasks_or_targets(self):
         for invalid in (dict(owner_user_id=7), dict(status="failed"), dict(task_id=8),
                         dict(source_message_url="https://t.me/other/3"), dict(target="@different")):
-            self.event(**invalid, target_message_url="https://t.me/tianjin_ktv3/99")
+            self.event(**invalid, target_message_url="https://t.me/sample_17/99")
         self.assertEqual(find_target_message_url(self.task, 3, DEST.upper()), TARGET)
         self.assertEqual(find_target_message_url(self.task, 3, "@other"), "")
         listener = NS(**vars(self.task), clone_task_id=None)
@@ -81,7 +81,7 @@ class PostLinkRulesTest(unittest.IsolatedAsyncioTestCase):
 
     def test_album_only_matches_actual_member_ids(self):
         ids = album_source_ids([NS(id=12), NS(id=14), NS(id=15)])
-        self.event(source_message_id=15, source_message_url="https://t.me/ktv8899899/15",
+        self.event(source_message_id=15, source_message_url="https://t.me/sample_55/15",
                    album_source_ids=ids, grouped_id="333")
         for mid in (12, 14, 15):
             self.assertEqual(find_target_message_url(self.task, mid, DEST), TARGET)
@@ -112,7 +112,7 @@ class PostLinkRulesTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_unmatched_link_skips_network(self):
         raw = "https://example.org"
-        self.task.target_channels = '["@tianjin_ktv3"]'
+        self.task.target_channels = '["@sample_17"]'
         with (
             patch.object(cloner, "_refresh_clone_send_state", return_value=self.task),
             patch.object(cloner, "disabled_target_keys", return_value=set()),
@@ -133,7 +133,7 @@ class PostLinkRulesTest(unittest.IsolatedAsyncioTestCase):
         send_listener.assert_not_called()
 
     def test_contact_filter_defers_visible_urls_not_phones(self):
-        text = f"正文：{SOURCE}?single\ntelegram.me/KTV8899899/3\n电话 13800000000\nhttps://example.org"
+        text = f"正文：{SOURCE}?single\ntelegram.me/SAMPLE_55/3\n电话 13800000000\nhttps://example.org"
         cleaned = process_content(text, self.task)["text"]
         self.assertNotIn("电话", cleaned)
         self.assertIn(SOURCE, cleaned)

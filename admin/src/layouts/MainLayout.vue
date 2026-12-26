@@ -43,7 +43,8 @@ import { desktopTaskKeys as taskKeys } from "../../../frontend-shared/taskWorksp
 import { PRODUCT_NAME } from "../../../frontend-shared/branding.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
-import { computed, defineComponent, h, onMounted, onUnmounted, ref, resolveComponent, watch } from "vue"
+import { computed, defineComponent, h, onMounted, onUnmounted, ref, watch } from "vue"
+import { ElMenu, ElMenuItem, ElIcon } from "element-plus"
 import {
   ChatDotRound,
   Collection,
@@ -160,18 +161,18 @@ const AppMenu = defineComponent({
   emits: ["select"],
   setup(props, { emit: rawEmit }) {
     const emit = useRequestEmit(rawEmit, props)
-    return () => h(resolveComponent("el-menu"), {
+    return () => h(ElMenu, {
       defaultActive: props.activeMenu,
       class: "menu",
       backgroundColor: "#111827",
       textColor: "#cbd5e1",
       activeTextColor: "#ffffff",
       onSelect: (menu) => emit("select", menu),
-    }, () => props.items.map(([index, label, icon, preview]) => h(resolveComponent("el-menu-item"), {
+    }, () => props.items.map(([index, label, icon, preview]) => h(ElMenuItem, {
       index,
       key: index,
     }, () => [
-      h(resolveComponent("el-icon"), null, () => h(icon)),
+      h(ElIcon, null, () => h(icon)),
       h("span", label),
       preview && h("span", { class: "paid-badge" }, "付费版"),
     ])))

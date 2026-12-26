@@ -2,12 +2,13 @@
   <section class="overview" aria-label="运营概览" :aria-busy="loading">
     <header class="heading">
       <h2 v-if="!mobile">运营工作台</h2>
-      <el-tag v-else-if="dashboard?.status === 'running'" type="success" size="small">系统运行中</el-tag>
+      <el-tag v-else-if="dashboard?.status === 'running'" type="success" size="small">服务在线</el-tag>
       <span class="timestamp" role="status">
         {{ loading ? "正在更新…" : dashboard ? "更新于 " + updated : "" }}
       </span>
       <request-button v-if="!mobile" :icon="Refresh" :loading="loading" @click="refresh()">刷新</request-button>
     </header>
+    <DistributionHealth v-if="health" :load="health" :refreshing="loading" />
     <el-alert v-if="error" type="error" :closable="false" show-icon :title="error">
       <span v-if="dashboard">保留上次更新的统计。</span>
       <request-button link type="primary" :disabled="loading" @click="reload()">重试</request-button>
@@ -80,10 +81,12 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue"
+import DistributionHealth from "./DistributionHealth.vue"
 import { ArrowRight, Connection, CopyDocument, Refresh, User } from "@element-plus/icons-vue"
 
 const props = defineProps({
   dashboard: Object,
+  health: Function,
   loading: Boolean,
   mobile: Boolean,
   error: String,

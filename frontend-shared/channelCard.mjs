@@ -48,3 +48,18 @@ export function runningChannelTasks(overview) {
 export function taskRoleText(task) {
   return task.roles.map(role => role === "source" ? "源频道" : "目标频道").join(" / ")
 }
+
+const avatarColors = ["primary", "success", "warning", "danger", "info"]
+
+export function channelInitial(channel) {
+  const label = channel?.title?.trim() || channel?.username?.trim().replace(/^@/, "") || "频"
+  return Array.from(label)[0].toUpperCase()
+}
+
+export function channelAvatarStyle(channel) {
+  const color = avatarColors[Number(channel.id) % avatarColors.length] || "primary"
+  return {
+    backgroundColor: `var(--el-color-${color}-light-9)`,
+    color: `color-mix(in srgb, var(--el-color-${color}-dark-2) 78%, var(--el-text-color-primary))`,
+  }
+}

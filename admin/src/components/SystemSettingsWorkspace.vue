@@ -1,5 +1,6 @@
 <template>
-  <div class="settings-workspace">
+  <div class="settings-workspace desk-page">
+    <header class="desk-heading"><h1>系统设置</h1></header>
     <SendSettingsPanel
       :settings="settings"
       :saving="settingsSaving"
@@ -7,7 +8,7 @@
     />
 
     <section class="rules-workspace">
-      <el-tabs v-model="activeSection" class="section-tabs">
+      <el-tabs v-model="activeSection" class="section-tabs desk-tabs">
         <el-tab-pane
           v-for="section in displaySections"
           :key="section.key"
@@ -112,20 +113,6 @@ function sectionCount(section) {
 </script>
 
 <style scoped>
-.settings-workspace {
-  display: grid;
-  min-width: 0;
-  gap: 16px;
-}
-
-.rules-workspace {
-  min-width: 0;
-}
-
-.section-tabs {
-  min-width: 0;
-}
-
 .tab-label {
   display: inline-flex;
   align-items: center;
@@ -141,35 +128,13 @@ function sectionCount(section) {
   padding: 0 6px;
   border-radius: 10px;
   background: var(--el-fill-color-light);
-  color: var(--el-text-color-secondary);
+  color: var(--desk-muted);
   font-size: 12px;
   line-height: 20px;
 }
 
-:deep(.el-tabs__header) {
-  margin-bottom: 12px;
-}
-
-:deep(.el-tabs__nav-wrap::after) {
-  height: 1px;
-}
-
-@media (max-width: 900px) {
-  .settings-workspace {
-    gap: 12px;
-  }
-
-  :deep(.el-tabs__nav-wrap) {
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  :deep(.el-tabs__nav-wrap::-webkit-scrollbar) {
-    display: none;
-  }
-
-  :deep(.el-tabs__nav-scroll) {
-    min-width: max-content;
-  }
+.is-active .tab-count {
+  color: var(--el-color-primary-dark-2);
+  background: var(--el-color-primary-light-9);
 }
 </style>

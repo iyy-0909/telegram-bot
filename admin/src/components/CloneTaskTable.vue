@@ -1,58 +1,35 @@
 ﻿<!-- eslint-disable vue/no-multiple-template-root -->
 <template>
   <div class="clone-page">
-    <div class="overview-grid">
-      <div class="overview-card">
-        <span>运行中任务</span>
-        <strong>{{ overview.running }}</strong>
-      </div>
-      <div class="overview-card success">
-        <span>今日成功</span>
-        <strong>{{ overview.success }}</strong>
-      </div>
-      <div class="overview-card warning">
-        <span>今日跳过</span>
-        <strong>{{ overview.skipped }}</strong>
-      </div>
-      <div class="overview-card danger">
-        <span>今日异常</span>
-        <strong>{{ overview.failed }}</strong>
-      </div>
-    </div>
-
-    <TaskListToolbar v-model="activeView" label="多条克隆" :create="() => emit('add')" @change="clearTaskSelection" />
-    <el-card v-if="activeView === 'tasks'" class="clone-card">
-      <template #header>
-        <div class="card-header">
-          <div>
-            <div class="card-title">多条克隆</div>
-            <div class="card-subtitle">按范围同步频道历史消息</div>
-          </div>
-
-          <div class="header-actions">
-            <el-input
-              v-model="keyword"
-              clearable
-              class="task-search"
-              placeholder="搜索任务名 / 源频道 / 目标频道"
-            />
-          </div>
-        </div>
-      </template>
-
+    <TaskListToolbar
+      v-model="activeView"
+      v-model:keyword="keyword"
+      v-model:status="status"
+      label="多条克隆"
+      :create="() => emit('add')"
+      :overview="overview"
+      :statuses="statuses"
+      :count="filteredTasks.length"
+      @change="clearTaskSelection"
+    />
+    <section v-if="activeView === 'tasks'" class="clone-card" aria-label="按范围同步频道历史消息">
       <el-table
         :data="filteredTasks"
         v-loading="loading"
-        border
-        stripe
-        height="492"
-        class="clone-table"
-        :empty-text="keyword.trim() ? '没有匹配的任务，请调整或清空搜索。' : '暂无多条克隆，点击“新增多条克隆”开始创建。'"
+        row-key="id"
+        max-height="clamp(360px, 100dvh - 340px, 740px)"
+        class="clone-table desk-table"
+        :empty-text="keyword.trim() || status ? '没有匹配的任务，请调整或重置筛选。' : '暂无多条克隆，点击“新增多条克隆”开始创建。'"
       >
-        <el-table-column label="多条克隆" min-width="140">
+        <el-table-column label="多条克隆" min-width="172">
           <template #default="{ row }">
-            <div class="task-name" :title="row.name">{{ row.name }}</div>
-            <div class="card-subtitle">#{{ row.id }} · 进度 {{ row.last_message_id || 0 }}</div>
+            <div class="task-identity">
+              <span class="desk-identity" :style="channelAvatarStyle(row)" aria-hidden="true">{{ channelInitial({ title: row.name || '任' }) }}</span>
+              <div class="task-detail">
+                <strong class="task-name" :title="row.name">{{ row.name || '任务 #' + row.id }}</strong>
+                <div class="card-subtitle">#{{ row.id }} · 进度 {{ row.last_message_id || 0 }}</div>
+              </div>
+            </div>
           </template>
         </el-table-column>
 
@@ -83,6 +60,9 @@
         <el-table-column label="状态" width="86" align="center">
           <template #default="{ row }">
             <StatusTag :status="row.status || 'idle'" />
+            <div v-if="row.enabled === false" title="编辑启用后可启动">
+              <StatusTag status="disabled" :labels="{ disabled: '已停用' }" />
+            </div>
           </template>
         </el-table-column>
 
@@ -113,30 +93,31 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="266">
+        <el-table-column label="操作" width="224" align="center">
           <template #default="{ row }">
             <div class="action-buttons">
               <el-tooltip content="查看该任务发送记录">
                 <request-button
-                  size="small"
-                  circle
+                  link type="primary"
                   :icon="Document"
                   aria-label="查看该任务发送记录"
                   @click="openTaskEvents(row.id)"
                 />
               </el-tooltip>
               <request-button
-                size="small"
-                type="success"
+                link
+                type="primary"
                 v-if="!row.worker_running"
+                :disabled="row.enabled === false"
+                :title="row.enabled === false ? '请先编辑并启用任务' : undefined"
                 @click="emit(row.status === 'paused' ? 'resume' : 'start', row.id)"
               >
                 {{ cloneStartLabel(row.status) }}
               </request-button>
 
               <request-button
-                size="small"
-                type="warning"
+                link
+                type="primary"
                 v-if="row.worker_running"
                 @click="emit('pause', row.id)"
               >
@@ -144,9 +125,8 @@
               </request-button>
 
               <request-button
-                size="small"
+                link
                 type="danger"
-                plain
                 v-if="row.worker_running"
                 @click="emit('stop', row.id)"
               >
@@ -154,14 +134,14 @@
               </request-button>
 
               <request-button
-                size="small"
+                link type="primary"
                 @click="emit('edit', row)"
               >
                 编辑
               </request-button>
 
               <request-button
-                size="small"
+                link
                 type="danger"
                 :disabled="row.worker_running"
                 @click="emit('delete', row.id)"
@@ -172,17 +152,19 @@
           </template>
         </el-table-column>
       </el-table>
-    </el-card>
+    </section>
 
     <TaskHistoryQuery
       v-else
+      desktop
       type="clone"
       :tasks="tasks"
       :initial-task-id="eventTaskId"
       :fetch-events="getCloneSendEvents"
+      :review-receipt="reviewCloneReceipt"
       v-slot="{ rows: visibleEvents }"
     >
-      <el-table :data="visibleEvents" border stripe height="492" class="clone-log-table">
+      <el-table :data="visibleEvents" max-height="492" class="clone-log-table desk-table">
         <el-table-column prop="time" label="时间" width="184" />
 
         <el-table-column label="结果" width="90" align="center">
@@ -235,13 +217,15 @@
 
 <script setup>
 import TaskListToolbar from "../../../frontend-shared/TaskListToolbar.vue"
-import TaskHistoryQuery from "../../../frontend-shared/TaskHistoryQuery.vue"
-import { getCloneSendEvents } from "../api/cloneTasks"
+import { lazyView } from "../../../frontend-shared/lazyView.mjs"
+const TaskHistoryQuery = lazyView(() => import("../../../frontend-shared/TaskHistoryQuery.vue"))
+import { getCloneSendEvents, reviewCloneReceipt } from "../api/cloneTasks"
 import { cloneStartLabel } from "../../../frontend-shared/taskSetup.mjs"
 import { taskOverview } from "../utils/taskOverview"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, ref } from "vue"
+import { channelInitial, channelAvatarStyle } from "../../../frontend-shared/channelCard.mjs"
 import { Document } from "@element-plus/icons-vue"
 import CopyText from "./CopyText.vue"
 import StatusTag from "./StatusTag.vue"
@@ -260,6 +244,10 @@ const props = defineProps({
 })
 
 const keyword = ref("")
+const status = ref("")
+const statuses = {
+  idle: "空闲", running: "运行中", paused: "已暂停", stopped: "已停止", done: "已完成", error: "异常", disabled: "已停用",
+}
 const activeView = ref("tasks")
 const eventTaskId = ref(null)
 
@@ -279,9 +267,16 @@ function openTaskEvents(taskId) {
 }
 
 const filteredTasks = computed(() => {
-  if (!keyword.value.trim()) return props.tasks
+  const query = keyword.value.trim()
+  if (!query && !status.value) return props.tasks
 
   return props.tasks.filter((task) => {
+    if (status.value === "disabled") {
+      if (task.enabled !== false) return false
+    } else if (status.value && (task.status || "idle") !== status.value) {
+      return false
+    }
+    if (!query) return true
     const values = [
       task.id,
       task.name,
@@ -293,7 +288,7 @@ const filteredTasks = computed(() => {
       task.enable_listener ? "监听 开" : "监听 关",
     ]
 
-    return matchesRow(task, keyword.value, "tasks", values)
+    return matchesRow(task, query, "tasks", values)
   })
 })
 
@@ -330,184 +325,8 @@ const formatTargets = (value) => {
   }
 }
 
-const targetSummary = (value) => {
-  const text = formatTargets(value)
-  if (!text || text === "-") return "-"
-  const parts = text.split(",").map((item) => item.trim()).filter(Boolean)
-  return parts.length > 1 ? `已选 ${parts.length} 个频道` : text
-}
-
 </script>
 
 <style scoped>
 .handoff-warning { color: var(--el-color-warning-dark-2); }
-.clone-page {
-  width: 100%;
-}
-
-.overview-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.overview-card {
-  padding: 12px 14px;
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
-  background: #fff;
-}
-
-.overview-card span {
-  display: block;
-  color: #606266;
-  font-size: 13px;
-}
-
-.overview-card strong {
-  display: block;
-  margin-top: 6px;
-  color: #303133;
-  font-size: 24px;
-}
-
-.overview-card.success strong {
-  color: #67c23a;
-}
-
-.overview-card.warning strong {
-  color: #e6a23c;
-}
-
-.overview-card.danger strong {
-  color: #f56c6c;
-}
-
-.clone-card {
-  border-radius: 8px;
-}
-
-.card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 16px;
-}
-
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: nowrap;
-}
-
-.task-search {
-  width: 260px;
-}
-
-.card-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: #303133;
-}
-
-.card-subtitle {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #909399;
-}
-
-.clone-table {
-  width: 100%;
-}
-
-.clone-log-table {
-  width: 100%;
-}
-
-.task-name,
-.target-text {
-  display: inline-block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: middle;
-}
-
-.action-buttons {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-}
-
-.action-buttons .el-button {
-  margin-left: 0;
-}
-
-.copy-text {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid #dcdfe6;
-  border-radius: 999px;
-  padding: 3px 9px;
-  margin: 0;
-  max-width: 100%;
-  color: inherit;
-  background: #ffffff;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  vertical-align: middle;
-  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-}
-
-.copy-text:hover {
-  border-color: #409eff;
-  background: #ecf5ff;
-  color: #409eff;
-}
-
-.copy-text span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.copy-icon {
-  flex: 0 0 auto;
-  font-size: 13px;
-  opacity: 0.75;
-}
-
-.link-primary {
-  color: #409eff;
-}
-
-.link-success {
-  color: #67c23a;
-}
-
-@media (max-width: 900px) {
-  .overview-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .card-header,
-  .header-actions {
-    align-items: stretch;
-    flex-direction: column;
-    width: 100%;
-  }
-
-  .task-search {
-    width: 100%;
-  }
-
-}
 </style>

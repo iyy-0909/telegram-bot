@@ -1,5 +1,6 @@
 <template>
-  <request-button type="primary" :disabled="!text.trim()" @click="start">发送到频道</request-button>
+  <DouyinReceipts ref="receipts" :api="api" :disabled="sending || open" />
+  <request-button v-if="ready" type="primary" :disabled="!text.trim() || sending || receipts?.busy" @click="start">发送到频道</request-button>
   <el-dialog v-model="open" title="确认发送到频道" class="form-dialog douyin-dialog"
     width="min(530px, calc(100vw - 24px))" align-center append-to-body
     :close-on-click-modal="false" :close-on-press-escape="!sending" :show-close="!sending">
@@ -38,9 +39,11 @@
 <script setup>
 import { computed, ref, onBeforeUnmount, watch } from "vue"
 import ScheduledChannelSelect from "./ScheduledChannelSelect.vue"
+import DouyinReceipts from "./DouyinReceipts.vue"
 import { deliveryPayload, readableError } from "./douyinCopy.mjs"
 
-const props = defineProps({ api: Object, text: String, video: Blob })
+const props = defineProps({ api: Object, text: String, video: Blob, ready: Boolean })
+const receipts = ref(null)
 const open = ref(false)
 const mode = ref("text")
 const channels = ref([])
@@ -55,6 +58,7 @@ const loading = ref(false)
 const sending = ref(false)
 const checking = ref(false)
 const loadError = ref("")
+const checkNotice = ref("")
 const status = ref("")
 const messageId = ref(null)
 const uncertain = computed(() => ["sending", "unknown"].includes(status.value))
@@ -64,7 +68,7 @@ const notice = computed(() => {
   if (sending.value) return "正在发送，请等待 Telegram 回执"
   if (status.value === "sent") return "发送成功，消息编号 " + messageId.value
   if (status.value === "rejected") return "Telegram 拒绝发送，请核对机器人权限和内容后重新预览"
-  if (uncertain.value) return "发送结果尚未确认，请查询回执或核对频道，不要重复发送"
+  if (uncertain.value) return checkNotice.value || "发送结果尚未确认，请查询回执或核对频道，不要重复发送"
   if (loadError.value) return loadError.value
   return tooLong.value ? "文案过长，请返回编辑或选择仅文案" : ""
 })
@@ -79,11 +83,19 @@ watch([open, mode], () => {
   releasePreview()
   if (open.value && mode.value === "video" && canAttach.value) preview.value = URL.createObjectURL(props.video)
 })
-onBeforeUnmount(releasePreview)
+function invalidate() {
+  version++
+  checking.value = false
+  checkNotice.value = ""
+  releasePreview()
+}
+watch(open, value => { if (!value) invalidate() }, { flush: "sync" })
+onBeforeUnmount(invalidate)
 async function start() {
+  if (!props.ready || sending.value || open.value || !await receipts.value?.canStart()) return
+  if (!props.ready || !receipts.value) return
   open.value = true
-  if (uncertain.value || sending.value) return
-  mode.value = "text"
+  mode.value = canAttach.value ? "video" : "text"
   status.value = ""
   await load()
 }
@@ -96,38 +108,67 @@ async function load() {
   try {
     const { data } = await props.api.douyinChannels()
     if (seq !== version) return
+    if (data.request_scope !== receipts.value?.scope()) throw new Error("发送身份已变化，请关闭并重新打开抖音文案")
     channels.value = data.channels || []
     if (!channels.value.length) loadError.value = "暂无可用频道，请先在「我的频道」绑定可发帖的机器人"
   } catch (e) {
-    if (seq === version) loadError.value = await readableError(e)
+    const message = await readableError(e)
+    if (seq === version) loadError.value = message
   } finally {
     if (seq === version) loading.value = false
   }
 }
-function applyReceipt(data) {
+function applyReceipt(id, data) {
   status.value = ["sent", "rejected", "sending"].includes(data?.status) ? data.status : "unknown"
   messageId.value = data?.message_id
+  if (!uncertain.value) receipts.value?.clear(id)
 }
 async function send() {
-  if (locked.value || !selected.value || tooLong.value || loadError.value) return
-  requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("")
-  const payload = deliveryPayload(requestId, selected.value, mode.value, props.text)
-  sending.value = true
+  if (!props.ready || locked.value || !selected.value || tooLong.value || loadError.value) return
+  let payload
   try {
-    applyReceipt((await props.api.publishDouyin(payload, props.video)).data)
+    payload = deliveryPayload("", selected.value, mode.value, props.text)
+    requestId = receipts.value.begin()
+    payload.request_id = requestId
   } catch (e) {
-    if ([400, 401, 403, 409, 413, 422].includes(e.response?.status)) loadError.value = await readableError(e)
-    else status.value = "unknown"
+    loadError.value = await readableError(e)
+    return
+  }
+  sending.value = true
+  const seq = version
+  const id = requestId
+  try {
+    const { data } = await props.api.publishDouyin(payload, props.video)
+    if (seq === version) applyReceipt(id, data)
+  } catch (e) {
+    if (seq !== version) return
+    const detail = e.response?.data?.detail
+    const changed = e.response?.status === 409 && detail?.code === "binding_changed"
+    if (changed || [400, 401, 403, 413, 422].includes(e.response?.status)) {
+      receipts.value?.clear(id)
+      const message = changed ? detail.message : await readableError(e)
+      if (seq === version) loadError.value = message
+    } else status.value = "unknown"
   } finally {
     sending.value = false
   }
 }
 async function check() {
-  if (checking.value) return
+  if (checking.value || !uncertain.value) return
+  const seq = version
+  const id = requestId
   checking.value = true
-  try { applyReceipt((await props.api.douyinReceipt(requestId)).data) }
-  catch { status.value = "unknown" }
-  finally { checking.value = false }
+  try {
+    const { data } = await props.api.douyinReceipt(id)
+    if (seq !== version || id !== requestId) return
+    applyReceipt(id, data)
+    checkNotice.value = status.value === "sending" ? "仍在发送，请稍后再查" : "回执仍未确认，请核对频道，勿重复发送"
+  } catch (err) {
+    const message = await readableError(err)
+    if (seq === version && id === requestId) checkNotice.value = "查询失败，" + message
+  } finally {
+    if (seq === version && id === requestId) checking.value = false
+  }
 }
 </script>
 

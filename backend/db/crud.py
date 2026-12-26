@@ -232,7 +232,7 @@ def sync_clone_task_to_channel_rules(clone_task):
             ChannelRule.clone_task_id == clone_task.id
         ).delete()
 
-        if not getattr(clone_task, "enable_listener", False):
+        if not getattr(clone_task, "enabled", True) or not getattr(clone_task, "enable_listener", False):
             db.commit()
 
             return {
@@ -304,26 +304,11 @@ def sync_clone_task_to_channel_rules(clone_task):
         db.close()
 
 
-def delete_channel_rules_by_clone_task_id(clone_task_id: int):
-    """
-    删除某条克隆任务同步生成的监听规则。
-    删除 clone task 时调用。
-    """
-    db = SessionLocal()
-
-    try:
-        count = (
-            db.query(ChannelRule)
-            .filter(ChannelRule.clone_task_id == clone_task_id)
-            .delete()
-        )
-
-        db.commit()
-
-        return count
-
-    finally:
-        db.close()
+def delete_channel_rules_by_clone_task_id(db, clone_task_id: int, owner_user_id: int):
+    """跟随克隆任务在同一事务中移除关联规则。"""
+    return db.query(ChannelRule).filter_by(
+        clone_task_id=clone_task_id, owner_user_id=owner_user_id,
+    ).delete(synchronize_session=False)
 
 
 # =========================

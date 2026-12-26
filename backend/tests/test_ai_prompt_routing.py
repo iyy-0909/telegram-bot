@@ -278,7 +278,7 @@ class AutoRewriteTests(unittest.IsolatedAsyncioTestCase):
             request = AsyncMock(side_effect=[(analysis_for(source), None),
                                              (output_for((1, source)), None), (output_for((1, source)), None)])
 
-            async def rewrite(current_task, text):
+            async def rewrite(current_task, text, *, details):
                 return await rewrite_automatically(current_task, text, "test-model", request, report)
 
             with self.subTest(mode=mode), \

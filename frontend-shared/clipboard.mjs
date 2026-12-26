@@ -1,7 +1,8 @@
-export async function copyText(text) {
-  const value = String(text || "").trim()
+export async function copyText(text, { preserveWhitespace = false } = {}) {
+  const raw = String(text || "")
+  const value = preserveWhitespace ? raw : raw.trim()
 
-  if (!value || value === "-") {
+  if (!value || (!preserveWhitespace && value === "-")) {
     return false
   }
 

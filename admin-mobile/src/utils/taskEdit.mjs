@@ -1,5 +1,6 @@
+import { providerId } from "../../../frontend-shared/aiProviders.mjs"
 import { watermarkError } from "../../../frontend-shared/videoWatermark.mjs"
-import { normalizeChannelInput, taskChannels, taskFieldErrors } from "../../../frontend-shared/taskSetup.mjs"
+import { cloneRangeErrors, normalizeChannelInput, taskChannels, taskFieldErrors } from "../../../frontend-shared/taskSetup.mjs"
 
 function bounded(value, fallback, min, max) {
   if (value == null || value === "" || !Number.isFinite(Number(value))) return fallback
@@ -10,7 +11,7 @@ export function taskAiValues(task, defaultProvider = "grok") {
   const id = Number(task.ai_prompt_template_id)
   return {
     ai_rewrite_enabled: Boolean(task.ai_rewrite_enabled),
-    ai_rewrite_provider: (task.ai_rewrite_provider || defaultProvider) === "deepseek" ? "deepseek" : "grok",
+    ai_rewrite_provider: providerId(task.ai_rewrite_provider, defaultProvider),
     ai_rewrite_model: String(task.ai_rewrite_model || "").trim(),
     ai_rewrite_prompt: task.ai_rewrite_prompt || "",
     ai_prompt_template_id: Number.isInteger(id) && id > 0 ? id : null,
@@ -27,6 +28,7 @@ export function taskConfig(type, data, initial) {
   delete payload.last_message_id
   if (type === "clone") {
     if (data.id) delete payload.status
+    if (data.id && data.clone_limit === initial.clone_limit) delete payload.clone_limit
     // Older tasks can have a sub-minute delay. Avoid rounding on unrelated edits.
     if (data.id && data.single_delay === initial.single_delay) delete payload.single_delay
     else payload.single_delay = Math.round(Number(data.single_delay) * 60)
@@ -61,14 +63,7 @@ export function targetChannelOptions(channels, targets) {
 export function validateTaskFields(type, form, hasDefault, canProcess) {
   const errors = taskFieldErrors(type, form.source_channel, form.target_channels, form.account_id, hasDefault)
   if (type === "clone") {
-    const ids = []
-    for (const key of ["start_message_url", "end_message_url"]) {
-      const link = String(form[key] || "").trim()
-      const id = Number(link.match(/\/(\d+)(?:\?.*)?$/)?.[1])
-      if (link && !(id > 0)) errors[key] = "请输入包含消息编号的链接，例如 https://t.me/example/123"
-      ids.push(id)
-    }
-    if (ids[0] > ids[1]) errors.end_message_url = "结束编号不能小于开始编号"
+    Object.assign(errors, cloneRangeErrors(form))
     if (!(form.single_delay >= 1)) errors.single_delay = "内容间隔至少为 1 分钟"
   }
   if (!canProcess) return errors

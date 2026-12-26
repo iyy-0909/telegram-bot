@@ -20,40 +20,16 @@
           <strong>启用 AI 改写</strong>
           <el-switch v-model="form.ai_rewrite_enabled" aria-label="启用 AI 改写" />
         </div>
-        <p class="hint">{{ form.ai_rewrite_enabled ? "先清洗原文，再改写并追加内容模板。" : "当前任务不调用 AI。开启后可选择提示词、改写比例和模型。" }}</p>
-        <template v-if="form.ai_rewrite_enabled">
-          <el-form-item label="改写提示词">
-            <el-skeleton v-if="loading && !promptError" animated :rows="2" />
-            <div v-else-if="promptError" class="prompt-error">
+        <p v-if="!form.ai_rewrite_enabled" class="hint">当前任务不调用 AI。开启后可选择供应商、模型和改写方式。</p>
+        <AiTaskFields v-else :form="form" :prompts="prompts" compact :limit-error="attempted ? errors.ai_rewrite_max_chars : ''">
+          <template v-if="loading || promptError" #prompt-status>
+            <el-skeleton v-if="loading" animated :rows="2" />
+            <div v-else class="prompt-error">
               <el-alert type="warning" :closable="false" :title="promptError" />
               <request-button text type="primary" @click="loadPrompts">重新加载提示词</request-button>
             </div>
-            <AiPromptSelect :provider="form.ai_rewrite_provider" v-else v-model="form.ai_prompt_template_id" v-model:mode="form.ai_prompt_mode"
-              v-model:legacy="form.ai_rewrite_prompt" :prompts="prompts" />
-          </el-form-item>
-          <el-form-item label="模型供应商">
-            <el-select v-model="form.ai_rewrite_provider" aria-label="模型供应商">
-              <el-option label="Grok（xAI）" value="grok" />
-              <el-option label="DeepSeek" value="deepseek" />
-            </el-select>
-          </el-form-item>
-          <el-form-item v-if="!usesAdaptiveGrok(form.ai_rewrite_provider, form.ai_prompt_mode)" label="改写比例">
-            <AiRewriteRatioField v-model="form.ai_rewrite_ratio" :provider="form.ai_rewrite_provider" />
-          </el-form-item>
-          <el-form-item label="模型名称（可选）">
-            <el-input v-model="form.ai_rewrite_model" clearable
-              :placeholder="form.ai_rewrite_provider === 'deepseek' ? '默认 deepseek-v4-flash' : '默认 grok-4.3'" />
-          </el-form-item>
-          <el-form-item label="最大输出字数" :error="attempted ? errors.ai_rewrite_max_chars : ''">
-            <el-input-number v-model="form.ai_rewrite_max_chars" :min="100" :max="4000" :precision="0" controls-position="right" />
-          </el-form-item>
-          <el-form-item label="调用失败时">
-            <el-select v-model="form.ai_rewrite_failure_mode" aria-label="调用失败时">
-              <el-option label="发送清洗后的原文" value="fallback" />
-              <el-option label="跳过本条内容" value="skip" />
-            </el-select>
-          </el-form-item>
-        </template>
+          </template>
+        </AiTaskFields>
       </template>
       <template v-else>
         <template v-for="field in current.fields" :key="field.key">
@@ -67,6 +43,7 @@
             :error="attempted || (field.key === 'target_channels' && targetCount) ? errors[field.key] : ''">
             <ReplaceRulesEditor v-if="field.key === 'replace_words'" v-model="form.replace_words" compact />
             <slot v-else :field="field" />
+            <small v-if="field.key === 'source_channel' && form.id" class="hint">运行中或已有历史记录的任务如需更换源频道，请另建任务。</small>
             <div v-if="field.key === 'target_channels'" class="field-note">
               {{ targetCount ? '已选 ' + targetCount + ' 个目标频道' : '可粘贴多个频道，每行一个' }}
               <request-button v-if="canPickChannels" text type="primary" @click="openChannels">从我的频道选择</request-button>
@@ -80,6 +57,7 @@
           </el-form-item>
           <p v-if="field.help" class="hint">{{ field.help }}</p>
         </template>
+        <p v-if="active === 'basic' && type === 'clone' && form.enabled === false" class="hint">停用后仍可编辑。重新启用并保存后，可在列表中启动。</p>
         <p v-if="active === 'basic' && !canProcess" class="hint">免费版按原文发送，内容处理与 AI 改写需付费版。</p>
       </template>
     </el-form>
@@ -114,11 +92,9 @@
 </template>
 
 <script setup>
-import { usesAdaptiveGrok } from "../../../frontend-shared/aiContentTypes.mjs"
+import AiTaskFields from "../../../frontend-shared/AiTaskFields.vue"
 import { computed, nextTick, onMounted, ref, watch } from "vue"
 import { ElMessage } from "element-plus"
-import AiRewriteRatioField from "../../../frontend-shared/AiRewriteRatioField.vue"
-import AiPromptSelect from "../../../frontend-shared/AiPromptSelect.vue"
 import VideoWatermark from "../../../frontend-shared/VideoWatermark.vue"
 import ReplaceRulesEditor from "../../../frontend-shared/ReplaceRulesEditor.vue"
 import { taskChannels } from "../../../frontend-shared/taskSetup.mjs"

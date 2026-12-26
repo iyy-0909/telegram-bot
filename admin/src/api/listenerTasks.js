@@ -33,8 +33,9 @@ export function getListenerSendEvents(params, signal) {
   return axios.get(`${API}/api/listener-send-events`, { params, signal })
 }
 
-export function checkListenerCatchup(id) {
-  return axios.post(`${API}/api/listener-tasks/${id}/catchup-check`)
+export function checkListenerCatchup(id, cursor) {
+  const url = `${API}/api/listener-tasks/${id}/catchup-check`
+  return cursor ? axios.post(url, { scan_cursor: cursor }) : axios.post(url)
 }
 
 export function catchupLatestListenerMessage(id, data = {}) {

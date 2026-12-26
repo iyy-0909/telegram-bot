@@ -11,8 +11,8 @@ class RuntimeQueueStateTest(unittest.TestCase):
             "source_type": "clone",
             "task_id": 16,
             "task_name": "奶昔频道历史克隆",
-            "source_channel": "@csmmc6",
-            "target_channel": "@CCSWKTV",
+            "source_channel": "@sample_22",
+            "target_channel": "@SAMPLE_18",
             "source_message_id": 1125,
             "message_type": "text",
         })

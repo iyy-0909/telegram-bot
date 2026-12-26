@@ -88,6 +88,37 @@ class BusinessIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(messages[0]["status"], codes, (path, raw[:180]))
         return json.loads(raw)
 
+    async def test_listener_edits_require_a_version_even_without_status_changes(self):
+        initial = (await self.request(1, "listener-tasks"))[0]
+        self.assertTrue(initial["edit_version"])
+        for payload in ({"name": "old form"}, {"name": "old form", "edit_version": None}):
+            result = await self.request(1, "listener-tasks/1", "PUT", payload, codes=(409,))
+            self.assertIn("版本", result["detail"])
+        with SessionLocal() as db:
+            self.assertEqual(db.get(m.ListenerTask, 1).name, initial["name"])
+
+    async def test_unresolved_receipt_preserves_task_and_links_until_review(self):
+        with SessionLocal.begin() as db:
+            db.get(m.ListenerTask, 1).clone_task_id = 1
+            db.get(m.ChannelRule, 1).clone_task_id = 1
+        for status in ("sending", "unknown"):
+            with SessionLocal.begin() as db:
+                db.get(m.CloneSendEvent, 1).status = status
+            result = await self.request(1, "clone-tasks/1", "DELETE", codes=(409,))
+            self.assertIn("核对", result["detail"])
+            with SessionLocal() as db:
+                for model in (m.ListenerTask, m.ChannelRule, m.CloneTask):
+                    self.assertIsNotNone(db.get(model, 1))
+        with SessionLocal.begin() as db:
+            db.get(m.CloneSendEvent, 1).status = "success"
+        result = await self.request(1, "clone-tasks/1", "DELETE")
+        self.assertEqual((result["deleted_listener_tasks"], result["deleted_listener_rules"]), (1, 1))
+        with SessionLocal() as db:
+            for model in (m.ListenerTask, m.ChannelRule, m.CloneTask):
+                self.assertIsNone(db.get(model, 1))
+                self.assertIsNotNone(db.get(model, 2))
+            self.assertIsNotNone(db.get(m.CloneSendEvent, 1))
+
     async def test_channel_options_and_batch_bots_are_owner_scoped(self):
         with SessionLocal.begin() as db:
             db.add_all([
@@ -312,7 +343,8 @@ class BusinessIsolationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(crud_bot.get_bot_for_target("@shared").id, 1)
             with self.assertRaises(PermissionError):
                 await SendQueue().send(AsyncMock(), owner_user_id=2)
-        with patch.object(bot_distributor, "bot_send_prepared", AsyncMock(return_value={})) as send:
+        with patch.object(bot_distributor, "bot_send_prepared",
+                          AsyncMock(return_value={"ok": True, "result": {"message_id": 7}})) as send:
             for i in self.names:
                 result = await SendQueue().send(bot_distributor.send_prepared_by_bot, "@shared", {},
                                                 owner_user_id=i, skip_initial_delay=True)

@@ -46,6 +46,10 @@ export function getRuntimeDashboard() {
   return http.get("/api/runtime/dashboard", { params: { summary: true } })
 }
 
+export function getDistributionHealth(signal) {
+  return http.get("/api/runtime/distribution-health", { signal })
+}
+
 export function getControlAlerts(params = {}, signal) {
   return http.get("/api/control-alerts", { params, signal })
 }
@@ -102,8 +106,9 @@ export function deleteListenerTask(id) {
   return http.delete(`/api/listener-tasks/${id}`)
 }
 
-export function checkListenerCatchup(id) {
-  return http.post(`/api/listener-tasks/${id}/catchup-check`)
+export function checkListenerCatchup(id, cursor) {
+  const url = `/api/listener-tasks/${id}/catchup-check`
+  return cursor ? http.post(url, { scan_cursor: cursor }) : http.post(url)
 }
 
 export function catchupListenerTask(id, data = {}) {
@@ -148,6 +153,10 @@ export function deleteCloneTask(id) {
 
 export function getCloneSendEvents(params, signal) {
   return http.get(`/api/clone-send-events`, { params, signal })
+}
+
+export function reviewCloneReceipt(taskId, eventId, data) {
+  return http.post(`/api/clone-tasks/${taskId}/receipts/${eventId}/review`, data)
 }
 
 export function getBots() {

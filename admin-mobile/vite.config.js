@@ -1,9 +1,11 @@
 import { defineConfig } from "vite"
 import vue from "@vitejs/plugin-vue"
+import { parse } from "vue/compiler-sfc"
+import { elementImports } from "../frontend-shared/elementImports.mjs"
 
 export default defineConfig(({ command }) => ({
   base: "/mobile/",
-  plugins: [vue()],
+  plugins: [elementImports(parse), vue()],
   resolve: { dedupe: ["vue", "element-plus", "@element-plus/icons-vue"] },
   esbuild: command === "build"
     ? { drop: ["console", "debugger"] }

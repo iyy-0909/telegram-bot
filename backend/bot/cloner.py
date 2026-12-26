@@ -10,10 +10,14 @@ from auth.tenant import tenant_scope
 from bot.send_queue import send_queue, wait_or_stop
 from bot.runtime_queue import runtime_queue_state
 from accounts.manager import account_manager
-from db.crud_clone import update_clone_progress, update_clone_task
+from db.crud_clone import effective_clone_limit, update_clone_progress, update_clone_task
 from db.crud_bot import normalize_target_channel
 from bot.channel_utils import channel_identifier_key
-from bot.clone_send_events import delivered_targets
+from bot.clone_send_events import (
+    PendingDelivery, add_clone_send_event, delivered_targets,
+    latest_delivered_source_id, pending_delivery_message,
+)
+from bot.clone_scan import iter_clone_groups
 from bot.date_holiday_filter import find_date_or_holiday
 from db.channel_overview import disabled_target_keys
 from db.crud_sent import (
@@ -31,11 +35,11 @@ from bot.entity_formatter import (
     html_to_plain_text,
     restore_source_links_as_html,
 )
-from bot.message_links import album_source_ids, build_message_url, parse_message_url
-from bot.clone_send_events import add_clone_send_event
+from bot.message_links import album_source_ids, build_message_url, resolve_range_source, validate_message_range
 from bot.handlers import reload_handlers
 from bot.listener_catchup import check_latest_content_consistency
 from bot.sender import (
+    has_downloadable_media,
     prepare_single_message,
     prepare_album,
     cleanup_prepared,
@@ -209,7 +213,7 @@ def _clone_date_filter(task, raw_text, album_messages=None):
     return None
 
 
-async def process_clone_content(raw_text, task, *, album_messages=None):
+async def process_clone_content(raw_text, task, *, album_messages=None, has_media=None):
     blocked = _clone_date_filter(task, raw_text, album_messages)
     if blocked:
         return blocked
@@ -218,10 +222,12 @@ async def process_clone_content(raw_text, task, *, album_messages=None):
         getattr(task, "owner_user_id", None),
         is_admin=False,
     ):
-        return await process_content_async(raw_text, task)
+        if has_media is None:
+            return await process_content_async(raw_text, task)
+        return await process_content_async(raw_text, task, has_media=has_media)
 
 
-async def process_current_clone_content(raw_text, task, *, album_messages=None):
+async def process_current_clone_content(raw_text, task, *, album_messages=None, has_media=None):
     """Process content against fresh policy and revalidate after awaited AI."""
     current_task = load_current_clone_runtime_task(task, persist_stop=True)
     if current_task is None:
@@ -236,7 +242,9 @@ async def process_current_clone_content(raw_text, task, *, album_messages=None):
             policy_signature=signature,
         )
 
-    result = await process_clone_content(raw_text, current_task, album_messages=album_messages)
+    result = await process_clone_content(
+        raw_text, current_task, album_messages=album_messages, has_media=has_media,
+    )
 
     refreshed_task = load_current_clone_runtime_task(
         current_task,
@@ -261,34 +269,6 @@ async def process_current_clone_content(raw_text, task, *, album_messages=None):
     result["_runtime_passthrough"] = False
     result["_runtime_policy_signature"] = signature
     return refreshed_task, result
-
-
-def group_messages(messages):
-    """把普通消息和相册消息分组"""
-    groups = []
-    album_map = {}
-
-    for message in messages:
-        if message.grouped_id:
-            album_map.setdefault(message.grouped_id, []).append(message)
-        else:
-            groups.append({
-                "type": "single",
-                "messages": [message],
-            })
-
-    for grouped_id, album_messages in album_map.items():
-        album_messages.sort(key=lambda msg: msg.id)
-
-        groups.append({
-            "type": "album",
-            "grouped_id": grouped_id,
-            "messages": album_messages,
-        })
-
-    groups.sort(key=lambda item: item["messages"][0].id)
-
-    return groups
 
 
 def get_album_text(messages):
@@ -325,6 +305,7 @@ def build_processed_text_payload(result):
         }
 
     for key in (
+        "_protect_caption",
         "_link_source_text",
         "content_html",
         "template_head_html",
@@ -499,19 +480,11 @@ def get_clone_message_range(task):
     start_url = getattr(task, "start_message_url", "") or ""
     end_url = getattr(task, "end_message_url", "") or ""
 
-    start_message_id = parse_message_url(start_url) if start_url.strip() else None
-    end_message_id = parse_message_url(end_url) if end_url.strip() else None
-
-    if (
-        start_message_id is not None
-        and end_message_id is not None
-        and start_message_id > end_message_id
-    ):
-        raise ValueError(
-            "start_message_url message_id must not be greater than end_message_url message_id"
-        )
-
-    return start_message_id, end_message_id
+    if not (start_url.strip() or end_url.strip()):
+        return None, None
+    return validate_message_range(
+        task.source_channel, start_url, end_url, owner_user_id=getattr(task, "owner_user_id", None),
+    )
 
 
 def _refresh_clone_send_state(task, state):
@@ -595,6 +568,8 @@ def _build_clone_target_payload(
         )
 
     target_send_text = target_formatted_text.get("text") or ""
+    if not passthrough and isinstance(text, dict) and text.get("_protect_caption"):
+        target_prepared["_protect_caption"] = True
     target_prepared["text"] = target_send_text
     target_prepared["plain_text"] = target_formatted_text.get("plain_text", target_send_text)
     target_prepared["format_level"] = target_formatted_text.get("format_level")
@@ -682,12 +657,86 @@ async def _send_clone_prepared_with_runtime_guard(
         and not (target_prepared.get("plain_text") or "").strip()
     ):
         return {"filtered": True, "content_filter": "链接处理后无可发送内容"}
-    with tenant_scope(getattr(current_task, "owner_user_id", None)):
-        return await send_prepared_by_bot(
-            target,
-            target_prepared,
-            bot_id=getattr(current_task, "bot_id", None),
-        )
+    # Only persist an intent after every cancellable queue wait and policy
+    # check. It survives service cancellation and ambiguous network responses.
+    if isinstance(current_task, CloneTask):
+        try:
+            intent = add_clone_send_event(
+                task_id=current_task.id, expected_owner=current_task.owner_user_id,
+                target=target, source_message_id=state["source_message_id"],
+                grouped_id=state["grouped_id"], source_message_url=state["source_message_url"],
+                target_message_url="", bot_id=current_task.bot_id,
+                album_source_ids=album_source_ids(source_payload),
+                event_type="unconfirmed", status="sending", durable=True,
+                message="正在等待目标频道回执，中断后请先核对频道",
+            )
+        except PendingDelivery as exc:
+            target_prepared["_pending_delivery"] = str(exc)
+            return False
+        if intent.get("status") == "cancelled":
+            return False
+        if intent.get("status") == "success":
+            return {"target_message_ids": [intent["target_message_id"]], "already_delivered": True}
+
+    state["dispatched"] = True
+    try:
+        with tenant_scope(getattr(current_task, "owner_user_id", None)):
+            return await send_prepared_by_bot(
+                target, target_prepared, bot_id=getattr(current_task, "bot_id", None),
+            )
+    except Exception as exc:
+        # Once the request may have started the queue cannot safely repeat it.
+        target_prepared["_last_error"] = "投递结果待核对。" + redact_sensitive_text(exc)
+        target_prepared["_delivery_uncertain"] = True
+        return False
+
+
+def _store_delivery(task, target, state, payload, result, source_payload):
+    """Retry only the local write. Never re-enter the network sender here."""
+    if payload.get("_pending_delivery"):
+        raise PendingDelivery(payload["_pending_delivery"])
+    mid = state["source_message_id"]
+    response = result if isinstance(result, dict) else {}
+    ids = response.get("target_message_ids") or []
+    if result and not ids:
+        payload["_delivery_uncertain"] = True
+        result = False
+    uncertain = bool(payload.get("_delivery_uncertain"))
+    status = "success" if result else ("unknown" if uncertain else "failed")
+    caption = bool(payload.get("files"))
+    text = payload.get("text") or ""
+    if result:
+        message = "Bot API 已成功发送到目标频道"
+        if payload.get("_media_filter_message"):
+            message += "；" + payload["_media_filter_message"]
+    else:
+        message = "投递结果待核对，已阻止自动重发" if uncertain else "Bot API 发送失败"
+    for attempt in range(2):
+        try:
+            add_clone_send_event(
+                task_id=task.id, expected_owner=getattr(task, "owner_user_id", None),
+                target=target, source_message_id=mid, grouped_id=state["grouped_id"],
+                source_message_url=state["source_message_url"],
+                target_message_url=response.get("target_message_url") or "",
+                album_source_ids=album_source_ids(source_payload),
+                target_chat_id=target, target_message_id=ids[0] if ids else None,
+                message_type="caption" if caption else "text",
+                text="" if caption else text, caption=text if caption else "",
+                bot_id=response.get("bot_id", getattr(task, "bot_id", None)),
+                bot_name=response.get("bot_name") or "",
+                event_type="unconfirmed" if status == "unknown" else status, status=status, durable=True,
+                message=message, error="" if result else redact_sensitive_text(payload.get("_last_error") or message),
+            )
+            break
+        except Exception as exc:
+            logger.error("克隆回执保存失败 | task_id=%s | target=%s | source=%s | receipts=%s | %s",
+                         task.id, target, mid, ids, redact_sensitive_text(exc))
+            if attempt:
+                raise PendingDelivery(
+                    f"源消息 {mid} 到 {target} 的回执 {ids} 未能写入，请核对频道，已阻止自动重发"
+                ) from exc
+    if uncertain:
+        raise PendingDelivery(f"源消息 {mid} 到 {target} 的投递结果待核对，已阻止自动重发")
 
 
 async def send_to_targets(
@@ -735,6 +784,9 @@ async def send_to_targets(
             isinstance(text, dict) and text.get("_runtime_passthrough")
         ),
         "task": task,
+        "source_message_id": source_message_id,
+        "grouped_id": grouped_id,
+        "source_message_url": build_message_url(task.source_channel, source_message_id),
     }
     current_task = _refresh_clone_send_state(task, state)
     if current_task is None:
@@ -768,7 +820,7 @@ async def send_to_targets(
     sent_count = 0
     failed_count = 0
     filtered_count = 0
-    source_message_url = build_message_url(task.source_channel, source_message_id)
+    source_message_url = state["source_message_url"]
 
     try:
         if state["passthrough"]:
@@ -883,6 +935,7 @@ async def send_to_targets(
                     passthrough=bool(state.get("passthrough")),
                 )
 
+                state["dispatched"] = False
                 send_result = await send_with_video_refresh(
                     send_queue, prepared,
                     _send_clone_prepared_with_runtime_guard,
@@ -911,21 +964,6 @@ async def send_to_targets(
                     },
                 )
 
-                # The queue itself may await global delay or retries. Refresh
-                # once more before recording any post-send state or next target.
-                post_send_task = _refresh_clone_send_state(
-                    state.get("task") or task,
-                    state,
-                )
-                if post_send_task is None:
-                    return False
-                task = post_send_task
-                if isinstance(task, CloneTask):
-                    for latest_target in get_targets(task):
-                        if latest_target not in scheduled_targets:
-                            targets.append(latest_target)
-                            scheduled_targets.add(latest_target)
-
                 if isinstance(send_result, dict) and send_result.get("filtered"):
                     filtered_count += 1
                     if send_result.get("content_filter"):
@@ -946,81 +984,36 @@ async def send_to_targets(
                     )
                     continue
 
+                if not send_result and not state["dispatched"] and not target_prepared.get("_pending_delivery"):
+                    if should_stop(stop_event) or _refresh_clone_send_state(task, state) is None:
+                        return False
+
+                # Record against the identity at dispatch, even if pause/stop
+                # changed the task while the Bot API response was in flight.
+                _store_delivery(
+                    state.get("task") or task, target, state, target_prepared, send_result, source_payload,
+                )
                 if send_result:
                     sent_count += 1
                     delivered.add(channel_identifier_key(target))
-                    target_message_url = None
-                    target_message_urls = []
-                    target_message_ids = []
-
-                    if isinstance(send_result, dict):
-                        target_message_url = send_result.get("target_message_url")
-                        target_message_urls = send_result.get("target_message_urls") or []
-                        target_message_ids = send_result.get("target_message_ids") or []
-
-                    logger.info(
-                        f"{target_label}发送成功 | task_id={task.id} | "
-                        f"target={target} | source_message_id={source_message_id} | "
-                        f"source_message_url={source_message_url or ''} | "
-                        f"target_message_ids={target_message_ids} | "
-                        f"target_message_url={target_message_url or ''} | "
-                        f"target_message_urls={target_message_urls}"
-                    )
-
-                    add_clone_send_event(
-                        task_id=task.id,
-                        target=target,
-                        source_message_id=source_message_id,
-                        grouped_id=grouped_id,
-                        source_message_url=source_message_url,
-                        target_message_url=target_message_url,
-                        album_source_ids=album_source_ids(source_payload),
-                        target_chat_id=target,
-                        target_message_id=target_message_ids[0] if target_message_ids else None,
-                        message_type="caption" if target_prepared.get("files") else "text",
-                        text=(target_prepared.get("text") or "") if not target_prepared.get("files") else "",
-                        caption=(target_prepared.get("text") or "") if target_prepared.get("files") else "",
-                        bot_id=send_result.get("bot_id") if isinstance(send_result, dict) else getattr(task, "bot_id", None),
-                        bot_name=send_result.get("bot_name") if isinstance(send_result, dict) else "",
-                        event_type="success",
-                        status="success",
-                        message=(
-                            "Bot API 已成功发送到目标频道"
-                            + (f"；{target_prepared['_media_filter_message']}"
-                               if target_prepared.get("_media_filter_message") else "")
-                        ),
-                    )
-
-
                 else:
                     failed_count += 1
-                    safe_error = redact_sensitive_text(
-                        target_prepared.get("_last_error") or "Bot API 发送失败"
-                    )
 
-                    logger.warning(
-                        f"{target_label}发送失败，继续其他目标 | task_id={task.id} | "
-                        f"target={target} | source_message_id={source_message_id} | "
-                        f"error={safe_error}"
-                    )
-                    add_clone_send_event(
-                        task_id=task.id,
-                        target=target,
-                        source_message_id=source_message_id,
-                        grouped_id=grouped_id,
-                        source_message_url=source_message_url,
-                        target_message_url="",
-                        target_chat_id=target,
-                        message_type="caption" if target_prepared.get("files") else "text",
-                        text=(target_prepared.get("text") or "") if not target_prepared.get("files") else "",
-                        caption=(target_prepared.get("text") or "") if target_prepared.get("files") else "",
-                        bot_id=getattr(task, "bot_id", None),
-                        event_type="failed",
-                        status="failed",
-                        message="Bot API 发送失败",
-                        error=safe_error,
-                    )
+                post_send_task = _refresh_clone_send_state(
+                    state.get("task") or task,
+                    state,
+                )
+                if post_send_task is None:
+                    return False
+                task = post_send_task
+                if isinstance(task, CloneTask):
+                    for latest_target in get_targets(task):
+                        if latest_target not in scheduled_targets:
+                            targets.append(latest_target)
+                            scheduled_targets.add(latest_target)
 
+            except PendingDelivery:
+                raise
             except Exception as e:
                 failed_count += 1
                 safe_error = redact_sensitive_text(e)
@@ -1060,6 +1053,8 @@ async def send_to_targets(
         )
         return True if sent_count else "filtered"
 
+    except PendingDelivery:
+        raise
     except Exception as e:
         safe_error = redact_sensitive_text(e)
         logger.exception(
@@ -1071,6 +1066,49 @@ async def send_to_targets(
     finally:
         if prepared:
             cleanup_prepared(prepared)
+
+
+async def _process_clone_group(client, task, item, *, stop_event, first_send):
+    messages = item["messages"]
+    album = item["type"] == "album"
+    mid, group = messages[-1].id, item.get("grouped_id")
+    payload = messages if album else messages[0]
+    if album:
+        raw_text = get_album_text(messages)
+        task, result = await process_current_clone_content(
+            raw_text, task, album_messages=messages, has_media=True,
+        )
+    else:
+        raw_text = get_message_text(payload)
+        task, result = await process_current_clone_content(
+            raw_text, task, has_media=has_downloadable_media(payload),
+        )
+    if task is None or should_stop(stop_event):
+        return None
+    targets = get_targets(task)
+    if not targets:
+        return False
+
+    # A media policy can create a sendable post even with an empty caption.
+    empty_album_reason = None
+    if is_empty_caption(result, raw_text):
+        if album and media_filter_enabled(task):
+            empty_album_reason = describe_clone_content_filter(result, album=True)
+        elif not album and video_enabled(task) and (
+            getattr(payload, "video", None)
+            or str(getattr(getattr(payload, "file", None), "mime_type", "")).startswith("video/")
+        ):
+            result = {**result, "blocked": False, "text": ""}
+    if result.get("blocked") and not empty_album_reason:
+        reason = describe_clone_content_filter(result, album=album)
+        _record_clone_content_filter(task, targets, mid, group, reason)
+        mark_message_sent(task.id, mid, group)
+        return "filtered"
+    return await send_to_targets(
+        client, task, targets, mid, group, item["type"], payload,
+        build_processed_text_payload(result), empty_album_reason=empty_album_reason,
+        delay=task.target_delay, stop_event=stop_event, skip_initial_delay=first_send,
+    )
 
 
 async def clone_task(task, stop_event=None, *, restoring=False):
@@ -1187,341 +1225,115 @@ async def clone_task(task, stop_event=None, *, restoring=False):
     targets = get_targets(task)
 
     try:
-        messages = []
-
-        last_message_id = task.last_message_id or 0
-        iter_limit = None
         start_message_id, end_message_id = get_clone_message_range(task)
-        min_message_id = last_message_id
-
-        if start_message_id:
-            min_message_id = max(min_message_id, start_message_id - 1)
-
-        max_message_id = end_message_id + 1 if end_message_id else 0
+        min_id = max(task.last_message_id or 0, (start_message_id or 1) - 1)
+        max_id = end_message_id + 1 if end_message_id else 0
+        limit = effective_clone_limit(task)
+        used = int(getattr(task, "clone_delivered_count", 0) or 0)
+        if isinstance(task, CloneTask):
+            pending = pending_delivery_message(task)
+            if pending:
+                raise PendingDelivery(pending)
+        recovery_only = bool(limit and used >= limit)
+        if recovery_only:
+            # A destination can have a committed receipt while the group marker
+            # and cursor still lag. Finish only those groups, never a new one.
+            recovery_end = latest_delivered_source_id(task) + 1
+            max_id = min(max_id, recovery_end) if max_id else recovery_end
 
         logger.info(
-            f"clone range | task_id={task.id} | "
-            f"start_message_id={start_message_id} | end_message_id={end_message_id} | "
-            f"last_message_id={last_message_id} | min_id={min_message_id} | "
-            f"max_id={max_message_id}"
+            f"clone range | task_id={task.id} | min_id={min_id} | max_id={max_id} | "
+            f"delivered={used} | limit={limit}"
         )
-
-        async for message in client.iter_messages(
-            task.source_channel,
-            min_id=min_message_id,
-            max_id=max_message_id,
-            limit=iter_limit,
-            reverse=True,
-        ):
-            if should_stop(stop_event):
-                logger.warning(f"克隆停止 | task_id={task.id}")
-                mark_stopped(task.id)
-                return
-
-            messages.append(message)
-
-        if not messages:
-            if should_stop(stop_event):
-                mark_stopped(task.id)
-                return
-
-            latest_task = load_current_clone_runtime_task(task, persist_stop=True)
-            if latest_task is None:
-                return
-            task = latest_task
-
-            listener_result = await enter_listener_after_clone(task)
-
-            if listener_result.get("cancelled"):
-                return
-            if not listener_result.get("consistent"):
-                update_clone_task(task.id, {"status": "done"})
-
-            logger.info(
-                f"没有需要克隆的新消息 | task_id={task.id}"
-            )
-
-            await notify_task_event(
-                title="克隆任务无新内容",
-                task_id=task.id,
-                task_name=task.name,
-                detail=f"源频道：{task.source_channel}",
-            )
-
+        wait_seconds = remaining_clone_interval(task) if restoring else 0
+        first_send = True
+        scanned = failures = 0
+        first_failure = None
+        skipped_for_limit = False
+        source = await resolve_range_source(client, task)
+        if should_stop(stop_event) or load_current_clone_runtime_task(task, persist_stop=True) is None:
             return
 
-        groups = group_messages(messages)
-        if restoring and groups:
-            remaining = remaining_clone_interval(task)
-            if remaining:
-                logger.info(f"恢复克隆发送间隔 | task_id={task.id} | remaining_seconds={remaining}")
-                if await wait_clone_limit_for_next_item(task, targets, groups[0], remaining, stop_event):
-                    mark_stopped(task.id)
-                    return
-        first_send_pending = True
-        failed_groups = []
-
-        def advance(message_id):
-            if not failed_groups:
-                update_clone_progress(task.id, message_id)
-
-        logger.info(
-            f"克隆扫描完成 | task_id={task.id} | "
-            f"原始消息={len(messages)} | 内容组={len(groups)}"
-        )
-
-        for index, item in enumerate(groups):
+        async for item in iter_clone_groups(
+            client, source, min_id=min_id, max_id=max_id,
+            remaining=max(0, limit - used), stop_event=stop_event,
+        ):
             if should_stop(stop_event):
-                logger.warning(f"克隆停止 | task_id={task.id}")
                 mark_stopped(task.id)
                 return
-
-            latest_task = load_current_clone_runtime_task(
-                task,
-                persist_stop=True,
-            )
-
-            if not latest_task:
-                logger.warning(
-                    f"克隆任务运行状态或权限已变化 | task_id={task.id}"
-                )
+            if wait_seconds and await wait_clone_limit_for_next_item(
+                task, targets, item, wait_seconds, stop_event,
+            ):
+                mark_stopped(task.id)
                 return
-
-            task = latest_task
-            targets = get_targets(latest_task)
+            wait_seconds = 0
+            current = load_current_clone_runtime_task(task, persist_stop=True)
+            if not current:
+                return
+            task = current
+            targets = get_targets(task)
+            used = max(used, int(getattr(task, "clone_delivered_count", 0) or 0))
             if not targets:
                 logger.warning(f"目标频道为空 | task_id={task.id}")
                 return
 
-            content_delay = max(int(latest_task.single_delay or 1), 1)
-            next_item = groups[index + 1] if index + 1 < len(groups) else None
-
+            scanned += 1
+            mid, group = item["messages"][-1].id, item["grouped_id"]
             try:
-                # =========================
-                # 单条消息
-                # =========================
-                if item["type"] == "single":
-                    message = item["messages"][0]
-                    message_id = message.id
-
-                    if is_message_sent(task.id, message_id):
-                        logger.info(
-                            f"跳过重复消息 | task_id={task.id} | "
-                            f"message_id={message_id}"
-                        )
-
-                        advance(message_id)
-                        continue
-
-                    raw_text = get_message_text(message)
-                    latest_task, result = await process_current_clone_content(
-                        raw_text,
-                        latest_task,
-                    )
-                    if latest_task is None:
-                        return
-                    task = latest_task
-                    targets = get_targets(latest_task)
-                    if not targets:
-                        logger.warning(f"目标频道为空 | task_id={task.id}")
-                        return
-
-                    if is_empty_caption(result, raw_text) and video_enabled(task) and (
-                        getattr(message, "video", None)
-                        or str(getattr(getattr(message, "file", None), "mime_type", "")).startswith("video/")
-                    ):
-                        result = {**result, "blocked": False, "text": ""}
-                    if result.get("blocked"):
-                        reason = result.get("reason") or "filtered"
-                        skip_message = describe_clone_content_filter(result)
-                        _record_clone_content_filter(task, targets, message_id, None, skip_message)
-                        mark_message_sent(task.id, message_id, None)
-                        advance(message_id)
-                        logger.warning(
-                            f"{skip_message} | task_id={task.id} | "
-                            f"message_id={message_id} | reason={reason} | "
-                            f"keyword={result.get('filter_keyword') or ''}"
-                        )
-
-                        continue
-
-                    sent_ok = await send_to_targets(
-                        client,
-                        latest_task,
-                        targets,
-                        message_id,
-                        None,
-                        "single",
-                        message,
-                        build_processed_text_payload(result),
-                        delay=latest_task.target_delay,
-                        stop_event=stop_event,
-                        skip_initial_delay=first_send_pending,
-                    )
-                    first_send_pending = False
-
-                    latest_task = load_current_clone_runtime_task(
-                        latest_task,
-                        persist_stop=True,
-                    )
-                    if latest_task is None:
-                        return
-                    task = latest_task
-                    targets = get_targets(latest_task)
-
-                    if should_stop(stop_event):
-                        mark_stopped(task.id)
-                        return
-
-                    if not sent_ok:
-                        failed_groups.append(message_id)
-                    else:
-                        advance(message_id)
-
-                        logger.info(
-                            f"克隆单条处理完成 | task_id={task.id} | "
-                            f"message_id={message_id}"
-                        )
-
-                    if await wait_clone_limit_for_next_item(
-                        latest_task,
-                        targets,
-                        next_item,
-                        content_delay,
-                        stop_event,
-                    ):
-                        mark_stopped(task.id)
-                        return
-
+                marked = is_album_sent(task.id, group) if group else is_message_sent(task.id, mid)
+                if marked:
+                    if not failures and not skipped_for_limit:
+                        update_clone_progress(task.id, item["checkpoint"])
                     continue
 
-                # =========================
-                # 相册消息
-                # =========================
-                if item["type"] == "album":
-                    album_messages = item["messages"]
-                    grouped_id = item.get("grouped_id")
-
-                    if not album_messages:
-                        continue
-
-                    max_id = max(message.id for message in album_messages)
-
-                    if is_album_sent(task.id, grouped_id):
-                        logger.info(
-                            f"跳过重复相册 | task_id={task.id} | "
-                            f"grouped_id={grouped_id} | last_id={max_id}"
-                        )
-
-                        advance(max_id)
-                        continue
-
-                    raw_text = get_album_text(album_messages)
-                    latest_task, result = await process_current_clone_content(
-                        raw_text,
-                        latest_task,
-                        album_messages=album_messages,
-                    )
-                    if latest_task is None:
-                        return
-                    task = latest_task
-                    targets = get_targets(latest_task)
-                    if not targets:
-                        logger.warning(f"目标频道为空 | task_id={task.id}")
-                        return
-
-                    # Albums are processed before download. Defer the empty-caption
-                    # decision until we know whether the image filters matched.
-                    empty_album_reason = None
-                    if is_empty_caption(result, raw_text) and media_filter_enabled(task):
-                        empty_album_reason = describe_clone_content_filter(result, album=True)
-                    elif result.get("blocked"):
-                        reason = result.get("reason") or "filtered"
-                        skip_message = describe_clone_content_filter(result, album=True)
-                        _record_clone_content_filter(task, targets, max_id, grouped_id, skip_message)
-                        mark_message_sent(task.id, max_id, grouped_id)
-                        advance(max_id)
-                        logger.warning(
-                            f"{skip_message} | task_id={task.id} | "
-                            f"grouped_id={grouped_id} | last_id={max_id} | reason={reason} | "
-                            f"keyword={result.get('filter_keyword') or ''}"
-                        )
-
-                        continue
-
-                    sent_ok = await send_to_targets(
-                        client,
-                        latest_task,
-                        targets,
-                        max_id,
-                        grouped_id,
-                        "album",
-                        album_messages,
-                        build_processed_text_payload(result),
-                        empty_album_reason=empty_album_reason,
-                        delay=latest_task.target_delay,
-                        stop_event=stop_event,
-                        skip_initial_delay=first_send_pending,
-                    )
-                    first_send_pending = False
-
-                    latest_task = load_current_clone_runtime_task(
-                        latest_task,
-                        persist_stop=True,
-                    )
-                    if latest_task is None:
-                        return
-                    task = latest_task
-                    targets = get_targets(latest_task)
-
-                    if should_stop(stop_event):
-                        mark_stopped(task.id)
-                        return
-
-                    if not sent_ok:
-                        failed_groups.append(max_id)
-                    else:
-                        advance(max_id)
-                        if sent_ok == "filtered":
-                            continue
-
-                        logger.info(
-                            f"克隆相册处理完成 | task_id={task.id} | "
-                            f"grouped_id={grouped_id} | 数量={len(album_messages)} | "
-                            f"last_id={max_id}"
-                        )
-
-                    if await wait_clone_limit_for_next_item(
-                        latest_task,
-                        targets,
-                        next_item,
-                        content_delay,
-                        stop_event,
-                    ):
-                        mark_stopped(task.id)
-                        return
-
+                previous = delivered_targets(task, mid, group)
+                if limit and used >= limit and not previous:
+                    # An earlier start link can precede the last charged group.
+                    # Leave that gap available if the operator raises the limit.
+                    skipped_for_limit = True
+                    continue
+                if previous and all(channel_identifier_key(target) in previous for target in targets):
+                    # The process stopped between the last receipt and group marker.
+                    mark_message_sent(task.id, mid, group)
+                    if not failures and not skipped_for_limit:
+                        update_clone_progress(task.id, item["checkpoint"])
                     continue
 
-            except Exception as e:
-                failed_groups.append(max(m.id for m in item["messages"]))
-                safe_error = redact_sensitive_text(e)
-                logger.exception(
-                    f"克隆单组失败，继续下一组 | task_id={task.id} | {safe_error}"
+                sent = await _process_clone_group(
+                    client, task, item, stop_event=stop_event, first_send=first_send,
                 )
-
-                # await notify_error(
-                #     title="克隆单组失败",
-                #     detail=(
-                #         f"任务ID：{task.id}\n"
-                #         f"任务名称：{task.name}\n"
-                #         f"源频道：{task.source_channel}\n"
-                #         f"错误：{safe_error}"
-                #     ),
-                #     task_id=task.id,
-                # )
-
-                continue
+                if should_stop(stop_event):
+                    mark_stopped(task.id)
+                    return
+                current = load_current_clone_runtime_task(task, persist_stop=True)
+                if current is None or sent is None:
+                    return
+                task = current
+                targets = get_targets(task)
+                if sent and sent != "filtered" and not previous:
+                    used += 1
+                used = max(used, int(getattr(task, "clone_delivered_count", 0) or 0))
+                if sent != "filtered":
+                    first_send = False
+                    wait_seconds = max(int(task.single_delay or 1), 1)
+                if sent:
+                    if not failures and not skipped_for_limit:
+                        update_clone_progress(task.id, item["checkpoint"])
+                    if limit and used >= limit and not recovery_only:
+                        break
+                    continue
+            except PendingDelivery:
+                raise
+            except Exception as exc:
+                logger.exception(
+                    "克隆单组处理失败 | task_id=%s | source=%s | %s",
+                    task.id, mid, redact_sensitive_text(exc),
+                )
+            failures += 1
+            first_failure = first_failure or mid
+            # Do not spend the last slot past an incomplete earlier group.
+            if limit:
+                break
 
         if should_stop(stop_event):
             mark_stopped(task.id)
@@ -1533,11 +1345,11 @@ async def clone_task(task, stop_event=None, *, restoring=False):
         task = latest_task
         targets = get_targets(task)
 
-        if failed_groups:
+        if failures:
             update_clone_task(task.id, {"status": "error"})
             await notify_error(
                 title="克隆任务存在未完成投递",
-                detail=f"共 {len(failed_groups)} 条未完成，首条源消息 ID：{failed_groups[0]}。重新启动可重试未完成目标。",
+                detail=f"共 {failures} 条未完成，首条源消息 ID：{first_failure}。重新启动可重试未完成目标。",
                 task_id=task.id,
             )
             return
@@ -1547,6 +1359,13 @@ async def clone_task(task, stop_event=None, *, restoring=False):
             return
         if not listener_result.get("consistent"):
             update_clone_task(task.id, {"status": "done"})
+
+        if not scanned:
+            await notify_task_event(
+                title="克隆任务无新内容", task_id=task.id, task_name=task.name,
+                detail=f"源频道：{task.source_channel}",
+            )
+            return
 
         latest_task = load_current_clone_runtime_task(task, persist_stop=False)
         if latest_task is not None:
@@ -1572,6 +1391,15 @@ async def clone_task(task, stop_event=None, *, restoring=False):
             detail=f"源频道：{task.source_channel}",
         )
 
+        return
+
+    except PendingDelivery as exc:
+        if load_current_clone_runtime_task(task, persist_stop=False) is not None:
+            update_clone_task(task.id, {"status": "error"})
+        await notify_error(
+            title="克隆任务存在待核对投递，已阻止自动重发",
+            detail=redact_sensitive_text(exc), task_id=task.id,
+        )
         return
 
     except ValueError as e:

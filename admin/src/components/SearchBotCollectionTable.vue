@@ -63,8 +63,6 @@
         v-loading="loading"
         :data="visiblePage"
         row-key="id"
-        border
-        stripe
         height="520"
         style="width: 100%"
       >
@@ -317,23 +315,22 @@ const { pageRows: visiblePage, pager } = useLocalPages(computed(() => view.value
 .collection-panel { min-height: 600px; }
 .channel-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .collection-panel small { color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
-.collection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 0; }
+.collection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 16px; }
 .group-select { width: 260px; }
 .group-empty { min-height: 500px; display: flex; align-items: center; justify-content: center; }
 .collection-summary {
   display: grid;
-  grid-template-columns: repeat(5, minmax(120px, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 12px;
 }
 .collection-summary > div {
-  min-height: 62px;
-  padding: 10px 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  background: var(--el-fill-color-blank);
+  padding: 12px 16px;
+  border-radius: var(--el-border-radius-base);
+  background: var(--el-fill-color-light);
 }
-.collection-summary span { display: block; color: var(--el-text-color-secondary); font-size: 12px; }
-.collection-summary strong { display: block; margin-top: 5px; font-size: 19px; }
+.collection-summary span { display: block; color: var(--el-text-color-regular); font-size: 13px; }
+.collection-summary strong { display: block; margin-top: 4px; font-size: 20px; font-variant-numeric: tabular-nums; }
 .channel-link-cell, .channel-progress { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
 .more-count { flex: none; color: var(--el-text-color-secondary); font-size: 12px; }
 .muted-text { color: var(--el-text-color-secondary); }

@@ -1,16 +1,18 @@
 <template>
   <div class="ai-prompt-select">
     <el-select :model-value="mode" :disabled="disabled" aria-label="提示词模式" class="full-width" @update:model-value="emit('update:mode', $event)">
+      <el-option :label="promptLabel(profile)" value="auto" />
+      <el-option label="匹配分类模板，手动设定比例" value="routed" />
       <el-option label="固定提示词" value="fixed" />
-      <el-option :label="provider === 'grok' ? 'Grok 自动判断力度' : '自动分析并匹配提示词'" value="auto" />
-      <el-option v-if="provider === 'grok' || mode === 'routed'" label="匹配分类模板，手动设定比例" value="routed" />
     </el-select>
-    <div v-if="usesAdaptiveGrok(provider, mode)" class="field-help">
-      Grok 通读全文，按段决定保留、润色或重写。保留价格和受保护原词。勾选“删除旧联系方式”后，自动清理并补顺语句。
+    <div v-if="mode === 'auto' && autoUsesProvider(profile)" class="field-help">
+      按{{ profile.name }}的{{ profile.rewrite_prompt ? "专属" : "默认" }}提示词改写整篇正文，自动判断力度。
+      可在「模型供应商」中编辑该 AI 的写作要求。
     </div>
     <div v-else-if="mode !== 'fixed'" class="field-help">
-      先分析源正文，再按类型改写，最后追加内容模板。通常需要两次 AI 调用。
-      同类型采用最近保存且启用的提示词；未配置时采用内置规则，分类不明确时使用通用规则。
+      <span v-if="mode === 'auto'">未填写 DeepSeek 专属改写提示词，按分类模板和比例处理。</span>
+      <span v-else>使用分类模板和改写比例，同时应用该供应商的专属要求。</span>
+      同类型采用最近保存且启用的提示词，未配置时使用内置规则。通常需要两次 AI 调用。
       <div v-for="category in aiContentTypes" :key="category.value" class="routing-line">
         <span>{{ category.label }}</span><span>{{ matchedName(category.value) }}</span>
       </div>
@@ -43,17 +45,18 @@
       此提示词不可用，改写将使用{{ legacy ? "原自定义提示词" : "系统默认提示词" }}。可重新选择。
     </div>
     <div v-else-if="mode === 'fixed'" class="field-help">
-      选择“系统默认提示词”时，会自动跟随 AI 配置中的默认项；以后修改默认提示词，无需逐个修改任务。
+      按所选模板和供应商的专属要求改写。选择“系统默认提示词”会跟随提示词库的默认项。
     </div>
   </div>
 </template>
 
 <script setup>
 import { computed } from "vue"
-import { aiContentTypes, usesAdaptiveGrok } from "./aiContentTypes.mjs"
+import { aiContentTypes } from "./aiContentTypes.mjs"
+import { autoUsesProvider, promptLabel } from "./aiProviders.mjs"
 
 const props = defineProps({
-  provider: { type: String, required: true },
+  profile: { type: Object, required: true },
   mode: { type: String, default: "auto" },
   legacy: { type: String, default: "" },
   modelValue: {

@@ -1,8 +1,13 @@
+from collections import Counter
 from datetime import datetime
+
+from sqlalchemy import func, inspect
 
 from auth.tenant import current_tenant_user_id
 from db.database import SessionLocal
-from db.models import AiPromptTemplate, CloneTask, ListenerTask, SystemSetting
+from db.models import AiPromptTemplate, CloneTask, ListenerTask, ScheduledTask, SystemSetting
+from db.crud_users import lock_access_changes
+from db.scheduled_clone_config import uses_fixed_prompt
 from db.crud_settings import DEFAULT_AI_REWRITE_PROMPT, adapt_builtin_prompts
 
 
@@ -125,28 +130,35 @@ def ensure_default_ai_prompt(db=None, owner_user_id=None):
             session.close()
 
 
-def _usage_counts(db, prompt_id, owner_user_id=None):
-    owner_user_id = _resolve_owner_user_id(owner_user_id)
-    clone_count = db.query(CloneTask).filter(
-        CloneTask.ai_prompt_template_id == prompt_id
-    )
-    listener_count = db.query(ListenerTask).filter(
-        ListenerTask.ai_prompt_template_id == prompt_id
-    )
-    if owner_user_id is None:
-        clone_count = clone_count.filter(CloneTask.owner_user_id.is_(None))
-        listener_count = listener_count.filter(ListenerTask.owner_user_id.is_(None))
-    else:
-        clone_count = clone_count.filter(CloneTask.owner_user_id == owner_user_id)
-        listener_count = listener_count.filter(ListenerTask.owner_user_id == owner_user_id)
-    return clone_count.count(), listener_count.count()
+def _scheduled_usage(db, owner):
+    counts = Counter()
+    if inspect(db.connection()).has_table(ScheduledTask.__tablename__):
+        rows = db.query(ScheduledTask.clone_config).filter_by(owner_user_id=owner).filter(
+            ScheduledTask.clone_config.isnot(None)
+        )
+        for config, in rows:
+            settings = (config or {}).get("settings", {})
+            if uses_fixed_prompt(settings) and settings.get("ai_prompt_template_id"):
+                counts[settings["ai_prompt_template_id"]] += 1
+    return counts
 
 
-def prompt_to_dict(prompt, db=None, owner_user_id=None):
+def _usage_counts(db, owner):
+    def by_prompt(model):
+        return dict(db.query(model.ai_prompt_template_id, func.count(model.id)).filter(
+            model.owner_user_id == owner, model.ai_prompt_template_id.isnot(None),
+        ).group_by(model.ai_prompt_template_id).all())
+
+    return by_prompt(CloneTask), by_prompt(ListenerTask), _scheduled_usage(db, owner)
+
+
+def prompt_to_dict(prompt, db=None, owner_user_id=None, *, usage=None):
     owns_session = db is None
     session = db or SessionLocal()
     try:
-        clone_count, listener_count = _usage_counts(session, prompt.id, owner_user_id or prompt.owner_user_id)
+        if usage is None:
+            usage = _usage_counts(session, _resolve_owner_user_id(owner_user_id or prompt.owner_user_id))
+        clone_count, listener_count, scheduled_count = (counts.get(prompt.id, 0) for counts in usage)
         return {
             "id": prompt.id,
             "name": prompt.name,
@@ -156,7 +168,8 @@ def prompt_to_dict(prompt, db=None, owner_user_id=None):
             "enabled": bool(prompt.enabled),
             "clone_task_count": clone_count,
             "listener_task_count": listener_count,
-            "usage_count": clone_count + listener_count,
+            "scheduled_task_count": scheduled_count,
+            "usage_count": clone_count + listener_count + scheduled_count,
             "created_at": prompt.created_at,
             "updated_at": prompt.updated_at,
         }
@@ -176,7 +189,8 @@ def list_ai_prompts(owner_user_id=None):
             AiPromptTemplate.updated_at.desc(),
             AiPromptTemplate.id.desc(),
         ).all()
-        return [prompt_to_dict(prompt, db, resolved_owner_user_id) for prompt in prompts]
+        usage = _usage_counts(db, resolved_owner_user_id)
+        return [prompt_to_dict(prompt, db, resolved_owner_user_id, usage=usage) for prompt in prompts]
     finally:
         db.close()
 
@@ -237,6 +251,7 @@ def update_ai_prompt(prompt_id, data, owner_user_id=None):
     resolved_owner_user_id = _resolve_owner_user_id(owner_user_id)
     db = SessionLocal()
     try:
+        lock_access_changes(db)
         prompt = _prompt_query(db, resolved_owner_user_id).filter(
             AiPromptTemplate.id == int(prompt_id)
         ).first()
@@ -263,6 +278,8 @@ def update_ai_prompt(prompt_id, data, owner_user_id=None):
             enabled = bool(data.get("enabled"))
             if prompt.is_default and not enabled:
                 raise ValueError("系统默认提示词不能停用，请先设置其他默认提示词")
+            if not enabled and _scheduled_usage(db, resolved_owner_user_id)[prompt.id]:
+                raise ValueError("该提示词正在被定时任务使用，请先更换任务的提示词")
             prompt.enabled = enabled
 
         if bool(data.get("is_default")):
@@ -295,6 +312,7 @@ def delete_ai_prompt(prompt_id, owner_user_id=None):
     resolved_owner_user_id = _resolve_owner_user_id(owner_user_id)
     db = SessionLocal()
     try:
+        lock_access_changes(db)
         prompt = _prompt_query(db, resolved_owner_user_id).filter(
             AiPromptTemplate.id == int(prompt_id)
         ).first()
@@ -303,11 +321,10 @@ def delete_ai_prompt(prompt_id, owner_user_id=None):
         if prompt.is_default:
             raise ValueError("系统默认提示词不能删除，请先设置其他默认提示词")
 
-        clone_count, listener_count = _usage_counts(db, prompt.id, resolved_owner_user_id)
-        if clone_count or listener_count:
-            raise ValueError(
-                f"该提示词正在被 {clone_count + listener_count} 个任务使用，无法删除"
-            )
+        usage = _usage_counts(db, resolved_owner_user_id)
+        count = sum(counts.get(prompt.id, 0) for counts in usage)
+        if count:
+            raise ValueError(f"该提示词正在被 {count} 个任务使用，无法删除")
 
         db.delete(prompt)
         db.commit()
@@ -345,4 +362,10 @@ def get_prompt_content_for_task(prompt_id=None, legacy_prompt="", owner_user_id=
 
 
 def get_default_ai_prompt_content(owner_user_id=None):
-    return adapt_builtin_prompts(get_prompt_content_for_task(owner_user_id=owner_user_id), grok=True)
+    # GET /settings/ai should not create a template or change the default.
+    with SessionLocal() as db:
+        prompt = _prompt_query(db, owner_user_id).order_by(
+            AiPromptTemplate.is_default.desc(), AiPromptTemplate.id.asc()
+        ).first()
+        content = prompt.content if prompt else _legacy_default_content(db, owner_user_id)
+        return adapt_builtin_prompts(content or DEFAULT_AI_REWRITE_PROMPT, grok=True)

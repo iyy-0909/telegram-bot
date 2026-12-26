@@ -1,57 +1,34 @@
 <template>
   <div class="listener-page">
-    <div class="overview-grid">
-      <div class="overview-card">
-        <span>运行中任务</span>
-        <strong>{{ overview.running }}</strong>
-      </div>
-      <div class="overview-card success">
-        <span>今日成功</span>
-        <strong>{{ overview.success }}</strong>
-      </div>
-      <div class="overview-card warning">
-        <span>今日跳过</span>
-        <strong>{{ overview.skipped }}</strong>
-      </div>
-      <div class="overview-card danger">
-        <span>今日异常</span>
-        <strong>{{ overview.failed }}</strong>
-      </div>
-    </div>
-
-    <TaskListToolbar v-model="activeView" label="监听任务" :create="() => emit('add')" @change="clearTaskSelection" />
-    <el-card v-if="activeView === 'tasks'" class="listener-card">
-      <template #header>
-        <div class="card-header">
-          <div>
-            <div class="card-title">监听任务</div>
-            <div class="card-subtitle">展示任务运行状态、最近动作、最后监听时间和最后错误。</div>
-          </div>
-
-          <div class="header-actions">
-            <el-input
-              v-model="keyword"
-              clearable
-              class="task-search"
-              placeholder="搜索任务名 / 源频道 / 目标频道"
-            />
-          </div>
-        </div>
-      </template>
-
+    <TaskListToolbar
+      v-model="activeView"
+      v-model:keyword="keyword"
+      v-model:status="status"
+      label="监听任务"
+      :create="() => emit('add')"
+      :overview="overview"
+      :statuses="statuses"
+      :count="filteredTasks.length"
+      @change="clearTaskSelection"
+    />
+    <section v-if="activeView === 'tasks'" class="listener-card" aria-label="展示任务运行状态、最近动作、最后监听时间和最后错误。">
       <el-table
         :data="filteredTasks"
         v-loading="loading"
-        border
-        stripe
-        height="492"
-        class="listener-table"
-        :empty-text="keyword.trim() ? '没有匹配的任务，请调整或清空搜索。' : '暂无监听任务，点击“新增监听任务”开始创建。'"
+        row-key="id"
+        max-height="clamp(360px, 100dvh - 340px, 740px)"
+        class="listener-table desk-table"
+        :empty-text="keyword.trim() || status ? '没有匹配的任务，请调整或重置筛选。' : '暂无监听任务，点击“新增监听任务”开始创建。'"
       >
-        <el-table-column label="监听任务" min-width="150">
+        <el-table-column label="监听任务" min-width="190">
           <template #default="{ row }">
-            <div class="task-name" :title="row.name">{{ row.name }}</div>
-            <div class="muted-line">#{{ row.id }} · 账号 {{ row.account_id || "-" }} / Bot {{ row.bot_id || "按频道绑定" }}</div>
+            <div class="task-identity">
+              <span class="desk-identity" :style="channelAvatarStyle(row)" aria-hidden="true">{{ channelInitial({ title: row.name || '任' }) }}</span>
+              <div class="task-detail">
+                <strong class="task-name" :title="row.name">{{ row.name || '任务 #' + row.id }}</strong>
+                <div class="muted-line">#{{ row.id }} · 账号 {{ row.account_id || "-" }} / Bot {{ row.bot_id || "按频道绑定" }}</div>
+              </div>
+            </div>
           </template>
         </el-table-column>
 
@@ -79,7 +56,7 @@
 
         <el-table-column label="状态 / 最后监听" width="130" align="center">
           <template #default="{ row }">
-            <StatusTag :status="row.runtime_status || (row.enabled ? 'running' : 'stopped')"
+            <StatusTag :status="taskState(row)"
                        :labels="row.runtime_label ? { [row.runtime_status]: row.runtime_label } : {}" />
             <div class="muted-line" :title="row.last_received_at || ''">{{ formatLastReceived(row.last_received_at) }}</div>
           </template>
@@ -100,21 +77,20 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="296">
+        <el-table-column label="操作" width="252" align="center">
           <template #default="{ row }">
             <div class="action-buttons">
               <el-tooltip content="查看该任务执行记录">
                 <request-button
-                  size="small"
-                  circle
+                  link type="primary"
                   :icon="Document"
                   aria-label="查看该任务执行记录"
                   @click="openTaskEvents(row.id)"
                 />
               </el-tooltip>
               <request-button
-                size="small"
-                type="success"
+                link
+                type="primary"
                 v-if="!row.enabled"
                 :disabled="row.runtime_status === 'waiting_clone'"
                 @click="emit('start', row.id)"
@@ -122,20 +98,19 @@
                 启动
               </request-button>
               <request-button
-                size="small"
-                type="warning"
+                link
+                type="primary"
                 v-else
                 @click="emit('stop', row.id)"
               >
                 停止
               </request-button>
-              <request-button size="small" @click="emit('edit', row)">
+              <request-button link type="primary" @click="emit('edit', row)">
                 编辑
               </request-button>
               <request-button
-                size="small"
+                link
                 type="primary"
-                plain
                 :loading="catchupCheckingId === row.id"
                 :disabled="catchupBusy || !row.enabled || row.runtime_status === 'account_error'"
                 @click="emit('catchup', row.id)"
@@ -143,7 +118,7 @@
                 一键补齐
               </request-button>
               <request-button
-                size="small"
+                link
                 type="danger"
                 @click="emit('delete', row.id)"
               >
@@ -153,17 +128,18 @@
           </template>
         </el-table-column>
       </el-table>
-    </el-card>
+    </section>
 
     <TaskHistoryQuery
       v-else
+      desktop
       type="listener"
       :tasks="tasks"
       :initial-task-id="eventTaskId"
       :fetch-events="getListenerSendEvents"
       v-slot="{ rows: visibleEvents }"
     >
-      <el-table :data="visibleEvents" border stripe height="492" class="listener-log-table">
+      <el-table :data="visibleEvents" max-height="492" class="listener-log-table desk-table">
         <el-table-column prop="time" label="时间" width="184" />
         <el-table-column label="事件" width="100" align="center">
           <template #default="{ row }">
@@ -214,12 +190,14 @@
 
 <script setup>
 import TaskListToolbar from "../../../frontend-shared/TaskListToolbar.vue"
-import TaskHistoryQuery from "../../../frontend-shared/TaskHistoryQuery.vue"
+import { lazyView } from "../../../frontend-shared/lazyView.mjs"
+const TaskHistoryQuery = lazyView(() => import("../../../frontend-shared/TaskHistoryQuery.vue"))
 import { getListenerSendEvents } from "../api/listenerTasks"
 import { taskOverview } from "../utils/taskOverview"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, ref } from "vue"
+import { channelInitial, channelAvatarStyle } from "../../../frontend-shared/channelCard.mjs"
 import { Document } from "@element-plus/icons-vue"
 import CopyText from "./CopyText.vue"
 import StatusTag from "./StatusTag.vue"
@@ -242,6 +220,12 @@ const props = defineProps({
 const rawEmit = defineEmits(["add", "edit", "delete", "start", "stop", "catchup"])
 const emit = useRequestEmit(rawEmit, props)
 const keyword = ref("")
+const status = ref("")
+const statuses = {
+  running: "监听中", waiting: "等待消息", waiting_clone: "等待克隆", stopped: "已停止",
+  account_error: "账号异常", unregistered: "未注册",
+}
+const taskState = task => task.runtime_status || (task.enabled ? "running" : "stopped")
 const activeView = ref("tasks")
 const eventTaskId = ref(null)
 
@@ -261,9 +245,12 @@ function openTaskEvents(taskId) {
 }
 
 const filteredTasks = computed(() => {
-  if (!keyword.value.trim()) return props.tasks
+  const query = keyword.value.trim()
+  if (!query && !status.value) return props.tasks
 
   return props.tasks.filter((task) => {
+    if (status.value && taskState(task) !== status.value) return false
+    if (!query) return true
     const latest = latestEvent(task.id)
     const values = [
       task.id,
@@ -279,7 +266,7 @@ const filteredTasks = computed(() => {
       latest?.error,
     ]
 
-    return matchesRow(task, keyword.value, "tasks", values)
+    return matchesRow(task, query, "tasks", values)
   })
 })
 
@@ -342,131 +329,14 @@ function formatTargets(value) {
 </script>
 
 <style scoped>
-.listener-page {
-  width: 100%;
-}
-
-.overview-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.overview-card {
-  padding: 12px 14px;
-  border-radius: 8px;
-  background: #fff;
-  border: 1px solid #ebeef5;
-}
-
-.overview-card span {
-  display: block;
-  color: #606266;
-  font-size: 13px;
-}
-
-.overview-card strong {
-  display: block;
-  margin-top: 6px;
-  font-size: 24px;
-  color: #303133;
-}
-
-.overview-card.success strong {
-  color: #67c23a;
-}
-
-.overview-card.warning strong {
-  color: #e6a23c;
-}
-
-.overview-card.danger strong {
-  color: #f56c6c;
-}
-
-.listener-card {
-  border-radius: 8px;
-}
-
-.card-header,
-.header-actions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.card-header {
-  justify-content: space-between;
-}
-
-.card-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: #303133;
-}
-
-.card-subtitle {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #909399;
-}
-
-.task-search {
-  width: 260px;
-}
-
-.listener-table,
-.listener-log-table {
-  width: 100%;
-}
-
 .recent-action {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-
-.recent-message,
-.muted-line {
-  color: #606266;
-  font-size: 12px;
-}
-
-.task-name,
 .recent-message {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--el-text-color-regular);
+  font-size: var(--el-font-size-small);
 }
-
-.action-buttons {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-}
-
-.action-buttons .el-button {
-  margin-left: 0;
-}
-
-@media (max-width: 900px) {
-  .overview-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .card-header,
-  .header-actions {
-    align-items: stretch;
-    flex-direction: column;
-    width: 100%;
-  }
-
-  .task-search {
-    width: 100%;
-  }
-}
-
 </style>

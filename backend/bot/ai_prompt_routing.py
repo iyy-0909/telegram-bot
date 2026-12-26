@@ -17,6 +17,10 @@ from db.crud_settings import adapt_builtin_prompts
 # Reusing the same key/model for rewriting cannot fix these analysis failures.
 # Only show local messages, never the provider's raw error text.
 _REQUEST_FAILURES = {
+    "HTTP 400": "模型不接受当前参数或内容（400），请检查模型名称和输入类型",
+    "length": "模型答复不完整，请缩短输入或提高输出上限",
+    "content_filter": "模型拒绝生成该内容，请检查输入",
+    "incomplete": "模型没有返回完整结果",
     "HTTP 401": "模型认证失败（401），请检查 API 密钥是否有效",
     "HTTP 402": "模型额度不足（402），请检查账户余额和密钥限额",
     "HTTP 403": "模型请求被拒绝（403），请检查模型权限和访问限制",
@@ -226,10 +230,11 @@ def _presentation_fingerprint(text):
     return "\n".join(html.unescape(line).strip() for line in text.split("\n")).strip()
 
 
-async def rewrite_automatically(task, text, model, request, report=None, *, openrouter_grok=False, grok=None):
+async def rewrite_automatically(task, text, model, request, report=None, *,
+                                openrouter_grok=False, grok=None, provider_style="", external=False):
     from bot.grok_rewriter import (build_common_rewrite_rules, build_rewrite_ratio_directive,
                                    normalize_rewrite_ratio, normalize_ai_output, extract_source_contact_tokens,
-                                   extract_source_hashtags, extract_plain_url_lines)
+                                   extract_source_hashtags, extract_plain_url_lines, trace_rewrite_call)
     from db.crud_ai_prompts import get_routing_prompts
     from bot.ai_document_layout import assemble_document, layout_quality_issue
 
@@ -237,7 +242,7 @@ async def rewrite_automatically(task, text, model, request, report=None, *, open
         grok = openrouter_grok or (getattr(task, "ai_rewrite_provider", "") or "").strip().lower() == "grok"
     ratio = normalize_rewrite_ratio(task)
     report = report if report is not None else {}
-    request_failures = _REQUEST_FAILURES if openrouter_grok else {}
+    request_failures = _REQUEST_FAILURES if openrouter_grok or external else {}
     report.update(analysis_fallback=False, analysis_error=None, rewrite_error=None,
                   rewrite_status="preserved", rewrite_reason="", rewrite_attempts=0,
                   rewrite_retried=False)
@@ -261,15 +266,19 @@ async def rewrite_automatically(task, text, model, request, report=None, *, open
         analysis_prompt += "\n残余联系方式或引流残句标为 rewrite，不能锁入 facts。"
     try:
         try:
-            raw, error = await request({"model": model, "temperature": 0.1,
+            payload = {"model": model, "temperature": 0.1,
                 "max_completion_tokens": min(12000, max(2000, len(text) * 2)),
                 "messages": [{"role": "system", "content": analysis_prompt},
-                             {"role": "user", "content": json.dumps(source, ensure_ascii=False)}]})
+                             {"role": "user", "content": json.dumps(source, ensure_ascii=False)}]}
+            trace_rewrite_call(report, payload, "analysis")
+            raw, error = await request(payload)
         except TimeoutError:
             raise
         except Exception as exc:
             raise RuntimeError("分析请求失败") from exc
         if error:
+            if external:
+                return failed(request_failures.get(error, "模型分析请求失败，请检查模型名称和接口配置"))
             if error in request_failures:
                 return failed(request_failures[error])
             raise ValueError("分析请求失败")
@@ -283,6 +292,8 @@ async def rewrite_automatically(task, text, model, request, report=None, *, open
         logger.warning("AI 分析不可用，使用通用规则 | task_id=%s reason=%s", getattr(task, "id", None), reason)
     report["analysis"] = analysis
     common = build_common_rewrite_rules(task, max_chars, grok=grok)
+    if provider_style:
+        common += "\n【该供应商的写作要求】\n" + provider_style
     terms = required_terms(common) if grok else ()
     rules = get_routing_prompts(getattr(task, "owner_user_id", None))
     source_by_id = {item["id"]: item["text"] for item in source}
@@ -323,7 +334,7 @@ async def rewrite_automatically(task, text, model, request, report=None, *, open
         report["rewrite_reason"] = "分析识别为无需整理的固定信息，按规则保留原文"
         return text, None
     system = "\n".join((common, GROK_INTRO if grok else LAYOUT_INTRO, REWRITE_PROMPT,
-                         build_rewrite_ratio_directive(ratio, grok=grok)))
+                         build_rewrite_ratio_directive(ratio, grok=grok, external=external)))
     system += f"\n全部正文（含保留段落）总长度不得超过 {max_chars} 字符。"
     work_json = json.dumps(document, ensure_ascii=False)
     report["rewrite_prompt"] = system + "\n" + work_json
@@ -346,10 +357,12 @@ async def rewrite_automatically(task, text, model, request, report=None, *, open
         report["rewrite_attempts"] = attempt + 1
         report["rewrite_retried"] = attempt > 0
         try:
-            raw, error = await request({"model": model, "temperature": 0.4,
+            payload = {"model": model, "temperature": 0.4,
                 "max_completion_tokens": max(2000, max_chars * 3),
                 "messages": [{"role": "system", "content": attempt_system},
-                             {"role": "user", "content": work_json}]})
+                             {"role": "user", "content": work_json}]}
+            call = trace_rewrite_call(report, payload)
+            raw, error = await request(payload)
         except Exception:
             return failed("自动改写请求失败，请检查模型配置或稍后重试")
         if error:
@@ -399,6 +412,7 @@ async def rewrite_automatically(task, text, model, request, report=None, *, open
                 issue = layout_quality_issue(text, output, ratio)
                 if issue:
                     raise ValueError(issue)
+            call["selected"] = True
             report["layout"] = data.get("layout")
             report.update(rewrite_error=None, rewrite_status="changed", rewrite_reason="已完成改写" if attempt == 0 else "已纠正首次试写并完成改写")
             return output, None

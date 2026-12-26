@@ -11,12 +11,14 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from bot.watermark_config import WatermarkSettings
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from db.scheduled_clone_config import CloneContentOptions
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from telethon import errors, functions, types
 
 from auth import (
@@ -55,6 +57,7 @@ from utils.redaction import (
 )
 
 from bot.handlers import (
+    get_live_listener_routes,
     get_registered_listener_snapshot,
     request_reload_handlers,
 )
@@ -94,8 +97,9 @@ from bot.profile_photo import (
 )
 
 from bot.notifier import send_control_alert
-from bot.message_links import parse_message_url
+from bot.message_links import validate_message_range
 from api.channel_pages import ChannelPageQuery, channel_page
+from api.distribution_health import distribution_health
 from api.task_history import HistoryQuery, query_history
 from db.task_overview import dashboard_summary, event_overview, listener_states
 from db.operations import operations_snapshot
@@ -137,6 +141,7 @@ from accounts.manager import account_manager
 from branding import PRODUCT_NAME
 from api.telegram_admin import router as telegram_admin_router
 from api.scheduled_tasks import router as scheduled_tasks_router
+from api.rewrite_history import router as rewrite_history_router
 from api.douyin_copy import router as douyin_copy_router
 from api.douyin_publish import router as douyin_publish_router
 from api.watermark_preview import router as watermark_preview_router
@@ -165,7 +170,6 @@ from db.crud import (
     update_account,
     delete_account,
     sync_clone_task_to_channel_rules,
-    delete_channel_rules_by_clone_task_id,
 )
 from db.crud_account_inbox import (
     PRIVATE_HISTORY_LIMIT,
@@ -176,9 +180,10 @@ from db.crud_account_inbox import (
 )
 
 from db.crud_listener import (
+    ListenerEditConflict,
+    listener_edit_version,
     create_listener_task,
     delete_listener_task,
-    delete_listener_tasks_by_clone_task_id,
     get_all_listener_tasks,
     get_listener_task,
     parse_target_channels as parse_listener_targets,
@@ -189,6 +194,7 @@ from db.crud_listener import (
 )
 
 from db.crud_clone import (
+    effective_clone_limit,
     resolve_clone_account_id,
     get_all_clone_tasks,
     get_clone_task,
@@ -320,6 +326,7 @@ from db.crud_templates import (
 app = FastAPI(title=f"{PRODUCT_NAME} API")
 app.include_router(telegram_admin_router)
 app.include_router(scheduled_tasks_router)
+app.include_router(rewrite_history_router)
 app.include_router(douyin_copy_router)
 app.include_router(douyin_publish_router)
 app.include_router(watermark_preview_router)
@@ -346,7 +353,8 @@ _ADMIN_ONLY_API_RULES = (
     (_READ_METHODS, re.compile(r"^/api/logs$")),
 )
 _CONTENT_PROCESSING_API_PATTERNS = (
-    re.compile(r"^/api/ai/douyin/(?:source|caption|speech|channels|publish|receipt)$"),
+    re.compile(r"^/api/ai/rewrite-history(?:/[0-9]+)?$"),
+    re.compile(r"^/api/ai/douyin/(?:source|caption|speech|channels|publish|receipts?)$"),
     re.compile(r"^/api/video-watermark/(?:preview|source)$"),
     re.compile(r"^/api/content-templates(?:/.*)?$"),
     re.compile(r"^/api/content-template-rules(?:/.*)?$"),
@@ -355,15 +363,16 @@ _CONTENT_PROCESSING_API_PATTERNS = (
     re.compile(r"^/api/ai/common-rules$"),
 )
 _API_FEATURE_RULES = (
+    (_READ_METHODS, re.compile(r"^/api/ai/rewrite-history(?:/[0-9]+)?$"), frozenset({"ai_settings"})),
     (frozenset({"POST"}), re.compile(r"^/api/ai/douyin/(?:source|caption|speech|publish|receipt)$"), frozenset({"ai_settings"})),
-    (_READ_METHODS, re.compile(r"^/api/ai/douyin/channels$"), frozenset({"ai_settings"})),
+    (_READ_METHODS, re.compile(r"^/api/ai/douyin/(?:channels|receipts)$"), frozenset({"ai_settings"})),
     (frozenset({"POST"}), re.compile(r"^/api/video-watermark/source$"), frozenset({"clone_tasks"})),
     (frozenset({"POST"}), re.compile(r"^/api/video-watermark/preview$"),
      frozenset({"listener_tasks", "clone_tasks"})),
     (_READ_METHODS, re.compile(r"^/api/status$"), frozenset({"dashboard"})),
     (
         _READ_METHODS,
-        re.compile(r"^/api/runtime/(?:dashboard|operations)$"),
+        re.compile(r"^/api/runtime/(?:dashboard|operations|distribution-health)$"),
         frozenset({"dashboard"}),
     ),
     (
@@ -550,6 +559,15 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    # Pydantic validation errors can include the submitted body (including keys).
+    if request.url.path.rstrip("/") == "/api/settings/ai":
+        return JSONResponse(status_code=422, content={"detail": "请检查供应商、模型名称和提示词的格式及长度。"},
+                            headers={"Cache-Control": "no-store"})
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.exception_handler(PermissionError)
 async def tenant_permission_error_handler(_request: Request, _exc: PermissionError):
     return JSONResponse(
@@ -614,6 +632,13 @@ def visible_tasks(tasks, request: Request):
         task for task in tasks
         if user.get("id") and getattr(task, "owner_user_id", None) == user["id"]
     ]
+
+
+def new_task_channels(data):
+    payload = data.model_dump()
+    if "ai_rewrite_provider" not in data.model_fields_set:
+        payload.pop("ai_rewrite_provider", None)
+    return normalize_task_channels(payload)
 
 
 def prepare_task_payload(data: dict, request: Request, existing_task=None) -> dict:
@@ -1042,6 +1067,7 @@ class ListenerTaskCreate(BaseModel):
 
 
 class ListenerTaskUpdate(BaseModel):
+    edit_version: Optional[str] = None
     name: Optional[str] = None
     source_channel: Optional[str] = None
     target_channels: Optional[str] = None
@@ -1213,7 +1239,7 @@ class CloneTaskCreate(CloneContentOptions):
     account_id: Optional[int] = None
     bot_id: Optional[int] = None
 
-    clone_limit: int = 100
+    clone_limit: int = Field(default=100, ge=0, le=2147483647, strict=True)
     filter_dates_holidays: bool = False
     start_message_url: str = ""
     end_message_url: str = ""
@@ -1221,6 +1247,7 @@ class CloneTaskCreate(CloneContentOptions):
     album_delay: int = 8
     target_delay: int = 2
 
+    enabled: bool = True
     enable_listener: bool = False
 
 
@@ -1231,7 +1258,7 @@ class CloneTaskUpdate(BaseModel):
     account_id: Optional[int] = None
     bot_id: Optional[int] = None
 
-    clone_limit: Optional[int] = None
+    clone_limit: Optional[int] = Field(default=None, ge=0, le=2147483647, strict=True)
     filter_dates_holidays: bool = False
     start_message_url: Optional[str] = None
     end_message_url: Optional[str] = None
@@ -1407,10 +1434,28 @@ class SendSettingsUpdate(BaseModel):
     send_retry_delay: Optional[int] = None
 
 
+class AiProviderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str | None = Field(default=None, max_length=64)
+    kind: Literal["grok", "deepseek", "openai", "compatible"] | None = None
+    name: str | None = Field(default=None, max_length=60)
+    base_url: str | None = Field(default=None, max_length=1024)
+    model: str | None = Field(default=None, max_length=120)
+    api_key: str | None = Field(default=None, repr=False, max_length=4096)
+    clear_api_key: bool = False
+    make_default: bool = False
+    rewrite_prompt: str | None = Field(default=None, max_length=8000)
+    douyin_prompt: str | None = Field(default=None, max_length=8000)
+    inbox_prompt: str | None = Field(default=None, max_length=8000)
+
+
 class AiSettingsUpdate(BaseModel):
-    default_provider: Optional[Literal["grok", "deepseek"]] = None
-    grok_api_key: Optional[str] = None
-    deepseek_api_key: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
+    profile: AiProviderUpdate | None = None
+    remove_provider: str | None = Field(default=None, max_length=64)
+    default_provider: str | None = Field(default=None, max_length=64)
+    grok_api_key: Optional[str] = Field(default=None, repr=False)
+    deepseek_api_key: Optional[str] = Field(default=None, repr=False)
     clear_grok_api_key: bool = False
     clear_deepseek_api_key: bool = False
     grok_model: Optional[str] = None
@@ -1441,7 +1486,7 @@ class AiPromptUpdate(BaseModel):
 class AiRewritePreview(BaseModel):
     prompt_mode: Literal["auto", "routed"] = "auto"
     text: str = Field(min_length=1, max_length=16000)
-    provider: Literal["grok", "deepseek"] = "grok"
+    provider: str = Field(default="grok", min_length=1, max_length=64, pattern=r"^(grok|deepseek|openai|ai_[0-9a-f]{16})$")
     max_chars: int = Field(default=800, ge=100, le=4000)
     rewrite_ratio: int = Field(default=70, ge=0, le=100)
 
@@ -1570,7 +1615,11 @@ class BulkReplaceExecuteRequest(BaseModel):
     dry_run: bool = False
 
 
-class ListenerCatchupRequest(BaseModel):
+class ListenerCatchupCheck(BaseModel):
+    scan_cursor: str = Field(default="", max_length=128)
+
+
+class ListenerCatchupRequest(ListenerCatchupCheck):
     plan_id: Optional[str] = Field(default=None, min_length=64, max_length=64)
     force: bool = True
     limit: int = Field(default=500, ge=1, le=500, strict=True)
@@ -1593,7 +1642,8 @@ def clone_task_to_dict(task):
         "bot_id": getattr(task, "bot_id", None),
         "status": task.status,
         "last_message_id": task.last_message_id,
-        "clone_limit": task.clone_limit,
+        "clone_limit": effective_clone_limit(task),
+        "clone_delivered_count": getattr(task, "clone_delivered_count", 0) or 0,
         "filter_dates_holidays": bool(getattr(task, "filter_dates_holidays", False)),
         "start_message_url": getattr(task, "start_message_url", "") or "",
         "end_message_url": getattr(task, "end_message_url", "") or "",
@@ -1824,6 +1874,7 @@ def rule_to_dict(rule):
 def listener_task_to_dict(task):
     return {
         "id": task.id,
+        "edit_version": listener_edit_version(task),
         "owner_user_id": getattr(task, "owner_user_id", None),
         "name": task.name,
         "source_channel": task.source_channel,
@@ -2879,6 +2930,12 @@ def status():
     }
 
 
+@app.get("/api/runtime/distribution-health")
+async def api_distribution_health(request: Request, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await distribution_health(request.state.current_user, runtime_queue_state, get_live_listener_routes)
+
+
 @app.get("/api/runtime/listener-handlers")
 def api_runtime_listener_handlers(request: Request):
     listener_tasks = get_all_listener_tasks()
@@ -3777,6 +3834,30 @@ def api_get_clone_send_events(filters: Annotated[HistoryQuery, Query()]):
     return query_history(filters, listener=False)
 
 
+class CloneReceiptReview(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    version: str = Field(min_length=1, max_length=40)
+    delivered: bool
+    message_url: str = Field(default="", max_length=512)
+
+
+@app.post("/api/clone-tasks/{task_id}/receipts/{event_id}/review")
+def api_review_clone_receipt(task_id: int, event_id: int, data: CloneReceiptReview, request: Request):
+    from bot.clone_send_events import PendingDelivery, review_clone_receipt
+
+    task = require_task_owner(get_clone_task(task_id), request)
+    try:
+        return review_clone_receipt(
+            task.owner_user_id, task_id, event_id, **data.model_dump(), is_running=clone_manager.is_running,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except PendingDelivery as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @app.get("/api/listener-send-events")
 def api_get_listener_send_events(filters: Annotated[HistoryQuery, Query()]):
     return query_history(filters, listener=True)
@@ -4217,7 +4298,7 @@ async def api_check_listener_source_subscription(data: ListenerSourceSubscriptio
 @app.post("/api/listener-tasks")
 def api_create_listener_task(data: ListenerTaskCreate, request: Request):
     task_data = prepare_task_payload(
-        normalize_task_channels(data.dict()),
+        new_task_channels(data),
         request,
     )
     try:
@@ -4237,6 +4318,8 @@ def api_update_listener_task(task_id: int, data: ListenerTaskUpdate, request: Re
             "message": "listener task not found",
         }
     require_task_owner(existing_task, request)
+    if not data.edit_version:
+        raise HTTPException(status_code=409, detail="缺少监听任务版本，请刷新列表并核对最新设置后再保存")
     try:
         task = update_listener_task(
             task_id,
@@ -4246,6 +4329,8 @@ def api_update_listener_task(task_id: int, data: ListenerTaskUpdate, request: Re
                 existing_task,
             ),
         )
+    except ListenerEditConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -4354,7 +4439,9 @@ def api_stop_listener_task(task_id: int, request: Request):
 
 
 @app.post("/api/listener-tasks/{task_id}/catchup-check")
-async def api_listener_catchup_check(task_id: int, request: Request):
+async def api_listener_catchup_check(
+    task_id: int, request: Request, payload: Optional[ListenerCatchupCheck] = None,
+):
     task = get_listener_task(task_id)
 
     if not task:
@@ -4365,7 +4452,7 @@ async def api_listener_catchup_check(task_id: int, request: Request):
         }
     require_task_owner(task, request)
 
-    plan = await build_listener_catchup_plan(task)
+    plan = await build_listener_catchup_plan(task, scan_cursor=payload.scan_cursor if payload else "")
     plan.pop("_pending_items", None)
     return plan
 
@@ -4391,16 +4478,18 @@ async def api_listener_catchup_latest(
     interval_seconds = payload.interval_seconds if payload else 60
 
     selected_items = None
+    if payload and payload.scan_cursor and not payload.plan_id:
+        return {"ok": False, "message": "请先检查并确认本页待补内容"}
     if payload and payload.plan_id:
-        plan = await build_listener_catchup_plan(task)
+        plan = await build_listener_catchup_plan(task, scan_cursor=payload.scan_cursor)
         if not plan.get("ok"):
             return {"ok": False, "message": plan.get("message") or "补齐检查失败"}
         if plan["plan_id"] != payload.plan_id or plan["catchup_count"] < limit:
             plan.pop("_pending_items", None)
-            return {
-                "ok": False, "plan": plan,
-                "message": "补齐清单已更新，请重新确认" if plan["items"] else "当前已无待补内容",
-            }
+            message = "补齐清单已更新，请重新确认"
+            if not plan["items"]:
+                message = "本页已无待补内容，请继续检查" if plan.get("has_more") else "当前已无待补内容"
+            return {"ok": False, "plan": plan, "message": message}
         selected_items = select_catchup_items(plan, limit)
 
     if background:
@@ -4978,7 +5067,7 @@ def api_get_clone_tasks(request: Request):
 def api_create_clone_task(data: CloneTaskCreate, request: Request):
     """创建克隆任务"""
     task_data = prepare_task_payload(
-        normalize_task_channels(data.dict()),
+        new_task_channels(data),
         request,
     )
     task_data = validate_clone_task_message_range(task_data)
@@ -5015,6 +5104,15 @@ def api_update_clone_task(task_id: int, data: CloneTaskUpdate, request: Request)
         existing_task,
     )
     update_data = validate_clone_task_update_message_range(task_id, update_data)
+    if clone_manager.is_running(task_id) or existing_task.status == "running":
+        current = {
+            "clone_limit": effective_clone_limit(existing_task),
+            "start_message_url": existing_task.start_message_url or "",
+            "end_message_url": existing_task.end_message_url or "",
+            "source_channel": existing_task.source_channel,
+        }
+        if any(key in update_data and current[key] != update_data[key] for key in current):
+            raise HTTPException(status_code=409, detail="克隆任务仍在执行，请停止并等待投递结束后再修改范围或上限")
 
     try:
         task = update_clone_task(
@@ -5044,6 +5142,8 @@ def api_update_clone_task(task_id: int, data: CloneTaskUpdate, request: Request)
 @app.delete("/api/clone-tasks/{task_id}")
 def api_delete_clone_task(task_id: int, request: Request):
     """删除克隆任务"""
+    from bot.clone_send_events import PendingDelivery
+
     require_task_owner(get_clone_task(task_id), request)
     if clone_manager.is_running(task_id):
         return {
@@ -5051,18 +5151,19 @@ def api_delete_clone_task(task_id: int, request: Request):
             "message": "clone task is running, stop it before delete",
         }
 
-    deleted_listener_tasks = delete_listener_tasks_by_clone_task_id(task_id)
-    deleted_listener_rules = delete_channel_rules_by_clone_task_id(task_id)
-
-    ok = delete_clone_task(task_id)
+    try:
+        deleted = delete_clone_task(task_id)
+    except PendingDelivery as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not deleted:
+        return {"ok": False, "message": "clone task not found"}
 
     request_reload_handlers()
 
     return {
-        "ok": ok,
-        "message": "ok" if ok else "clone task not found",
-        "deleted_listener_tasks": deleted_listener_tasks,
-        "deleted_listener_rules": deleted_listener_rules,
+        "ok": True,
+        "message": "ok",
+        **deleted,
     }
 
 
@@ -5097,12 +5198,20 @@ async def api_stop_clone_task(task_id: int, request: Request):
 @app.post("/api/clone-tasks/{task_id}/reset")
 def api_reset_clone_task(task_id: int, request: Request):
     """重置克隆进度"""
-    require_task_owner(get_clone_task(task_id), request)
+    from bot.clone_send_events import pending_delivery_message
+
+    existing = require_task_owner(get_clone_task(task_id), request)
+    if existing.status == "running" or clone_manager.is_running(task_id):
+        raise HTTPException(status_code=409, detail="任务尚未停止，请等待当前投递结束后再重置进度")
+    pending = pending_delivery_message(existing)
+    if pending:
+        raise HTTPException(status_code=409, detail=pending)
     task = update_clone_task(
         task_id,
         {
             "status": "idle",
             "last_message_id": 0,
+            "clone_delivered_count": 0,
         },
     )
 
@@ -5153,13 +5262,25 @@ def api_update_send_settings(data: SendSettingsUpdate):
 
 
 @app.get("/api/settings/ai")
-def api_get_ai_settings():
+def api_get_ai_settings(response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     return get_ai_settings()
 
 
 @app.put("/api/settings/ai")
-def api_update_ai_settings(data: AiSettingsUpdate):
-    return update_ai_settings(data.dict(exclude_unset=True))
+def api_update_ai_settings(data: AiSettingsUpdate, response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return update_ai_settings(data.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except IntegrityError:
+        raise HTTPException(status_code=409, detail="配置已变更，请刷新后重试") from None
+    except SQLAlchemyError:
+        # Driver exceptions may contain bound values, including submitted keys.
+        raise HTTPException(status_code=503, detail="无法确认保存结果，请刷新后核对") from None
 
 
 @app.get("/api/ai/common-rules")
@@ -5187,14 +5308,15 @@ def api_ai_prompt_presets():
 
 
 async def api_ai_rewrite_preview(data: AiRewritePreview):
-    from bot.grok_rewriter import rewrite_text
+    from bot.rewrite_comparison import RewriteComparison
     task = SimpleNamespace(ai_rewrite_enabled=True, ai_prompt_mode=data.prompt_mode,
                            ai_rewrite_provider=data.provider, ai_rewrite_model="",
                            ai_rewrite_max_chars=data.max_chars, ai_rewrite_ratio=data.rewrite_ratio,
                            owner_user_id=current_tenant_user_id())
-    details = {}
-    output, error = await rewrite_text(task, data.text, details=details)
-    return {"text": output if not error else "", "error": error, **details}
+    comparison = RewriteComparison(task, data.text)
+    output, error = await comparison.rewrite(data.text)
+    snapshot = await comparison.finish()
+    return {"text": output if not error else "", "error": error, **comparison.details, **snapshot}
 
 
 async def _preview_chunks(data, *, interval=10, deadline=600):
@@ -5686,7 +5808,10 @@ async def api_delete_bot_privacy_policy(bot_id: int):
 @app.delete("/api/bots/{bot_id}")
 def api_delete_bot(bot_id: int):
     """删除 Bot"""
-    ok = delete_bot(bot_id)
+    try:
+        ok = delete_bot(bot_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return {
         "ok": ok,
@@ -5920,26 +6045,10 @@ def validate_clone_task_message_range(data: dict):
     end_url = (data.get("end_message_url") or "").strip()
 
     try:
-        start_id = parse_message_url(start_url) if start_url else None
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail=f"start_message_url 解析失败：{e}",
-        )
-
-    try:
-        end_id = parse_message_url(end_url) if end_url else None
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail=f"end_message_url 解析失败：{e}",
-        )
-
-    if start_id and end_id and start_id > end_id:
-        raise HTTPException(
-            status_code=400,
-            detail="开始内容链接的 message_id 不能大于结束内容链接",
-        )
+        validate_message_range(data.get("source_channel"), start_url, end_url,
+                               owner_user_id=data.get("owner_user_id"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     data["start_message_url"] = start_url
     data["end_message_url"] = end_url
@@ -5954,6 +6063,8 @@ def validate_clone_task_update_message_range(task_id: int, data: dict):
         return validate_clone_task_message_range(data)
 
     merged = {
+        "source_channel": current.source_channel,
+        "owner_user_id": current.owner_user_id,
         "start_message_url": getattr(current, "start_message_url", "") or "",
         "end_message_url": getattr(current, "end_message_url", "") or "",
     }

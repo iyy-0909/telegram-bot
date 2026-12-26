@@ -1,0 +1,9 @@
+# Only for the isolated verifier, installed alongside the runtime requirements.
+iniconfig==2.3.1
+pluggy==1.7.0
+pygments==2.21.0
+pytest==9.2.0
+
+# Local binaries for media tests on Linux x86_64 (no download during tests).
+ffmpeg-binaries==1.1.0; sys_platform == "linux" and platform_machine == "x86_64"
+patool==4.0.7; sys_platform == "linux" and platform_machine == "x86_64"

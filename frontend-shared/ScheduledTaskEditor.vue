@@ -39,14 +39,14 @@
       </template>
       <div class="schedule-destination">
         <el-form-item v-if="draft.clone" label="目标频道" prop="channelIds">
-          <ChannelSelect v-model="draft.channelIds" multiple :channels="channels" value-key="id" fit-input-width
-            :format-label="c => [c.title || c.username || c.chat_id, chosenBot?.name || c.bot_name].join(' / ')"
+          <ChannelSelect v-model="draft.channelIds" multiple :channels="choices" value-key="id" fit-input-width
+            :format-label="c => scheduleDestination(c, chosenBot)"
             placeholder="可多选，使用各频道绑定的 Bot" />
           <div v-if="draft.channelIds.length" class="hint">依次发送至 {{ selectedNames }}</div>
         </el-form-item>
         <el-form-item v-else label="目标频道" prop="my_channel_id">
-          <ScheduledChannelSelect v-model="draft.my_channel_id" :channels="channels" :disabled="saving" />
-          <div v-if="channel" class="hint">发送 Bot · {{ channel.bot_name }}</div>
+          <ScheduledChannelSelect v-model="draft.my_channel_id" :channels="choices" :disabled="saving" />
+          <div v-if="channel" class="hint">发送至 {{ scheduleDestination(channel) }}</div>
           <div v-else-if="draft.my_channel_id" class="hint">
             {{ task?.channel_title }} 已不可用，请重新选择频道。
           </div>
@@ -128,9 +128,10 @@
           <span class="hint content-count">{{ draft.content.length }} / {{ contentLimit }}</span>
         </el-form-item>
       </template>
-      <div v-if="!immediate" class="enabled-row">
+      <div v-if="!immediate && (!task || rearm)" class="enabled-row">
         <el-switch v-model="draft.enabled" active-text="启用任务" />
       </div>
+      <p v-else-if="!immediate && !draft.enabled" class="hint">任务已暂停。保存后可在任务列表恢复。</p>
       <div class="button-header">
         <strong>底部按钮 <small>{{ draft.buttons.length }} / 8</small></strong>
         <request-button link type="primary" :icon="Plus" :disabled="saving || draft.buttons.length >= 8"
@@ -169,7 +170,10 @@
           <template v-else>请选择未来的发送时间</template>
         </span>
         <request-button :disabled="saving" @click="visible = false">取消</request-button>
-        <request-button type="primary" :disabled="saving || !canSave" :loading="saving" @click="save">
+        <request-button v-if="conflict" type="primary" :disabled="saving" :loading="saving" @click="review">
+          {{ conflict === "revision" ? "保留修改并核对" : "刷新频道" }}
+        </request-button>
+        <request-button v-else type="primary" :disabled="saving || !canSave" :loading="saving" @click="save">
           {{ immediate ? '确认发送' : rearm ? '重新安排' : '保存' }}
         </request-button>
       </div>
@@ -179,7 +183,8 @@
 
 <script setup>
 import TelegramEditor from "./TelegramEditor.vue"
-import { computed, defineAsyncComponent, defineComponent, h, nextTick, ref, watch } from "vue"
+import { computed, defineComponent, h, inject, nextTick, ref, watch } from "vue"
+import { lazyView } from "./lazyView.mjs"
 import { createTelegramTextPreview } from "./telegramPreview.mjs"
 import { ElDialog, ElDrawer, ElMessage, ElMessageBox } from "element-plus"
 import { Delete, Plus, TopRight } from "@element-plus/icons-vue"
@@ -189,23 +194,33 @@ import CloneContentFields from "./CloneContentFields.vue"
 import ScheduledChannelSelect from "./ScheduledChannelSelect.vue"
 import ScheduledTaskVideo from "./ScheduledTaskVideo.vue"
 import {
-  buttonUrlValid, cloneDraft, validSource, deadlineError, nextSchedule, scheduleDraft, schedulePayload, scheduleError,
+  buttonUrlValid, cloneDraft, validSource, deadlineError, nextSchedule, scheduleDraft, scheduleError,
   intervalLabel, intervalMinutes, intervalUnits, sendsImmediately, scheduleContentError, scheduleContentLimit,
   videoFileError, switchScheduleSource,
 } from "./scheduledTasks.mjs"
+import {
+  draftForEdit, receiptText, rebaseSchedule, scheduleConfirmation, scheduleDestination,
+  ScheduleInputError, scheduleSubmission,
+} from "./scheduledSubmission.mjs"
 
-const DouyinCopy = defineAsyncComponent(() => import("./DouyinCopy.vue"))
+const DouyinCopy = lazyView(() => import("./DouyinCopy.vue"))
 const props = defineProps({
   canClone: Boolean,
   douyinApi: Object,
   api: { type: Object, required: true },
   channels: { type: Array, required: true },
+  requestScope: String,
   refresh: { type: Function, required: true },
   mobile: Boolean,
 })
 const emit = defineEmits(["saved"])
+const settings = inject("aiSettings")
+const defaultProvider = computed(() => settings.value?.default_provider)
 const form = ref()
 const task = ref(null)
+const choices = ref([])
+const conflict = ref("")
+let original
 const draft = ref(scheduleDraft())
 const visible = ref(false)
 const TelegramTextPreview = createTelegramTextPreview({ defineComponent, h })
@@ -233,10 +248,10 @@ const chosenBot = computed(() => options.value?.bots.find(bot => bot.id === draf
 const title = computed(() => !task.value ? "新增定时任务"
   : (rearm.value ? "重新安排" : "编辑") + (draft.value.clone ? "单条克隆" : "定时任务"))
 const selectedNames = computed(() => draft.value.channelIds.map(id => {
-  const c = props.channels.find(c => c.id === id)
-  return c?.title || c?.username || c?.chat_id || "频道不可用"
+  const c = choices.value.find(c => c.id === id)
+  return scheduleDestination(c, chosenBot.value)
 }).join("、"))
-const channel = computed(() => props.channels.find(row => row.id === draft.value.my_channel_id))
+const channel = computed(() => choices.value.find(row => row.id === draft.value.my_channel_id))
 const immediate = computed(() => sendsImmediately(draft.value))
 const isInterval = computed(() => draft.value.repeat === "interval")
 const minutes = computed(() => intervalMinutes(draft.value))
@@ -256,7 +271,7 @@ const rules = {
   "clone.account_id": fieldRule(value => !options.value.accounts.some(a => a.id === value) && "请选择可用的采集账号"),
   "clone.bot_id": fieldRule(value => value && !chosenBot.value && "请重新选择分发 Bot", false),
   "clone.target_delay": fieldRule(value => (!value || value < 1) && "请填写目标间隔"),
-  channelIds: fieldRule(ids => (!ids?.length || ids.some(id => !props.channels.some(c => c.id === id))) && "请选择可用的目标频道"),
+  channelIds: fieldRule(ids => (!ids?.length || ids.some(id => !choices.value.some(c => c.id === id))) && "请选择可用的目标频道"),
   my_channel_id: fieldRule(() => !channel.value && "请选择可用频道"),
   repeat: { required: true, message: "请选择发送频率", trigger: "change" },
   schedule_date: { required: true, message: "请选择日期", trigger: "blur" },
@@ -299,7 +314,11 @@ function open(row = null, channelId = null) {
   options.value = emptyOptions
   optionsError.value = ""
   loadingOptions.value = false
-  draft.value = row?.clone ? cloneDraft(row, []) : scheduleDraft(row)
+  // The form keeps the exact versions displayed at open, even if the list reloads.
+  choices.value = props.channels
+  conflict.value = ""
+  original = draftForEdit(row)
+  draft.value = structuredClone(original)
   if (!row && channelId) draft.value.my_channel_id = channelId
   error.value = ""
   visible.value = true
@@ -327,10 +346,17 @@ async function loadOptions() {
   }
 }
 
+// The provider list may arrive after the editor has opened. Apply the default
+// once, without replacing either an existing task or a user's explicit choice.
+watch(defaultProvider, (id, previous) => {
+  const clone = draft.value.clone || previousClone
+  if (id && !previous && !task.value && clone) clone.ai_rewrite_provider = id
+})
+
 function changeSource(enabled) {
   if (saving.value || task.value || !props.canClone || enabled === !!draft.value.clone) return
   if (!enabled) previousClone = draft.value.clone
-  switchScheduleSource(draft.value, enabled ? previousClone || cloneDraft(null, options.value.accounts).clone : null)
+  switchScheduleSource(draft.value, enabled ? previousClone || cloneDraft(null, options.value.accounts, defaultProvider.value).clone : null)
   error.value = ""
   form.value?.clearValidate()
   if (enabled && (!options.value.accounts.length || optionsError.value)) loadOptions()
@@ -379,12 +405,54 @@ function removeButton(index) {
   draft.value.buttons.splice(index, 1)
 }
 
+async function review() {
+  if (saving.value || !conflict.value) return
+  saving.value = true
+  try {
+    const latest = await props.refresh()
+    if (!latest) {
+      error.value = "暂时无法刷新，修改内容已保留，请重试。"
+      return
+    }
+    if (conflict.value === "revision") {
+      const row = latest.items.find(item => item.id === task.value.id)
+      if (!row || row.status === "sending") {
+        error.value = row ? "任务正在发送，请稍后核对。" : "任务已不可用，请先复制需要保留的内容。"
+        return
+      }
+      draft.value = rebaseSchedule(original, draft.value, row)
+      task.value = row
+      original = draftForEdit(row)
+    }
+    // Refreshing the list alone never confirms a new target on the user's behalf.
+    choices.value = latest.channels
+    draft.value.my_channel_id = null
+    if (draft.value.clone) {
+      draft.value.channelIds = []
+      draft.value.clone.bot_id = null
+      await loadOptions()
+    }
+    conflict.value = ""
+    error.value = "修改内容已保留。请重新选择目标频道，核对发送 Bot 和任务状态。"
+    await nextTick()
+    form.value?.scrollToField(draft.value.clone ? "channelIds" : "my_channel_id")
+  } finally {
+    saving.value = false
+  }
+}
+
 async function save() {
-  if (!visible.value || saving.value || !canSave.value) return
+  if (!visible.value || saving.value || !canSave.value || conflict.value) return
   saving.value = true
   error.value = ""
+  const confirmation = scheduleConfirmation(props.requestScope)
+  let requestId
   try {
     if (!await form.value.validate().catch(() => false)) return
+    if (draft.value.clone?.ai_rewrite_enabled && !defaultProvider.value) {
+      error.value = "请刷新供应商列表后再保存 AI 改写设置。"
+      return
+    }
     error.value = watermarkError(draft.value.clone?.video_watermark)
     if (error.value) return
     if (task.value?.video && (removeVideo.value || videoFile.value)) {
@@ -393,23 +461,48 @@ async function save() {
         type: "warning", confirmButtonText: "确认" + action, cancelButtonText: "返回编辑",
       })
     }
-    const payload = schedulePayload(draft.value, removeVideo.value)
+    const payload = scheduleSubmission(draft.value, {
+      task: task.value, original, channels: choices.value, bot: chosenBot.value, removeVideo: removeVideo.value,
+    })
+    if (payload.send_now) {
+      requestId = confirmation.begin()
+      payload.request_id = requestId
+    }
     const file = draft.value.clone ? null : videoFile.value
     if (file) uploadPercent.value = 0
     const progress = ({ loaded, total }) => {
       if (total && saving.value) uploadPercent.value = Math.floor(loaded * 100 / total)
     }
-    if (task.value) await props.api.update(task.value.id, payload, file, progress)
-    else await props.api.create(payload, file, progress)
+    const { data: { item } } = task.value
+      ? await props.api.update(task.value.id, payload, file, progress)
+      : await props.api.create(payload, file, progress)
+    if (!item?.id) throw new Error("没有收到任务编号，请先核对提交结果。")
+    confirmation.clear(requestId)
     visible.value = false
-    const name = payload.clone ? "单条克隆" : "定时任务"
-    emit("saved", name + (payload.send_now ? "已加入发送队列" : payload.enabled ? "已安排" : "已保存，仍为暂停状态"))
+    const name = item.clone ? "单条克隆" : "定时任务"
+    emit("saved", requestId ? receiptText(item) : name + (item.enabled ? "已安排" : "已保存，仍为暂停状态"))
     await props.refresh()
   } catch (e) {
     if (e === "cancel" || e === "close") return
-    error.value = (immediate.value || withVideo.value) && (!e.response || e.response.status >= 500)
-      ? "未能确认提交结果，请先刷新任务列表核对，避免重复发送。"
-      : scheduleError(e, withVideo.value)
+    if (e instanceof ScheduleInputError) {
+      error.value = e.message
+      return
+    }
+    const status = e.response?.status
+    const reason = e.response?.headers?.["x-schedule-conflict"]
+    if (["destination", "revision"].includes(reason)) conflict.value = reason
+    confirmation.rejected(requestId, status, reason)
+    if (requestId && reason === "request") {
+      error.value = "当前草稿与上次确认的内容不同，本次未另建任务。请返回列表，刷新后核对原任务。"
+    } else if (requestId && reason === "deleted") {
+      error.value = "上次确认的任务已删除，本次未重新创建。请返回列表并刷新。"
+    } else if (requestId && confirmation.pending() === requestId) {
+      error.value = "提交结果待确认。再次点击确认将复用本次编号，刷新页面也可查询结果。"
+    } else {
+      error.value = withVideo.value && (!status || status >= 500)
+        ? "未能确认提交结果，请先刷新任务列表核对，避免重复发送。"
+        : scheduleError(e, withVideo.value)
+    }
   } finally {
     uploadPercent.value = null
     saving.value = false

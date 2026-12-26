@@ -8,7 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from auth.runtime_access import get_owner_runtime_access
 from bot.channel_utils import channel_identifier_key
+from db.ai_profiles import bind_task_provider, validate_provider
 from db.models import Account, AiPromptTemplate, BotAccount, ContentTemplate
+from db.scheduled_request import bot_binding
 
 
 class CloneContentOptions(BaseModel):
@@ -86,14 +88,22 @@ def get_options(db, owner):
         ).order_by(model.id)]
 
     return {
-        "bots": rows(BotAccount, "id name"),
+        "bots": [
+            {"id": bot.id, "name": bot.name, "username": bot.username, "binding": bot_binding(bot)}
+            for bot in db.query(BotAccount).filter_by(owner_user_id=owner, enabled=True).order_by(BotAccount.id)
+            if (bot.token or "").strip()
+        ],
         "accounts": rows(Account, "id name is_default"),
         "templates": rows(ContentTemplate, "id parent_id name type content enabled"),
-        "prompts": rows(AiPromptTemplate, "id name content_type enabled is_default"),
+        "prompts": rows(AiPromptTemplate, "id name content_type enabled is_default updated_at"),
     }
 
 
-def validate_resources(db, owner, config, now=None):
+def uses_fixed_prompt(config):
+    return config.get("ai_rewrite_enabled") and config.get("ai_prompt_mode", "fixed") == "fixed"
+
+
+def validate_resources(db, owner, config, now=None, *, new_prompt=False):
     check_access(db, owner, now)
     if not db.query(Account.id).filter_by(
         id=config["account_id"], owner_user_id=owner, enabled=True,
@@ -104,8 +114,10 @@ def validate_resources(db, owner, config, now=None):
         bot = db.query(BotAccount).filter_by(id=config["bot_id"], owner_user_id=owner, enabled=True).first()
         if not bot or not (bot.token or "").strip():
             raise ValueError("指定的分发 Bot 不可用，请重新选择")
+    if config.get("ai_rewrite_enabled"):
+        validate_provider(db, owner, config.get("ai_rewrite_provider", "grok"))
     prompt_id = config["ai_prompt_template_id"]
-    if prompt_id is not None and not db.query(AiPromptTemplate.id).filter_by(
+    if prompt_id is not None and (new_prompt or uses_fixed_prompt(config)) and not db.query(AiPromptTemplate.id).filter_by(
         id=prompt_id, owner_user_id=owner, enabled=True,
     ).first():
         raise ValueError("改写提示词不可用，请重新选择")
@@ -120,7 +132,11 @@ def validate_resources(db, owner, config, now=None):
     return bot
 
 
-def build_config(db, owner, config, targets, now=None):
+def build_config(db, owner, config, targets, now=None, *, previous=None):
+    previous = previous or {}
+    config = dict(config)
+    config.setdefault("ai_rewrite_provider", previous.get("ai_rewrite_provider", ""))
+    bind_task_provider(db, owner, config, creating=not previous, locked=True)
     source, _ = parse_source(config["source_url"])
     keys = [channel_identifier_key(target) for target in targets]
     if len(keys) != len(set(keys)):
@@ -136,9 +152,12 @@ def build_config(db, owner, config, targets, now=None):
             raise ValueError
     except ValueError:
         raise ValueError("请检查屏蔽词和替换规则格式") from None
-    if config["ai_rewrite_provider"] not in ("grok", "deepseek") or config["ai_rewrite_failure_mode"] not in ("fallback", "skip"):
+    if config["ai_rewrite_failure_mode"] not in ("fallback", "skip"):
         raise ValueError("请选择可用的改写模型和失败处理方式")
     if not 100 <= config["ai_rewrite_max_chars"] <= 4000 or not 0 <= config["ai_rewrite_ratio"] <= 100:
         raise ValueError("请检查 AI 最大字数和改写比例")
-    validate_resources(db, owner, config, now)
+    new_prompt = config["ai_prompt_template_id"] != previous.get("ai_prompt_template_id")
+    validate_resources(db, owner, config, now, new_prompt=new_prompt)
+    if not uses_fixed_prompt(config):
+        config["ai_prompt_template_id"] = None
     return {"settings": config, "targets": targets}

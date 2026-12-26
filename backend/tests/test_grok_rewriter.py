@@ -62,7 +62,7 @@ class RewriteLayoutTests(unittest.TestCase):
 
     def test_prompt_marks_plain_url_line_as_immutable(self):
         task = rewrite_task()
-        source = "频道：https://t.me/cdyuleysh"
+        source = "频道：https://t.me/sample_13"
 
         with patch(
             "db.crud_ai_prompts.get_prompt_content_for_task",
@@ -160,11 +160,11 @@ class RewriteLayoutTests(unittest.TestCase):
 
     def test_protected_html_link_accepts_changed_label(self):
         source = (
-            '联系点击➡️：<a href="https://t.me/nanjingktvyule_bot">'
+            '联系点击➡️：<a href="https://t.me/sample_11_bot">'
             "南京最靠谱职业经理人</a>"
         )
         rewritten = (
-            '咨询入口：<a href="https://t.me/nanjingktvyule_bot">'
+            '咨询入口：<a href="https://t.me/sample_11_bot">'
             "南京专业对接经理</a>"
         )
 
@@ -173,10 +173,10 @@ class RewriteLayoutTests(unittest.TestCase):
         self.assertEqual(ensured, rewritten)
 
     def test_plain_url_line_replaces_model_created_contact_anchor(self):
-        source = "频道：https://t.me/cdyuleysh"
+        source = "频道：https://t.me/sample_13"
         rewritten = (
             "<b>成都夜生活</b>\n\n"
-            '驻场联系：<a href="https://t.me/cdyuleysh">点击咨询</a>'
+            '驻场联系：<a href="https://t.me/sample_13">点击咨询</a>'
         )
 
         ensured = grok_rewriter.ensure_preserved_plain_url_lines(
@@ -187,15 +187,15 @@ class RewriteLayoutTests(unittest.TestCase):
         self.assertIn(source, ensured)
         self.assertNotIn("驻场联系", ensured)
         self.assertNotIn("点击咨询", ensured)
-        self.assertNotIn('<a href="https://t.me/cdyuleysh">', ensured)
+        self.assertNotIn('<a href="https://t.me/sample_13">', ensured)
 
     def test_plain_url_protection_does_not_lock_existing_anchor_label(self):
         source = (
-            '联系点击➡️：<a href="https://t.me/cdyuleysh">'
+            '联系点击➡️：<a href="https://t.me/sample_13">'
             "行行行</a>"
         )
         rewritten = (
-            '联系点击➡️：<a href="https://t.me/cdyuleysh">'
+            '联系点击➡️：<a href="https://t.me/sample_13">'
             "新的点击文字</a>"
         )
 
@@ -210,7 +210,7 @@ class RewriteLayoutTests(unittest.TestCase):
 
     def test_protected_html_link_is_restored_when_model_downgrades_it(self):
         source = (
-            '联系点击➡️：<a href="https://t.me/nanjingktvyule_bot">'
+            '联系点击➡️：<a href="https://t.me/sample_11_bot">'
             "南京最靠谱职业经理人</a>"
         )
         rewritten = "联系点击➡️：南京最靠谱职业经理人"
@@ -218,7 +218,7 @@ class RewriteLayoutTests(unittest.TestCase):
         ensured = grok_rewriter.ensure_preserved_html_links(source, rewritten)
 
         self.assertIn(
-            '<a href="https://t.me/nanjingktvyule_bot">'
+            '<a href="https://t.me/sample_11_bot">'
             "南京最靠谱职业经理人</a>",
             ensured,
         )
@@ -278,7 +278,7 @@ TG: @example
     def test_contacts_and_source_hashtags_have_deterministic_fallback(self):
         source = (
             "上海门店，营业时间 20:00—06:00。"
-            "TG: @example_contact，电话 18573530930。"
+            "TG: @example_contact，电话 13800000000。"
             "#上海商K #上海夜生活"
         )
         model_output = """<b>夜间聚会新选择</b>
@@ -293,7 +293,7 @@ TG: @example
         )
 
         self.assertIn("@example_contact", ensured)
-        self.assertIn("18573530930", ensured)
+        self.assertIn("13800000000", ensured)
         self.assertIn("#上海商K", ensured)
         self.assertIn("#上海夜生活", ensured)
         self.assertEqual(
@@ -316,8 +316,8 @@ class RewriteRetryTests(unittest.IsolatedAsyncioTestCase):
         grok_rewriter.reset_rewrite_runtime_state()
 
     async def test_layout_and_emoji_only_changes_are_accepted_at_any_ratio(self):
-        source = "门店介绍\n✅环境舒适，营业时间 20:00—06:00\n电话：18573530930\nTG: @example"
-        candidate = "<b>门店介绍</b>\n\n• 环境舒适，营业时间 20:00—06:00\n\n电话：18573530930\nTG: @example"
+        source = "门店介绍\n✅环境舒适，营业时间 20:00—06:00\n电话：13800000000\nTG: @example"
+        candidate = "<b>门店介绍</b>\n\n• 环境舒适，营业时间 20:00—06:00\n\n电话：13800000000\nTG: @example"
         for ratio in (0, 70, 100):
             with self.subTest(ratio=ratio):
                 task = rewrite_task(task_id=100 + ratio)

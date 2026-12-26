@@ -9,6 +9,7 @@ from sqlalchemy import Index, text
 from datetime import datetime
 from branding import DEFAULT_FREE_ADVERTISEMENT_TEXT
 from db.database import Base
+from db.scheduled_request import ScheduledRequest  # noqa: F401 - register with Base.metadata for init_db
 from sqlalchemy import JSON
 
 class ChannelRule(Base):
@@ -137,6 +138,11 @@ class AccountPrivateMessage(Base):
     telegram_user_id = Column(String, nullable=False, index=True)
     telegram_message_id = Column(Integer, nullable=False, index=True)
     direction = Column(String, nullable=False, default="incoming")
+    # Withhold retracted messages from new AI drafts without deleting history.
+    ai_excluded = Column(Boolean, nullable=True)
+    # NULL on legacy rows, False for a new history-only row, True after a live event.
+    live_received = Column(Boolean, nullable=True)
+    telegram_edited_at = Column(DateTime, nullable=True)
     text = Column(Text, default="")
     sender_name = Column(String, default="")
     media_type = Column(String, default="")
@@ -174,6 +180,7 @@ class NotificationAccountSetting(Base):
 
 class CloneTask(Base):
     __tablename__ = "clone_tasks"
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id = Column(Integer, primary_key=True, index=True)
     owner_user_id = Column(Integer, nullable=False, index=True)
@@ -193,6 +200,9 @@ class CloneTask(Base):
     
     last_message_id = Column(Integer, default=0)
     clone_limit = Column(Integer, default=100)
+    # A legacy 100 was also written by clients without a quantity control.
+    clone_limit_explicit = Column(Boolean, nullable=True)
+    clone_delivered_count = Column(Integer, default=0, nullable=False)
     filter_dates_holidays = Column(Boolean, default=False, nullable=False)
     start_message_url = Column(Text, default="")
     end_message_url = Column(Text, default="")
@@ -273,6 +283,7 @@ class ListenerTask(Base):
     """实时监听任务"""
 
     __tablename__ = "listener_tasks"
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id = Column(Integer, primary_key=True, index=True)
     owner_user_id = Column(Integer, nullable=False, index=True)
@@ -561,6 +572,9 @@ class DouyinDelivery(Base):
     owner_user_id = Column(Integer, nullable=False, index=True)
     request_id = Column(String(32), nullable=False)
     fingerprint = Column(String(64), nullable=False)
+    # Store only the masked label as it was at confirmation. Older receipts
+    # predate this field and cannot be attributed to a current channel safely.
+    target_summary = Column(String(64), nullable=True)
     status = Column(String(16), nullable=False)
     message_id = Column(Integer)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
@@ -579,6 +593,7 @@ class ScheduledTask(Base):
     owner_user_id = Column(Integer, nullable=False, index=True)
     my_channel_id = Column(Integer, nullable=False, index=True)
     target_channel = Column(String, nullable=False)
+    delivery_binding = Column(String(64), nullable=True)
     content_is_html = Column(Boolean, default=False, server_default="0", nullable=False)
     content = Column(Text, nullable=False)
     buttons = Column(JSON, nullable=False, default=list)
@@ -735,6 +750,27 @@ class CloneChannel(Base):
     remark = Column(Text, default="")
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AiRewriteHistory(Base):
+    """One comparison frozen when a rewrite finishes, independent of later edits."""
+
+    __tablename__ = "ai_rewrite_history"
+    __table_args__ = (Index("ix_rewrite_history_owner_id", "owner_user_id", "id"),)
+
+    id = Column(Integer, primary_key=True)
+    owner_user_id = Column(Integer, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    task_name = Column(String, nullable=False)
+    source_kind = Column(String, nullable=False)
+    provider = Column(String, nullable=False)
+    model = Column(String, nullable=False)
+    mode = Column(String, nullable=False)
+    status = Column(String, nullable=False)
+    original_text = Column(Text, nullable=False)
+    input_text = Column(Text, nullable=False)
+    rewritten_text = Column(Text, nullable=False)
+    calls = Column(JSON, nullable=False)
 
 
 class AiPromptTemplate(Base):

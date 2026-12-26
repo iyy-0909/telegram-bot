@@ -171,6 +171,7 @@ watch(
     if (!visible) return
     resetState()
   },
+  { immediate: true },
 )
 
 function resetState() {

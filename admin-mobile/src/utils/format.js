@@ -30,7 +30,7 @@ export function statusType(status) {
   const value = String(status || "").toLowerCase()
   if (["running", "enabled", "success", "ok", "active", "done"].includes(value)) return "success"
   if (["error", "failed", "blocked", "unregistered", "account_error"].includes(value)) return "danger"
-  if (["pending", "waiting", "paused"].includes(value)) return "warning"
+  if (["pending", "waiting", "paused", "unconfirmed"].includes(value)) return "warning"
   return "info"
 }
 

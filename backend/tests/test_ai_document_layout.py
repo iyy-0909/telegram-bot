@@ -36,8 +36,8 @@ LONG_SOURCE = """#普陀区 鑫悦汇 PARTY K
 ✅抵消 (2000)
 ✅包厢➕管家 (1290)
 
-预订: 18573530930
-TG:@shanghai_xiaozhang
+预订: 13800000000
+TG:@sample_05
 #上海商k #上海KTV #上海妹妹"""
 
 
@@ -45,7 +45,7 @@ class DocumentAssemblyTests(unittest.TestCase):
     def test_group_can_reorder_sections_and_join_heading_to_prices(self):
         fixture = document_fixture(
             ["<b>场所名称</b>", "📍 地址：长寿路", "🎤 场所介绍", "💰 <b>消费明细</b>",
-             "▫️500/600\n▫️2000\n▫️1290", "预订: 18573530930\nTG:@example"],
+             "▫️500/600\n▫️2000\n▫️1290", "预订: 13800000000\nTG:@example"],
             groups=[1] * 6,
         )
         output = assemble_document(*fixture, {
@@ -54,7 +54,7 @@ class DocumentAssemblyTests(unittest.TestCase):
         }, 70)
         self.assertEqual(output, "<b>场所名称</b>\n\n🎤 场所介绍\n\n💰 <b>消费明细</b>\n"
                          "▫️500/600\n▫️2000\n▫️1290\n\n📍 地址：长寿路\n\n"
-                         "预订: 18573530930\nTG:@example")
+                         "预订: 13800000000\nTG:@example")
 
     def test_multiple_groups_may_each_reorder_without_crossing_boundaries(self):
         fixture = document_fixture(["A介绍", "A价格", "B介绍", "B价格"], groups=[10, 10, 20, 20])

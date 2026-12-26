@@ -4,7 +4,7 @@
       <el-input v-model="keyword" clearable aria-label="搜索提示词" placeholder="搜索名称、类型或内容" />
       <request-button type="primary" :disabled="loading || busy || forbidden" @click="edit()">新增提示词</request-button>
     </div>
-    <p class="help">固定模式按任务选择。自动模式匹配同类型最近保存且启用的提示词，缺少时使用内置规则。</p>
+    <p class="help">固定模式可在任务中选择模板，分类模式优先使用同类型中最近保存且已启用的模板。两种模式都会应用供应商的专属要求。</p>
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
     <request-button v-if="error && !forbidden" :loading="loading" :disabled="busy" @click="load">重新加载提示词</request-button>
     <el-skeleton v-if="loading && !prompts.length" :rows="5" animated />
@@ -17,7 +17,7 @@
               {{ row.is_default ? "系统默认" : row.enabled ? "已启用" : "已停用" }}
             </el-tag>
           </header>
-          <p class="meta">{{ contentTypeLabel(row.content_type) }} · 固定引用 {{ row.usage_count || 0 }} 个</p>
+          <p class="meta">{{ contentTypeLabel(row.content_type) }} · 固定引用 {{ promptUsageLabel(row) }}</p>
           <p class="excerpt">{{ row.content }}</p>
           <p v-if="row.updated_at" class="meta">更新于 {{ row.updated_at.replace("T", " ").slice(0, 19) }}</p>
           <div class="actions">
@@ -55,7 +55,7 @@ import { aiPromptsApi } from "../api"
 import { getErrorMessage, isCanceledRequest } from "../api/client"
 import { searchRows } from "../utils/search"
 import AiPromptDialog from "../../../frontend-shared/AiPromptDialog.vue"
-import { contentTypeLabel } from "../../../frontend-shared/aiContentTypes.mjs"
+import { contentTypeLabel, promptUsageLabel } from "../../../frontend-shared/aiContentTypes.mjs"
 
 const props = defineProps({ refreshing: Boolean })
 const pageSize = 12

@@ -89,8 +89,8 @@ class NotificationFormatterTests(unittest.TestCase):
 
     def test_notification_body_uses_message_first_layout(self):
         body = format_notification_body(
-            chat_title="Clindy Huang",
-            username="@clindy",
+            chat_title="Demo User",
+            username="@sample_23",
             text="介绍一下？",
             sent_at=datetime(2026, 7, 27, 6, 59, 10, tzinfo=timezone.utc),
         )
@@ -98,8 +98,8 @@ class NotificationFormatterTests(unittest.TestCase):
         self.assertEqual(
             body,
             "消息:\n介绍一下？\n\n"
-            "聊天名称:\nClindy Huang\n\n"
-            "用户名:\n@clindy\n\n"
+            "聊天名称:\nDemo User\n\n"
+            "用户名:\n@sample_23\n\n"
             "时间:\n2026-07-27 14:59:10",
         )
 

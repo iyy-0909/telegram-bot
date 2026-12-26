@@ -116,7 +116,9 @@ async def catchup_latest_listener_message(
             runtime_queue_state.finish(queue_item_id, success=True)
         return {
             "ok": True,
-            "message": "未检测到需要补齐的内容",
+            "message": plan.get("message") or "未检测到需要补齐的内容",
+            "has_more": bool(plan.get("has_more")),
+            "next_cursor": plan.get("next_cursor", ""),
             "requested": limit,
             "processed": 0,
             "sent_count": 0,

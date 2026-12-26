@@ -1,0 +1,48 @@
+import {
+  ElCollapse, ElCollapseItem, ElForm, ElFormItem, ElInputNumber, ElOption, ElRadioButton, ElRadioGroup,
+  ElSelect, ElStep, ElSteps, ElSwitch, ElUpload,
+} from "element-plus"
+
+export const editControls = {
+  "el-form": ElForm, "el-form-item": ElFormItem,
+  "el-collapse": ElCollapse, "el-collapse-item": ElCollapseItem, "el-input-number": ElInputNumber,
+  "el-option": ElOption, "el-radio-button": ElRadioButton, "el-radio-group": ElRadioGroup,
+  "el-select": ElSelect, "el-step": ElStep, "el-steps": ElSteps, "el-switch": ElSwitch, "el-upload": ElUpload,
+}
+
+export const placeholders = {
+  name: "填写一个方便识别的名称，例如：上海监听任务",
+  source_channel: "填写源频道 @username 或 https://t.me/xxx",
+  target_channels: "一行一个目标频道，例如 @channel 或 https://t.me/channel",
+  start_message_url: "可留空；或填写源频道某条消息链接，例如 https://t.me/xxx/123",
+  end_message_url: "可留空；或填写结束消息链接，例如 https://t.me/xxx/456",
+  clone_limit: "0 表示不限",
+  single_delay: "填写同一目标每条内容间隔分钟数",
+  target_delay: "填写不同目标之间的发送间隔秒数",
+  album_wait_seconds: "填写相册等待秒数，例如 3",
+  album_delay: "填写相册等待秒数，例如 3",
+  listen_required_keywords: "一行一个必须命中的内容；留空表示全部监听",
+  blocked_keywords: "一行一个过滤关键词，命中后不发送",
+  replace_words: "高级替换配置，通常不用填写",
+  title: "可留空，保存后自动读取频道名称",
+  username: "填写 @username、频道链接或 chat_id；其余信息将自动补全",
+  group_name: "填写分组名称，例如：长沙、上海、北京",
+  delivery_status: "填写投放状态，例如：投放中、暂停、待确认",
+  collection_status: "填写收录状态，例如：已收录、未收录、待检测",
+  remark: "可留空，填写备注说明",
+  token: "填写 BotFather 提供的 Bot Token",
+  bot_token: "填写独立客服机器人的 Bot Token",
+  support_group_chat_id: "填写客服群 chat_id，例如 -1000000000001",
+  welcome_message: "填写用户启动机器人后看到的欢迎语",
+  welcome_media_type: "选择欢迎语媒体类型，没有媒体就选 text",
+  welcome_media_file_id: "上传文件后自动填入，也可以手动填写 Telegram file_id",
+  off_hours_message: "填写非营业时间自动回复内容",
+  business_start_hour: "填写 0-23，例如 9",
+  business_end_hour: "填写 0-23，例如 22",
+  contents: "一行一条规则",
+  type: "选择规则类型",
+  account_id: "选择用于监听源频道的用户号",
+  bot_id: "选择用于发送内容的 Bot",
+  session_path: "填写 session 文件路径，例如 data/sessions/account_1",
+  proxy: "可留空，例如 socks5://127.0.0.1:7890",
+}

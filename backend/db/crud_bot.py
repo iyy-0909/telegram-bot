@@ -1,6 +1,6 @@
 from auth.tenant import current_tenant_user_id
 from db.database import SessionLocal
-from db.models import BotAccount, MyChannel, TargetBotBinding
+from db.models import BotAccount, MyChannel, SupportBot, TargetBotBinding
 from bot.channel_utils import channel_identifier_key
 from sqlalchemy import func
 from utils.redaction import is_masked_secret, redact_sensitive_text
@@ -177,6 +177,8 @@ def delete_bot(bot_id: int):
     db = SessionLocal()
 
     try:
+        from db.crud_users import lock_access_changes
+        lock_access_changes(db)
         bot = (
             db.query(BotAccount)
             .filter(BotAccount.id == bot_id)
@@ -185,6 +187,9 @@ def delete_bot(bot_id: int):
 
         if not bot:
             return False
+
+        if db.query(SupportBot.id).filter_by(owner_user_id=bot.owner_user_id, bot_id=bot.id).first():
+            raise ValueError("该 Bot 仍被客服机器人复用，请先在客服设置中切换身份")
 
         # 删除 Bot 时，同时删除目标频道绑定
         db.query(TargetBotBinding).filter(

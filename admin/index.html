@@ -7,7 +7,24 @@
     <title>云帆频道助手</title>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <!-- Keep recovery usable even if both the application script and stylesheet fail. -->
+      <div id="startup-error" role="alert" hidden
+        style="max-width: 24rem; margin: 18vh auto 0; padding: 0 20px; text-align: center; color: var(--text, #172033); font: 16px/1.5 system-ui, sans-serif">
+        <strong style="font-size: 18px">页面加载失败</strong>
+        <p style="margin: 8px 0 20px">请检查网络连接后重试。</p>
+        <button type="button"
+          style="min-height: 44px; padding: 0 24px; border: 0; border-radius: 6px; background: var(--primary, #2563eb); color: white; font: inherit; cursor: pointer">刷新页面</button>
+      </div>
+    </div>
+    <script>
+      window.addEventListener("load", () => {
+        const fallback = document.getElementById("startup-error")
+        if (!fallback) return
+        fallback.hidden = false
+        fallback.querySelector("button").onclick = () => window.location.reload()
+      }, { once: true })
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

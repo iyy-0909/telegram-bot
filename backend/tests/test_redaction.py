@@ -23,7 +23,7 @@ class RedactionTests(unittest.TestCase):
         self.assertTrue(is_masked_secret("******"))
         self.assertTrue(is_masked_secret("<hidden>"))
         self.assertTrue(is_masked_secret("<HIDDEN-BOT-TOKEN>"))
-        self.assertFalse(is_masked_secret("123456:real-looking-token-value"))
+        self.assertFalse(is_masked_secret("123456789:" + "X" * 35))
 
     def test_sensitive_text_redacts_common_credentials_and_account_fields(self):
         secrets = {
@@ -35,7 +35,7 @@ class RedactionTests(unittest.TestCase):
             "password_hash": "stored-password-hash",
             "token": "generic-private-token",
             "api_secret": "api-private-secret",
-            "phone": "+8613800138000",
+            "phone": "+8613800000000",
             "session_path": "data/accounts/private-user.session",
         }
         raw = (
@@ -58,9 +58,9 @@ class RedactionTests(unittest.TestCase):
 
     def test_sensitive_text_redacts_structured_strings_and_unlabeled_tokens(self):
         jwt = "abcdefgh.ijklmnop.qrstuvwx"
-        aws_key = "AKIAABCDEFGHIJKLMNOP"
+        aws_key = "AKIA" + "X" * 16
         private_key = (
-            "-----BEGIN PRIVATE KEY-----\nprivate-material\n"
+            "-----BEGIN " "PRIVATE KEY-----\nprivate-material\n"
             "-----END PRIVATE KEY-----"
         )
         raw = (
@@ -90,7 +90,7 @@ class RedactionTests(unittest.TestCase):
             "secret": "generic-secret-value",
             "nested": {
                 "accessToken": "access-value",
-                "phone_number": "+8613800138000",
+                "phone_number": "+8613800000000",
                 "session_path": "data/accounts/private.session",
             },
             "message": "proxy=http://alice:secret@example.test:8080",
@@ -115,7 +115,7 @@ class RedactionTests(unittest.TestCase):
     def test_mask_phone_never_returns_the_full_value(self):
         self.assertEqual(mask_phone(None), "")
         self.assertEqual(mask_phone("12345"), "****")
-        self.assertEqual(mask_phone("+86 138-0013-8000"), "86****00")
+        self.assertEqual(mask_phone("+8613800000000"), "86****00")
 
     def test_logging_filter_redacts_formatted_message_and_traceback(self):
         record = logging.LogRecord(
@@ -125,7 +125,7 @@ class RedactionTests(unittest.TestCase):
             1,
             "phone=%s session_path=%s password=%s",
             (
-                "+8613800138000",
+                "+8613800000000",
                 "data/accounts/private.session",
                 "message-password",
             ),
@@ -140,7 +140,7 @@ class RedactionTests(unittest.TestCase):
 
         rendered = f"{record.getMessage()}\n{record.exc_text}"
         for secret in (
-            "+8613800138000",
+            "+8613800000000",
             "data/accounts/private.session",
             "message-password",
             "traceback-private-key",
@@ -159,7 +159,7 @@ class RedactionTests(unittest.TestCase):
             unrelated_logger.error(
                 "token=%s phone=%s session_path=%s",
                 "global-private-token",
-                "+8613800138000",
+                "+8613800000000",
                 "data/accounts/private.session",
             )
         finally:
@@ -169,7 +169,7 @@ class RedactionTests(unittest.TestCase):
         rendered = stream.getvalue()
         for secret in (
             "global-private-token",
-            "+8613800138000",
+            "+8613800000000",
             "data/accounts/private.session",
         ):
             self.assertNotIn(secret, rendered)

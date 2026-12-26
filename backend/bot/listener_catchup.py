@@ -5,7 +5,9 @@ from sqlalchemy import func
 
 from accounts.manager import account_manager
 from bot.channel_utils import channel_identifier_key, is_same_channel_identifier
+from bot.clone_scan import ALBUM_NEIGHBOURHOOD
 from bot.clone_send_events import delivered_targets
+from bot.listener_scan import next_cursor, page_boundary, read_cursor
 from bot.listener_delivery import HANDLED, delivery_evidence, delivery_state
 from db.channel_overview import disabled_target_keys
 from bot.content_processor import get_message_text, process_content_async
@@ -81,13 +83,23 @@ async def get_recent_source_content_items(client, channel, limit=1):
     fetch_limit = max(limit * 20, 20)
     recent_messages = []
     groups = set()
+    lookahead = ALBUM_NEIGHBOURHOOD
 
     async for message in client.iter_messages(channel, limit=fetch_limit):
         key = ("album", message.grouped_id) if getattr(message, "grouped_id", None) else ("single", message.id)
-        if key not in groups and len(groups) >= limit:
-            break
+        if len(groups) >= limit:
+            # A single post can sit between members of the oldest album.
+            # Finish that album without adding any older content to the window.
+            if not lookahead:
+                break
+            lookahead -= 1
+            if key not in groups:
+                continue
         groups.add(key)
         recent_messages.append(message)
+        if len(groups) == limit and not any(getattr(m, "grouped_id", None)
+                                            for m in recent_messages[-ALBUM_NEIGHBOURHOOD:]):
+            break
 
     items = []
     seen_grouped_ids = set()
@@ -128,53 +140,30 @@ async def get_source_content_items_after(client, channel, after_message_id=0, li
     await ensure_client_connected(client)
 
     after_message_id = max(int(after_message_id or 0), 0)
-    limit = max(min(int(limit or MAX_AUTO_CATCHUP_ITEMS), MAX_AUTO_CATCHUP_ITEMS), 1)
-    messages = []
-    groups = set()
-
+    # An extra item distinguishes a full final page from an unfinished
+    # scan. Read a small overlap for albums with interleaved single posts.
+    limit = max(1, min(int(limit or MAX_AUTO_CATCHUP_ITEMS), MAX_AUTO_CATCHUP_ITEMS + 1))
+    groups = {}
+    lookahead = None
     async for message in client.iter_messages(
-        channel,
-        min_id=after_message_id,
-        limit=limit * 20,
-        reverse=True,
+        channel, min_id=after_message_id, limit=limit * 20, reverse=True,
     ):
-        key = ("album", message.grouped_id) if getattr(message, "grouped_id", None) else ("single", message.id)
-        if key not in groups and len(groups) >= limit:
-            break
-        groups.add(key)
-        messages.append(message)
-
-    items = []
-    grouped_map = {}
-    grouped_order = []
-
-    for message in messages:
-        grouped_id = getattr(message, "grouped_id", None)
-
-        if grouped_id:
-            key = str(grouped_id)
-            if key not in grouped_map:
-                grouped_map[key] = []
-                grouped_order.append(key)
-            grouped_map[key].append(message)
-        else:
-            items.append({
-                "messages": [message],
-                "source_message_id": message.id,
-                "grouped_id": None,
-            })
-
-    for key in grouped_order:
-        album_messages = grouped_map[key]
-        album_messages.sort(key=lambda item: item.id)
-        items.append({
-            "messages": album_messages,
-            "source_message_id": max(item.id for item in album_messages),
-            "grouped_id": getattr(album_messages[-1], "grouped_id", None),
-        })
-
-    items.sort(key=lambda item: item["source_message_id"])
-    return items[:limit]
+        if message.id <= after_message_id:
+            continue
+        group_id = getattr(message, "grouped_id", None)
+        key = ("album", str(group_id)) if group_id else ("single", message.id)
+        if key in groups or len(groups) < limit:
+            item = groups.setdefault(key, {"messages": [], "grouped_id": group_id})
+            item["messages"].append(message)
+            item["source_message_id"] = message.id
+        if len(groups) == limit:
+            if lookahead is None:
+                recent = list(groups.values())[-ALBUM_NEIGHBOURHOOD:]
+                lookahead = ALBUM_NEIGHBOURHOOD if any(i["grouped_id"] for i in recent) else 0
+            if not lookahead:
+                break
+            lookahead -= 1
+    return list(groups.values())
 
 
 def target_lookup_keys(target):
@@ -265,7 +254,7 @@ def targets_needing_item(target_states, item, evidence):
     return needed
 
 
-async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
+async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS, *, scan_cursor=""):
     if not getattr(task, "enabled", True):
         return {"ok": False, "message": "任务未启用，无法补齐", "items": [], "targets": []}
     client = account_manager.get_client(task.account_id)
@@ -325,26 +314,40 @@ async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
         for state in target_states
         if state.get("last_source_message_id")
     ]
-    after_message_id = (
-        min(known_last_ids)
-        if len(known_last_ids) == len(target_states)
-        else 0
-    )
+    latest_first = not known_last_ids
+    after_message_id = min(known_last_ids, default=0)
+    if scan_cursor:
+        after_message_id = read_cursor(scan_cursor, task, targets)
+        if after_message_id is None or latest_first:
+            return {"ok": False, "message": "检查进度已失效，请重新检查", "targets": [], "items": []}
 
+    has_more = False
+    scan_forward = not latest_first
     try:
-        if len(known_last_ids) == len(target_states):
-            content_items = await get_source_content_items_after(
-                client,
-                task.source_channel,
-                after_message_id=after_message_id,
-                limit=MAX_AUTO_CATCHUP_ITEMS,
+        if len(known_last_ids) < len(target_states):
+            # A new target must not expand a history scan to the beginning
+            # of the channel, or hide older gaps for existing destinations.
+            recent = await get_recent_source_content_items(client, task.source_channel, limit=100)
+            if latest_first or not recent:
+                # Without a recent boundary a second, inconsistent read
+                # must not offer the channel history to a new destination.
+                content_items = recent
+                scan_forward = False
+            else:
+                floor = min(item["source_message_id"] for item in recent)
+                for state in target_states:
+                    if not state["last_source_message_id"]:
+                        state["first_source_message_id"] = floor
+                if not scan_cursor:
+                    start = min((m.id for item in recent for m in item["messages"]), default=floor)
+                    after_message_id = min(after_message_id, start - 1)
+        if scan_forward:
+            scanned = await get_source_content_items_after(
+                client, task.source_channel, after_message_id=after_message_id,
+                limit=MAX_AUTO_CATCHUP_ITEMS + 1,
             )
-        else:
-            content_items = await get_recent_source_content_items(
-                client,
-                task.source_channel,
-                limit=100,
-            )
+            content_items, has_more = page_boundary(scanned, MAX_AUTO_CATCHUP_ITEMS)
+            content_items.sort(key=lambda item: item["source_message_id"])
     except Exception as e:
         safe_error = redact_sensitive_text(e)
         logger.warning(
@@ -378,7 +381,6 @@ async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
             "_grouped_id": item.get("grouped_id"),
         })
 
-    latest_first = len(known_last_ids) != len(target_states)
     pending_items = pending_items[-limit:] if latest_first else pending_items[:limit]
     public_items = [
         {
@@ -392,7 +394,12 @@ async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
 
     # Preview and submit are separate requests. Detect changes before queueing
     # rather than replacing the operator's selection with newly arrived posts.
-    snapshot = [task.id, task.account_id, task.source_channel, getattr(task, "bot_id", None),
+    scanned_ids = [m.id for item in content_items for m in item["messages"]]
+    if not scanned_ids:
+        scanned_ids = [item["source_message_id"] for item in content_items]
+    through = max(scanned_ids, default=None)
+    snapshot = [task.owner_user_id, task.id, task.account_id, task.source_channel, getattr(task, "bot_id", None),
+                scan_cursor, targets,
                 latest_first, public_items, [
                     [(getattr(m, "id", None), str(getattr(m, "edit_date", ""))) for m in item["_messages"]]
                     for item in pending_items
@@ -404,8 +411,14 @@ async def build_listener_catchup_plan(task, limit=MAX_AUTO_CATCHUP_ITEMS):
         "message": (
             f"检测到可补齐 {len(pending_items)} 条内容"
             if pending_items
-            else "未检测到需要补齐的内容"
+            else ("本页没有待补内容，请继续检查" if has_more else "未检测到需要补齐的内容")
         ),
+        "scan_cursor": scan_cursor,
+        "next_cursor": next_cursor(task, targets, through) if has_more else "",
+        "has_more": has_more,
+        "scanned_from": min(scanned_ids, default=None),
+        "scanned_through": through,
+        "scan_count": len(scanned_ids),
         "task_id": task.id,
         "task_name": task.name,
         "source_channel": task.source_channel,
@@ -501,9 +514,9 @@ async def check_latest_content_consistency(task):
         }
 
     raw_source_text = get_message_text(source_message)
-    processed = await process_content_async(raw_source_text, task)
-    source_text = normalize_compare_text(processed.get("text") or "")
     source_has_media = message_has_media(source_message)
+    processed = await process_content_async(raw_source_text, task, has_media=source_has_media)
+    source_text = normalize_compare_text(processed.get("text") or "")
 
     target_results = []
     all_consistent = True

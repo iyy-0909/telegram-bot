@@ -1,9 +1,9 @@
 ﻿import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 from types import SimpleNamespace
 
 from auth.access import FREE_PLAN_TASK_OVERRIDES, plan_content_processing_enabled
-from auth.tenant import tenant_scope
+from auth.tenant import current_tenant_user_id, tenant_scope
 from auth.runtime_access import evaluate_user_runtime_access, get_owner_runtime_access
 
 from telethon import events
@@ -129,6 +129,26 @@ def get_targets_from_tasks(tasks):
 
 def get_registered_listener_snapshot():
     return [dict(item) for item in _registered_listener_groups]
+
+
+def get_live_listener_routes():
+    """Include callbacks left behind after a failed removal, without reconnecting."""
+    routes = Counter()
+    owner = current_tenant_user_id()
+    if not owner:
+        return routes
+    for account_id in tuple(account_manager.clients):
+        client = account_manager.get_client(account_id)
+        if client is None or not client.is_connected():
+            continue
+        for callback, event in client.list_event_handlers():
+            tag = getattr(callback, "_distribution_route", None)
+            if not isinstance(tag, tuple) or len(tag) != 5:
+                continue
+            bound_owner, bound_account, source, task_ids, builder = tag
+            if bound_owner == owner and bound_account == account_id and event is builder:
+                routes.update((task_id, account_id, source) for task_id in task_ids)
+    return routes
 
 
 def _apply_runtime_content_policy(task, user):
@@ -272,7 +292,7 @@ def _content_policy_signature(task):
     )
 
 
-async def process_current_listener_content(raw_text, task):
+async def process_current_listener_content(raw_text, task, *, has_media=None):
     """Process against fresh policy and revalidate after any awaited AI call."""
     current_task = task
     for _attempt in range(2):
@@ -288,7 +308,7 @@ async def process_current_listener_content(raw_text, task):
                 getattr(current_task, "owner_user_id", None),
                 is_admin=False,
             ):
-                result = await process_content_async(raw_text, current_task)
+                result = await process_content_async(raw_text, current_task, has_media=has_media)
 
         refreshed = filter_runtime_allowed_listener_tasks(
             [current_task],
@@ -619,7 +639,7 @@ async def send_prepared_to_tasks(
             continue
 
         raw_text = prepared.get("_raw_text") or ""
-        task, result = await process_current_listener_content(raw_text, task)
+        task, result = await process_current_listener_content(raw_text, task, has_media=bool(prepared.get("files")))
         if task is None:
             continue
         targets = selected_targets(task)
@@ -1219,6 +1239,7 @@ def _register_all_handlers():
                     current_source,
                 )
 
+        handler._distribution_route = (owner, account_id, source, tuple(t.id for t in group_tasks), builder)
         new_handlers.append((listen_client, handler, builder))
 
         targets = get_targets_from_tasks(group_tasks)

@@ -1,26 +1,28 @@
 <template>
-  <section ref="root" class="history-query" :aria-label="title">
+  <section ref="root" class="history-query" :class="{ 'desk-history': desktop }" :aria-label="title">
     <el-card shadow="never" class="history-panel">
       <header>
         <h3>{{ title }}</h3>
         <span>至少填写一项条件，按北京时间查询。</span>
       </header>
-      <el-form class="history-fields" label-position="top" @submit.prevent>
-        <el-form-item label="任务">
-          <el-select v-model="filters.task_id" clearable filterable placeholder="选择任务或搜索编号">
+      <el-form class="history-fields" :class="{ 'desk-tools': desktop }" label-position="top" @submit.prevent>
+        <el-form-item label="任务" class="history-task">
+          <el-select v-model="filters.task_id" clearable filterable
+            :placeholder="desktop ? '选择任务' : '选择任务或搜索编号'" title="选择任务或搜索编号">
             <el-option v-for="task in tasks" :key="task.id" :value="task.id" :label="'#' + task.id + ' ' + (task.name || task.source_channel || '')" />
           </el-select>
         </el-form-item>
         <el-form-item label="关键词" class="history-keyword">
-          <el-input v-model="filters.keyword" maxlength="120" clearable placeholder="任务名、频道、消息或错误" @keydown.enter="onEnter" />
+          <el-input v-model="filters.keyword" maxlength="120" clearable
+            :placeholder="desktop ? '关键词' : '任务名、频道、消息或错误'" title="任务名、频道、消息或错误" @keydown.enter="onEnter" />
         </el-form-item>
-        <el-form-item label="执行结果">
-          <el-select v-model="filters.event_type" clearable placeholder="选择结果">
+        <el-form-item label="执行结果" class="history-result">
+          <el-select v-model="filters.event_type" clearable :placeholder="desktop ? '执行结果' : '选择结果'">
             <el-option v-for="key in kinds" :key="key" :value="key" :label="labels[key]" />
           </el-select>
         </el-form-item>
-        <el-form-item label="执行日期">
-          <el-date-picker v-model="filters.day" type="date" value-format="YYYY-MM-DD" placeholder="选择日期" :editable="false" />
+        <el-form-item label="执行日期" class="history-day">
+          <el-date-picker v-model="filters.day" type="date" value-format="YYYY-MM-DD" :placeholder="desktop ? '执行日期' : '选择日期'" :editable="false" />
         </el-form-item>
         <div class="history-actions">
           <request-button type="primary" :icon="Search" :disabled="!ready" :loading="loading" @click="search(1)">查询</request-button>
@@ -37,9 +39,11 @@
       <el-empty v-else-if="!result.events.length" :image-size="64" description="未找到匹配的执行记录，请调整查询条件。" />
       <template v-else>
         <div class="history-summary" role="status">共 {{ result.total }} 条记录，按时间从新到旧排列</div>
+        <CloneReceiptReview v-if="type === 'clone' && reviewReceipt && pendingReceipts.length"
+          :rows="pendingReceipts" :save="reviewReceipt" @resolved="search(1)" />
         <slot :rows="result.events" />
         <el-pagination
-          v-if="result.total > pageSize" small background layout="prev, pager, next"
+          v-if="result.total > pageSize" :class="{ 'desk-pager': desktop }" small background layout="prev, pager, next"
           :pager-count="5" :current-page="result.page" :page-size="pageSize" :total="result.total"
           @current-change="search"
         />
@@ -51,26 +55,32 @@
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue"
 import { Loading, Search } from "@element-plus/icons-vue"
+import CloneReceiptReview from "./CloneReceiptReview.vue"
 
 const props = defineProps({
+  desktop: Boolean,
   type: { type: String, required: true },
   tasks: { type: Array, required: true },
   initialTaskId: { type: Number, default: null },
   fetchEvents: { type: Function, required: true },
+  reviewReceipt: Function,
 })
 const title = computed(() => props.type === "listener" ? "监听执行记录" : "克隆执行记录")
 const labels = {
   success: "成功", failed: "失败", filtered: "过滤", empty: "空内容", deduped: "去重",
+  unconfirmed: "待核对",
   skipped: "跳过", received: "收到", prepared: "准备完成", sending: "发送中",
   disabled: "已禁用", account_error: "账号异常", bot_error: "Bot 异常", permission_error: "权限异常", error: "异常",
 }
-const kinds = Object.keys(labels)
+const kinds = computed(() => Object.keys(labels).filter(key => key !== "unconfirmed" || props.type === "clone"))
 const root = ref(null)
 const pageSize = 20
 const filters = reactive({ task_id: props.initialTaskId, keyword: "", event_type: "", day: null })
 const ready = computed(() => Boolean(filters.task_id || filters.keyword.trim() || filters.event_type || filters.day))
 const result = ref(null)
 const loading = ref(false)
+const pendingReceipts = computed(() => (result.value?.events || []).filter(row =>
+  row.review_version && row.event_type === "unconfirmed" && row.task_id))
 const error = ref("")
 let pending
 
@@ -159,10 +169,62 @@ header span, .history-summary { font-size: 13px; color: var(--el-text-color-regu
 @container (max-width: 530px) {
   .history-panel :deep(.el-card__body) { padding: 12px; }
   .history-fields { gap: 10px; margin: 12px 0; }
-  .history-fields .el-form-item:first-child, .history-keyword { grid-column: 1 / -1; }
+  .history-query:not(.desk-history) :is(.history-fields .el-form-item:first-child, .history-keyword) { grid-column: 1 / -1; }
   .history-actions > * { flex: 1; min-height: 38px; }
   .history-hint { padding: 24px 0 12px; font-size: 13px; }
   .el-pagination { justify-content: center; }
   .el-pagination :deep(.el-pager li) { margin: 0 1px; }
+}
+
+.desk-history .history-panel { border: 0; border-radius: 0; }
+.desk-history .history-panel :deep(.el-card__body) { padding: 0; }
+.desk-history header { padding: 16px 20px 0; }
+.desk-history .history-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) 140px 166px auto auto;
+  grid-template-areas: "task keyword result day query reset";
+  gap: 10px;
+  margin: 0;
+}
+.desk-history .history-task { grid-area: task; }
+.desk-history .history-keyword { grid-area: keyword; }
+.desk-history .history-result { grid-area: result; }
+.desk-history .history-day { grid-area: day; }
+.desk-history .history-actions { display: contents; }
+.desk-history .history-actions .el-button { margin: 0; }
+.desk-history .history-actions > :first-child { grid-area: query; }
+.desk-history .history-actions > :last-child { grid-area: reset; }
+.desk-history .history-fields :deep(.el-form-item__label) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.desk-history .history-fields :deep(.el-form-item__content) { min-width: 0; }
+.desk-history .history-day :deep(.el-date-editor) { height: auto; }
+.desk-history .history-summary { padding: 12px 20px; }
+.desk-history .history-hint { padding: 44px 12px; text-align: center; }
+.desk-history .receipt-notice { margin: 0 20px 12px; }
+.desk-history .el-pagination { margin: 0; }
+@container (max-width: 910px) {
+  .desk-history .history-fields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
+    grid-template-areas: "task keyword query" "result day reset";
+  }
+}
+@container (max-width: 760px) {
+  .desk-history header { padding: 12px 12px 0; gap: 4px 12px; }
+  .desk-history .history-summary { padding-inline: 12px; }
+  .desk-history .receipt-notice { margin-inline: 12px; }
+  .desk-history .history-fields { gap: 8px; }
+}
+@container (max-width: 440px) {
+  .desk-history .history-fields { gap: 6px; }
+  .desk-history .history-fields :deep(.el-select__wrapper) { padding-inline: 6px; gap: 4px; }
+  .desk-history .history-fields :deep(.el-input__wrapper) { padding-inline: 6px; }
+  .desk-history .history-day :deep(.el-input__prefix) { display: none; }
+  .desk-history .history-day :deep(.el-input__inner) { font-size: 13px; }
+  .desk-history .history-actions .el-button { padding-inline: 6px; }
 }
 </style>

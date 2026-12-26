@@ -24,6 +24,7 @@ from db.crud_listener import (
     create_listener_task,
     get_all_listener_tasks,
     get_listener_task,
+    listener_edit_version,
     parse_target_channels,
     update_listener_status,
     update_listener_task,
@@ -617,6 +618,7 @@ def handle_task_set(args):
         if not task:
             return "监听任务不存在。"
         payload = {field: parse_bool(value) if field == "enabled" else value}
+        payload["edit_version"] = listener_edit_version(task)
         update_listener_task(task_id, payload)
         reload_handlers()
         return f"监听任务已更新：#{task_id} {field}={value}"

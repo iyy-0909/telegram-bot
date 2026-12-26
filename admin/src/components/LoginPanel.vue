@@ -269,10 +269,10 @@ watch(mode, async (nextMode) => {
   box-sizing: border-box;
   width: min(440px, 100%);
   padding: 30px;
-  background: #fff;
-  border: 1px solid var(--border-color, #e5e7eb);
-  border-radius: 8px;
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+  font-family: var(--el-font-family);
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
 }
 
 .auth-header {

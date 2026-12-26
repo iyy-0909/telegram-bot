@@ -1,6 +1,8 @@
 import asyncio
 import ast
+import hashlib
 from collections import OrderedDict
+from contextvars import ContextVar
 from datetime import datetime
 
 from auth.runtime_access import get_owner_runtime_access
@@ -18,6 +20,7 @@ from db.crud_users import get_single_active_admin
 from db.crud_support import (
     add_support_message,
     as_bool,
+    business_hour,
     get_conversation_by_thread_id,
     get_conversation_detail,
     get_message_by_support_group_message_id,
@@ -33,7 +36,7 @@ from db.crud_support import (
     update_support_message_group_message_id,
     upsert_customer,
 )
-from utils.redaction import redact_sensitive_text
+from utils.redaction import is_masked_secret, redact_sensitive_text
 
 
 _polling_task = None
@@ -84,36 +87,26 @@ def friendly_media_error(description):
 
 def get_support_token_and_settings():
     settings = get_support_settings()
-    bot_id = (settings.get("support_bot_id") or "").strip()
-    raw_token = (settings.get("support_bot_token") or "").strip()
-
-    if bot_id:
-        try:
-            bot = get_bot(int(bot_id))
-        except Exception:
-            bot = None
-        if bot and bot.enabled and bot.token:
-            return bot.token, settings
-
-    if raw_token:
-        return raw_token, settings
-
-    return None, settings
+    return get_token_for_support_bot({
+        "bot_id": settings.get("support_bot_id"),
+        "bot_token": settings.get("support_bot_token"),
+    }), settings
 
 
 def get_token_for_support_bot(config):
     bot_id = config.get("bot_id")
-    raw_token = (config.get("bot_token") or "").strip()
-
-    if bot_id:
+    if bot_id not in (None, ""):
         try:
             bot = get_bot(int(bot_id))
         except Exception:
-            bot = None
-        if bot and bot.enabled and bot.token:
-            return bot.token
-
-    return raw_token or None
+            return None
+        owner = config.get("_owner_user_id") or current_tenant_user_id()
+        if not bot or not bot.enabled or (owner and bot.owner_user_id != owner):
+            return None
+        token = (bot.token or "").strip()
+    else:
+        token = (config.get("bot_token") or "").strip()
+    return token if token and not is_masked_secret(token) else None
 
 
 def support_bot_settings(config):
@@ -130,8 +123,8 @@ def support_bot_settings(config):
         "off_hours_message": config.get("off_hours_message") or "",
         "off_hours_is_html": bool(config.get("off_hours_is_html")),
         "business_hours_enabled": "1" if config.get("business_hours_enabled") else "0",
-        "business_start_hour": str(config.get("business_start_hour") or 9),
-        "business_end_hour": str(config.get("business_end_hour") or 22),
+        "business_start_hour": str(business_hour(config.get("business_start_hour"), 9)),
+        "business_end_hour": str(business_hour(config.get("business_end_hour"), 22)),
         "_support_bot_id": config.get("id"),
         "_owner_user_id": config.get("_owner_user_id"),
     }
@@ -229,6 +222,13 @@ def rewind_request_files(files):
             pass
 
 
+_polling_identity = ContextVar("support_polling_identity", default=None)
+
+
+class SupportIdentityChanged(RuntimeError):
+    pass
+
+
 async def request_post_with_retry(
     token,
     method,
@@ -240,6 +240,11 @@ async def request_post_with_retry(
     alert_context=None,
 ):
     for attempt in range(1, max_attempts + 1):
+        # Handlers can await media or rate limits after reading the update.
+        # Never reply or retry with an identity that has since been replaced.
+        identity = _polling_identity.get()
+        if identity and (method != "getUpdates" or attempt > 1) and not _current_poll_config(identity, token):
+            raise SupportIdentityChanged("客服机器人身份已变更，已取消旧身份的后续请求")
         try:
             return await asyncio.to_thread(request_post, token, method, data, files)
         except Exception as e:
@@ -629,8 +634,8 @@ def is_outside_business_hours(settings):
     if not as_bool(settings.get("business_hours_enabled")):
         return False
     try:
-        start_hour = int(settings.get("business_start_hour") or 9)
-        end_hour = int(settings.get("business_end_hour") or 22)
+        start_hour = business_hour(settings.get("business_start_hour"), 9)
+        end_hour = business_hour(settings.get("business_end_hour"), 22)
     except (TypeError, ValueError):
         return False
     hour = datetime.now().hour
@@ -1448,15 +1453,23 @@ async def support_polling_worker(config):
         logger.warning("客服机器人缺少所属用户，跳过轮询")
         return
     with tenant_scope(owner):
-        await _poll_owned_bot(config)
+        marker = _polling_identity.set(config.get("id"))
+        try:
+            await _poll_owned_bot(config)
+        finally:
+            _polling_identity.reset(marker)
+
+
+def _current_poll_config(support_bot_id, token):
+    current = get_support_bot_config(support_bot_id)
+    if not current or not current.get("polling_enabled") or current.get("status") == "disabled":
+        return None
+    return current if get_token_for_support_bot(current) == token else None
 
 
 async def _poll_owned_bot(config):
     global _last_polling_conflict_log_at
     support_bot_id = config.get("id")
-    offset_key = (current_tenant_user_id(), support_bot_id)
-    settings = support_bot_settings(config)
-    token = get_token_for_support_bot(config)
     logger.info(f"Support Bot polling worker started | support_bot_id={support_bot_id}")
 
     while True:
@@ -1490,7 +1503,6 @@ async def _poll_owned_bot(config):
                 )
                 return
 
-            settings = support_bot_settings(latest_config)
             token = get_token_for_support_bot(latest_config)
             if (
                 not token
@@ -1500,8 +1512,13 @@ async def _poll_owned_bot(config):
                 await asyncio.sleep(5)
                 continue
 
-            await ensure_polling_mode(token)
+            if token not in _deleted_webhook_tokens:
+                await ensure_polling_mode(token)
+                if not _current_poll_config(support_bot_id, token):
+                    continue
 
+            # Update IDs belong to the Telegram bot, not the editable support row.
+            offset_key = (current_tenant_user_id(), support_bot_id, hashlib.sha256(token.encode()).digest())
             data = {
                 "timeout": 30,
                 "allowed_updates": '["message"]',
@@ -1522,9 +1539,13 @@ async def _poll_owned_bot(config):
             )
             updates = result.get("result") or []
             for update in updates:
+                # Long polling can finish after the operator has switched identities.
+                current = _current_poll_config(support_bot_id, token)
+                if not current:
+                    break
                 _offsets[offset_key] = int(update.get("update_id", 0)) + 1
                 try:
-                    await handle_support_update(update, token=token, settings=settings)
+                    await handle_support_update(update, token=token, settings=support_bot_settings(current))
                 except Exception as e:
                     logger.exception(
                         f"Support Bot update handling failed | "
@@ -1536,6 +1557,8 @@ async def _poll_owned_bot(config):
                         context={"support_bot_id": support_bot_id},
                     )
 
+            if not _current_poll_config(support_bot_id, token):
+                continue
             update_support_bot_error(support_bot_id, "")
             await resolve_support_bot_alerts(
                 support_bot_id,

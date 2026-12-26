@@ -63,6 +63,7 @@
     <div v-if="activeMenu === 'home'">
       <RuntimeDashboard
         :dashboard="runtimeDashboard"
+        :health="hasFeature('dashboard') ? getDistributionHealth : null"
         :loading="pageLoading.runtime"
         :refresh="loadRuntimeDashboard"
         :error="dashboardError"
@@ -73,7 +74,7 @@
       </RuntimeDashboard>
     </div>
 
-    <TaskTypePicker v-if="availableTaskTabs.length" ref="taskPicker" :key="currentUser.id"
+    <TaskTypePicker v-if="pickerRequested && availableTaskTabs.length" ref="taskPicker" :key="currentUser.id"
       :tabs="availableTaskTabs" :create="createByType" />
     <TaskWorkspace v-if="isTaskPage" :tabs="availableTaskTabs" :active="activeMenu"
       :select="handleMenuChange">
@@ -88,8 +89,8 @@
         :tasks="listenerTasks"
         :loading="pageLoading.listenerTasks"
         :catchup-checking-id="catchupCheckingId"
-        :catchup-busy="catchupVisible || catchupCheckingId !== null"
-        :request-actions="{ 'add': () => createByType('rules'), 'edit': openEditListenerTaskDialog, 'delete': deleteListenerTaskHandler, 'start': startListenerTaskHandler, 'stop': stopListenerTaskHandler, 'catchup': checkListenerCatchupHandlerV2 }"
+        :catchup-busy="catchupBusy"
+        :request-actions="{ 'add': () => createByType('rules'), 'edit': openEditListenerTaskDialog, 'delete': deleteListenerTaskHandler, 'start': startListenerTaskHandler, 'stop': stopListenerTaskHandler, 'catchup': openCatchup }"
       />
       <ScheduledTasks v-if="activeMenu === 'scheduled-tasks'" ref="scheduledPage" :key="currentUser.id"
         :api="scheduledTasks" :can-clone="hasFeature('clone_tasks')"
@@ -180,6 +181,7 @@
       <BotBindingTable
         v-if="!hasFeature('channels')"
         :bindings="botBindings"
+        :loading="pageLoading.bots || pageLoading.botBindings"
         :bots="bots"
         :request-actions="{ add: openAddBotBindingDialog, edit: openEditBotBindingDialog,
           delete: deleteBotBindingHandler, toggle: saveBotBindingStatus }"
@@ -225,6 +227,7 @@
     />
 
     <AccountDialog
+      v-if="accountDialogVisible"
       :visible="accountDialogVisible"
       :form="currentAccount"
       :is-edit="isAccountEdit"
@@ -234,6 +237,7 @@
     />
 
     <AccountLoginDialog
+      v-if="accountLoginDialogVisible"
       :visible="accountLoginDialogVisible"
       :account="loginAccountTarget"
       @update:visible="accountLoginDialogVisible = $event"
@@ -241,6 +245,7 @@
     />
 
     <BotDialog
+      v-if="botDialogVisible"
       :visible="botDialogVisible"
       :form="currentBot"
       :is-edit="isBotEdit"
@@ -250,6 +255,7 @@
     />
 
     <BotBindingDialog
+      v-if="botBindingDialogVisible"
       :visible="botBindingDialogVisible"
       :form="currentBotBinding"
       :bots="bots"
@@ -266,39 +272,7 @@
       @update:visible="contentTemplateDialogVisible = $event"
       :request-actions="{ 'submit': submitContentTemplate }"
     />
-    <el-dialog
-      v-model="catchupVisible" title="一键补齐" width="min(520px, calc(100vw - 24px))"
-      :close-on-click-modal="false" :close-on-press-escape="!catchupSubmitting"
-      :show-close="!catchupSubmitting" destroy-on-close
-    >
-      <p>任务：{{ catchupPlan.task_name || '当前监听任务' }}</p>
-      <p>可补齐 {{ catchupPlan.catchup_count }} 条 · 已选 {{ catchupForm.limit || 0 }} 条</p>
-      <el-table :data="catchupSelection" max-height="162" size="small" border>
-        <el-table-column label="源消息" prop="source_message_id" width="76" />
-        <el-table-column label="待补目标">
-          <template #default="{ row }">
-            <div v-for="target in row.targets" :key="target" style="overflow-wrap: anywhere">
-              {{ target }}
-              <el-tag v-if="row.failed_targets?.includes(target)" size="small" type="warning">失败重试</el-tag>
-            </div>
-          </template>
-        </el-table-column>
-      </el-table>
-      <el-form ref="catchupFormRef" :model="catchupForm" label-position="top" :disabled="catchupSubmitting">
-        <el-form-item label="补齐条数" prop="limit" :rules="[{ required: true, type: 'integer', min: 1, max: catchupPlan.catchup_count, message: '请输入可补齐范围内的整数', trigger: 'change' }]">
-          <el-input-number v-model="catchupForm.limit" :min="1" :max="catchupPlan.catchup_count" :precision="0" controls-position="right" aria-label="补齐条数" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="内容间隔（秒）" prop="interval_seconds" :rules="[{ required: true, type: 'integer', min: 1, max: 86400, message: '请输入 1 至 86400 秒的整数', trigger: 'change' }]">
-          <el-input-number v-model="catchupForm.interval_seconds" :min="1" :max="86400" :precision="0" controls-position="right" aria-label="内容间隔（秒）" style="width: 100%" />
-        </el-form-item>
-      </el-form>
-      <el-alert type="info" :closable="false" show-icon title="首条直接进入队列；每条发送完成后，等待设定间隔再处理下一条。相册按一条内容计算，全局发送限流仍生效。" />
-      <el-alert v-if="catchupError" type="error" :closable="false" show-icon :title="catchupError" style="margin-top: 12px" />
-      <template #footer>
-        <request-button :disabled="catchupSubmitting" @click="catchupVisible = false">取消</request-button>
-        <request-button type="primary" :loading="catchupSubmitting" @click="submitListenerCatchup">加入队列</request-button>
-      </template>
-    </el-dialog>
+    <ListenerCatchupDialog v-if="activeMenu === 'rules'" ref="catchupDialog" :check="checkListenerCatchup" :enqueue="catchupLatestListenerMessage" />
 
     </MainLayout>
 
@@ -319,6 +293,7 @@
     />
 
     <AiPromptDialog
+      v-if="aiPromptDialogVisible"
       :load-presets="getAiPromptPresets"
       :visible="aiPromptDialogVisible"
       :prompt="currentAiPrompt"
@@ -331,34 +306,37 @@
 </template>
 
 <script setup>
+import { lazyView, prefetchEditor, prepareEditor, useLazyPage } from "../../frontend-shared/lazyView.mjs"
+import { providerId } from "../../frontend-shared/aiProviders.mjs"
 import { channelCache } from "../../frontend-shared/channelCache.mjs"
 import { normalizePromptMode } from "../../frontend-shared/aiContentTypes.mjs"
 import { ElMessage, ElMessageBox } from "element-plus"
 import { confirmAccountChange } from "../../frontend-shared/accountImpact.mjs"
 import { paidPreviews } from "../../frontend-shared/paidFeatures.mjs"
-import { preloadOptions, taskName, needsSubscriptionCheck, taskChannels as normalizeChannelList, normalizeChannelInput, findListenerChannelConflict } from "../../frontend-shared/taskSetup.mjs"
+import { normalizeJsonArrayString } from "../../frontend-shared/cloneKeywords.mjs"
+import { requireDeletedItem, requireSavedItem } from "../../frontend-shared/formResult.mjs"
+import { preloadOptions, taskName, listenerChanges, listenerDraftChanges, reviewListenerEdit, needsSubscriptionCheck, taskChannels as normalizeChannelList, normalizeChannelInput, findListenerChannelConflict } from "../../frontend-shared/taskSetup.mjs"
 import { Loading } from "@element-plus/icons-vue"
-import { computed, defineAsyncComponent, nextTick, ref, reactive, onMounted, onUnmounted } from "vue"
+import { computed, nextTick, provide, ref, reactive, onMounted, onUnmounted } from "vue"
 
 import MainLayout from "./layouts/MainLayout.vue"
-import StatusCards from "./components/StatusCards.vue"
-const ListenerTaskTable = defineAsyncComponent(() => import("./components/ListenerTaskTable.vue"))
+const ListenerTaskTable = lazyView(() => import("./components/ListenerTaskTable.vue"))
 const loadListenerDialog = () => import("./components/ListenerTaskDialog.vue")
-const ListenerTaskDialog = defineAsyncComponent(loadListenerDialog)
-import ScheduledTasks from "../../frontend-shared/ScheduledTasks.vue"
-import TaskTypePicker from "../../frontend-shared/TaskTypePicker.vue"
+const ListenerTaskDialog = lazyView(loadListenerDialog)
+const [TaskTypePicker, pickerReady] = useLazyPage(() => import("../../frontend-shared/TaskTypePicker.vue"))
+const pickerRequested = ref(false)
 import TaskWorkspace from "../../frontend-shared/TaskWorkspace.vue"
 import { normalizeTaskKey, taskTabs } from "../../frontend-shared/taskWorkspace.mjs"
 import { scheduledTasks } from "./api/scheduledTasks"
-const AiConfigWorkspace = defineAsyncComponent(() => import("./components/AiConfigWorkspace.vue"))
-import AiPromptDialog from "../../frontend-shared/AiPromptDialog.vue"
-const SystemSettingsWorkspace = defineAsyncComponent(() => import("./components/SystemSettingsWorkspace.vue"))
-const UserGuide = defineAsyncComponent(() => import("./components/UserGuide.vue"))
-import LoginPanel from "./components/LoginPanel.vue"
-const UserAccessManagement = defineAsyncComponent(() => import("./components/UserAccessManagement.vue"))
-const MyPlan = defineAsyncComponent(() => import("../../frontend-shared/MyPlan.vue"))
+const AiConfigWorkspace = lazyView(() => import("./components/AiConfigWorkspace.vue"))
+const AiPromptDialog = lazyView(() => import("../../frontend-shared/AiPromptDialog.vue"))
+const SystemSettingsWorkspace = lazyView(() => import("./components/SystemSettingsWorkspace.vue"))
+const UserGuide = lazyView(() => import("./components/UserGuide.vue"))
+const LoginPanel = lazyView(() => import("./components/LoginPanel.vue"))
+const UserAccessManagement = lazyView(() => import("./components/UserAccessManagement.vue"))
+const MyPlan = lazyView(() => import("../../frontend-shared/MyPlan.vue"))
 import { myPlan } from "./api/userAccess"
-const ContentTemplateDialog = defineAsyncComponent(() => import("./components/ContentTemplateDialog.vue"))
+const ContentTemplateDialog = lazyView(() => import("./components/ContentTemplateDialog.vue"))
 import { knownContentRuleTypes } from "./config/contentRuleSections"
 import {
   ACCESS_RESTRICTED_EVENT,
@@ -370,25 +348,25 @@ import {
   replaceAuthToken,
 } from "./authSession"
 
-const AccountTable = defineAsyncComponent(() => import("./components/AccountTable.vue"))
-import AccountDialog from "./components/AccountDialog.vue"
-import AccountLoginDialog from "./components/AccountLoginDialog.vue"
-const ControlAlertCenter = defineAsyncComponent(() => import("./components/ControlAlertCenter.vue"))
+const AccountTable = lazyView(() => import("./components/AccountTable.vue"))
+const AccountDialog = lazyView(() => import("./components/AccountDialog.vue"))
+const AccountLoginDialog = lazyView(() => import("./components/AccountLoginDialog.vue"))
+const ControlAlertCenter = lazyView(() => import("./components/ControlAlertCenter.vue"))
 
-const BotTable = defineAsyncComponent(() => import("./components/BotTable.vue"))
-import BotDialog from "./components/BotDialog.vue"
-import BotBindingTable from "./components/BotBindingTable.vue"
-import BotBindingDialog from "./components/BotBindingDialog.vue"
-const SupportPanel = defineAsyncComponent(() => import("./components/SupportPanel.vue"))
-const MyChannelTable = defineAsyncComponent(() => import("./components/MyChannelTable.vue"))
-const BulkReplacePanel = defineAsyncComponent(() => import("./components/BulkReplacePanel.vue"))
+const BotTable = lazyView(() => import("./components/BotTable.vue"))
+const BotDialog = lazyView(() => import("./components/BotDialog.vue"))
+const BotBindingTable = lazyView(() => import("./components/BotBindingTable.vue"))
+const BotBindingDialog = lazyView(() => import("./components/BotBindingDialog.vue"))
+const SupportPanel = lazyView(() => import("./components/SupportPanel.vue"))
+const MyChannelTable = lazyView(() => import("./components/MyChannelTable.vue"))
+const BulkReplacePanel = lazyView(() => import("./components/BulkReplacePanel.vue"))
 import RuntimeDashboard from "./components/RuntimeDashboard.vue"
 import OperationsInbox from "../../frontend-shared/OperationsInbox.vue"
 import { checkMyChannel, getChannelOptions } from "./api/myChannels"
 
-const CloneTaskTable = defineAsyncComponent(() => import("./components/CloneTaskTable.vue"))
+const CloneTaskTable = lazyView(() => import("./components/CloneTaskTable.vue"))
 const loadCloneDialog = () => import("./components/CloneTaskDialog.vue")
-const CloneTaskDialog = defineAsyncComponent(loadCloneDialog)
+const CloneTaskDialog = lazyView(loadCloneDialog)
 
 import {
   getCloneTasks,
@@ -464,7 +442,7 @@ import {
 } from "./api/contentTemplates"
 
 import {
-  getRuntimeDashboard, getOperations, checkTaskDelivery,
+  getRuntimeDashboard, getDistributionHealth, getOperations, checkTaskDelivery,
 } from "./api/runtime"
 
 import {
@@ -504,13 +482,15 @@ const sendSettings = ref({
   send_retry_count: 2,
   send_retry_delay: 5,
 })
-const aiSettings = ref({ providers: {}, default_provider: "grok" })
+const aiSettings = ref({ providers: {} })
+provide("aiSettings", aiSettings)
 const menuLoadError = ref("")
 const menuRetrying = ref(false)
 const pageLoading = reactive({
   listenerTasks: false,
   accounts: false,
   bots: false,
+  botBindings: false,
   cloneTasks: false,
   templates: false,
   aiSettings: false,
@@ -557,7 +537,7 @@ function clearSessionData() {
     send_retry_count: 2,
     send_retry_delay: 5,
   }
-  aiSettings.value = { providers: {}, default_provider: "grok" }
+  aiSettings.value = { providers: {} }
   menuLoadError.value = ""
   menuRetryOwner = null
   menuRetrying.value = false
@@ -572,6 +552,7 @@ function clearSessionData() {
   aiPromptDefaultingId.value = null
   templateTogglingId.value = null
 
+  catchupDialog.value?.reset?.()
   dialogVisible.value = false
   listenerTaskDialogVisible.value = false
   accountDialogVisible.value = false
@@ -654,9 +635,7 @@ const previewMenu = computed(() => activeMenu.value === "plan"
 const contentProcessingEnabled = computed(() => (
   currentUser.value?.role === "admin" || currentUser.value?.plan_tier === "paid"
 ))
-const defaultAiProvider = computed(() => (
-  aiSettings.value?.default_provider === "deepseek" ? "deepseek" : "grok"
-))
+const defaultAiProvider = computed(() => providerId(aiSettings.value?.default_provider))
 const availableBusinessMenus = computed(() => availableMenus.value.filter((menu) => !["guide", "user-access"].includes(menu)))
 const accessNotice = computed(() => {
   if (currentUser.value?.role === "admin") return ""
@@ -691,17 +670,34 @@ const scheduledPage = ref(null)
 const taskPicker = ref(null)
 const availableTaskTabs = computed(() => taskTabs(availableMenus.value))
 const isTaskPage = computed(() => availableTaskTabs.value.some(tab => tab.key === activeMenu.value))
+const [ScheduledTasks, scheduleReady] = useLazyPage(
+  () => import("../../frontend-shared/ScheduledTasks.vue"),
+  () => isTaskPage.value && activeMenu.value === "scheduled-tasks",
+)
+const [ListenerCatchupDialog, catchupReady] = useLazyPage(
+  () => import("../../frontend-shared/ListenerCatchupDialog.vue"),
+  () => isTaskPage.value && activeMenu.value === "rules",
+)
 
-function openTaskPicker(channel) {
-  taskPicker.value?.open(channel)
+let pickerSequence = 0
+async function openTaskPicker(channel, source) {
+  const generation = getAuthGeneration()
+  const request = ++pickerSequence
+  const menu = menuLoadSequence
+  pickerRequested.value = true
+  if (!await pickerReady() || !isAuthGenerationCurrent(generation) || request !== pickerSequence ||
+    menu !== menuLoadSequence || !availableTaskTabs.value.length || (source && !source.isCurrent())) return
+  taskPicker.value?.open?.(channel)
 }
 
 async function createByType(menu, channel) {
+  const generation = getAuthGeneration()
   if (!canOpenMenu(menu)) return
   if (activeMenu.value !== menu && !await handleMenuChange(menu)) return
   await nextTick()
   if (activeMenu.value !== menu || !canOpenMenu(menu)) return
   if (menu === "scheduled-tasks") {
+    if (!await scheduleReady() || !isAuthGenerationCurrent(generation)) return
     return scheduledPage.value?.createTask(channel?.id)
   }
   taskTable.value?.showList()
@@ -798,7 +794,7 @@ const currentListenerTask = reactive({
   selected_contact_template_group_id: null,
   album_wait_seconds: 3,
   ai_rewrite_enabled: false,
-  ai_rewrite_provider: "grok",
+  ai_rewrite_provider: defaultAiProvider.value,
   ai_rewrite_model: "",
   ai_rewrite_prompt: "",
   ai_prompt_template_id: null,
@@ -860,6 +856,7 @@ const currentCloneTask = reactive({
   bot_id: null,
   start_message_url: "",
   end_message_url: "",
+  clone_limit: 100,
   single_delay: 3,
   target_delay: 2,
   blocked_keywords: "[]",
@@ -888,7 +885,7 @@ const currentCloneTask = reactive({
   status: "idle",
   last_message_id: 0,
   ai_rewrite_enabled: false,
-  ai_rewrite_provider: "grok",
+  ai_rewrite_provider: defaultAiProvider.value,
   ai_rewrite_model: "",
   ai_rewrite_prompt: "",
   ai_prompt_template_id: null,
@@ -1012,11 +1009,15 @@ async function loadBots(optionsOnly = false) {
 
 
 async function loadBotBindings() {
-  const generation = getAuthGeneration()
-  const res = await getBotBindings()
-  if (!isAuthGenerationCurrent(generation)) return false
-  botBindings.value = res.data
-  return true
+  const load = beginPageLoad("botBindings")
+  try {
+    const res = await getBotBindings()
+    if (!isPageLoadCurrent(load)) return false
+    botBindings.value = res.data
+    return true
+  } finally {
+    finishPageLoad("botBindings", load)
+  }
 }
 
 
@@ -1069,7 +1070,7 @@ async function loadAiSettings() {
   try {
     const res = await getAiSettings()
     if (!isPageLoadCurrent(load)) return false
-    aiSettings.value = res.data || { providers: {}, default_provider: "grok" }
+    aiSettings.value = res.data || { providers: {} }
     return true
   } finally {
     finishPageLoad("aiSettings", load)
@@ -1138,7 +1139,7 @@ let menuLoadSequence = 0
 let taskOptions = null
 const initialChannels = ref(null)
 
-async function taskOptionsReady(menu, creating = false) {
+async function taskOptionsReady(menu) {
   const request = taskOptions
   if (!request || request.menu !== menu || activeMenu.value !== menu) return false
   // Only the editors use these choices. Share a load for the current menu visit.
@@ -1150,16 +1151,16 @@ async function taskOptionsReady(menu, creating = false) {
   }
   try {
     const channels = hasFeature("channels") ? preloadOptions(getChannelOptions) : null
-    const [ready, settings] = await Promise.all([
+    const [ready, settings, editorReady] = await Promise.all([
       request.loaded,
-      creating && contentProcessingEnabled.value ? loadAiSettings() : true,
-      menu === "rules" ? loadListenerDialog() : loadCloneDialog(),
+      contentProcessingEnabled.value ? loadAiSettings() : true,
+      prepareEditor(menu === "rules" ? loadListenerDialog : loadCloneDialog),
     ])
     if (!ready.every(Boolean)) {
       request.loaded = null
       return false
     }
-    if (!settings || request !== taskOptions || activeMenu.value !== menu || !isAuthGenerationCurrent(request.generation)) return false
+    if (!editorReady || !settings || request !== taskOptions || activeMenu.value !== menu || !isAuthGenerationCurrent(request.generation)) return false
     initialChannels.value = channels
     return true
   } catch (error) {
@@ -1187,7 +1188,11 @@ async function loadMenuData(menu, generation) {
   if (menu === "rules" || menu === "clone") {
     const listener = menu === "rules"
     taskOptions = { menu, generation, loaded: null }
-    await (listener ? loadListenerTasks() : loadCloneTasks())
+    const loaded = await (listener ? loadListenerTasks() : loadCloneTasks())
+    const tasks = listener ? listenerTasks : cloneTasks
+    if (loaded && isCurrent() && activeMenu.value === menu && tasks.value.length) {
+      prefetchEditor(listener ? loadListenerDialog : loadCloneDialog)
+    }
   }
 
   if (menu === "accounts") {
@@ -1210,6 +1215,15 @@ async function loadMenuData(menu, generation) {
 
   if (menu === "ai-settings") {
     await refreshAiConfig()
+  }
+  if (menu === "scheduled-tasks" && (hasFeature("clone_tasks") || hasFeature("ai_settings"))) {
+    try {
+      await loadAiSettings()
+    } catch (error) {
+      if (isCurrent() && !isCanceledAuthRequest(error)) {
+        ElMessage.warning("模型供应商加载失败，请刷新后再配置 AI。")
+      }
+    }
   }
 
   const statusError = await statusLoad
@@ -1396,7 +1410,11 @@ async function submitContentTemplate(formData) {
     }))
     .filter((item) => item.content.trim())
 
-  if (!items.length) {
+  if (!items.length && isContentTemplateEdit.value && currentContentTemplate.type === "filter") {
+    if (!await ElMessageBox.confirm("保存后本规则不再拦截任何关键词。确定清空吗？", "清空过滤关键词", {
+      type: "warning", confirmButtonText: "清空并保存", cancelButtonText: "继续编辑",
+    }).then(() => true, () => false)) return
+  } else if (!items.length) {
     ElMessage.error("至少需要填写一条规则内容")
     return
   }
@@ -1409,10 +1427,10 @@ async function submitContentTemplate(formData) {
   }
 
   if (isContentTemplateEdit.value) {
-    await updateContentTemplateRule(currentContentTemplate.id, payload)
+    requireSavedItem(await updateContentTemplateRule(currentContentTemplate.id, payload), currentContentTemplate.id, "模板规则")
     ElMessage.success("内容模板规则已保存")
   } else {
-    await createContentTemplateRule(payload)
+    requireSavedItem(await createContentTemplateRule(payload), null, "模板规则")
     ElMessage.success("内容模板规则已添加")
   }
 
@@ -1425,11 +1443,12 @@ async function toggleContentTemplateHandler(row, value) {
   const generation = getAuthGeneration()
   templateTogglingId.value = row.id
   try {
-    await updateContentTemplateRule(row.id, {
+    const result = await updateContentTemplateRule(row.id, {
       enabled: value,
     })
     if (!isAuthGenerationCurrent(generation)) return
 
+    requireSavedItem(result, row.id, "模板规则")
     ElMessage.success(value ? "配置已启用" : "配置已停用")
     await loadContentTemplates()
   } catch (error) {
@@ -1452,7 +1471,7 @@ async function deleteContentTemplateHandler(id) {
     },
   )
 
-  await deleteContentTemplateRule(id)
+  requireDeletedItem(await deleteContentTemplateRule(id), "模板规则")
   ElMessage.success("内容模板规则已删除")
   await loadContentTemplates()
 }
@@ -1520,7 +1539,7 @@ function defaultFilterTemplateGroupId() {
 
 
 async function openAddListenerTaskDialog(target) {
-  if (!await taskOptionsReady("rules", true)) return
+  if (!await taskOptionsReady("rules")) return
   const hasAccount = accounts.value.some((account) => account.enabled !== false)
   const hasBot = bots.value.some((bot) => bot.enabled !== false)
   if (!hasAccount || !hasBot) {
@@ -1536,8 +1555,13 @@ async function openAddListenerTaskDialog(target) {
 }
 
 
+let listenerEditBase
 async function openEditListenerTaskDialog(row) {
   if (!await taskOptionsReady("rules")) return
+  fillListenerEditor(row)
+}
+
+function fillListenerEditor(row) {
   Object.assign(currentListenerTask, {
     id: row.id,
     name: row.name || "",
@@ -1571,7 +1595,7 @@ async function openEditListenerTaskDialog(row) {
     selected_contact_template_group_id: normalizeTemplateId(row.selected_contact_template_group_id),
     album_wait_seconds: toPositiveNumber(row.album_wait_seconds, 3),
     ai_rewrite_enabled: row.ai_rewrite_enabled ?? false,
-    ai_rewrite_provider: row.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
+    ai_rewrite_provider: providerId(row.ai_rewrite_provider, defaultAiProvider.value),
     ai_rewrite_model: row.ai_rewrite_model || "",
     ai_rewrite_prompt: row.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(row.ai_prompt_template_id),
@@ -1581,6 +1605,11 @@ async function openEditListenerTaskDialog(row) {
     ai_rewrite_failure_mode: row.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
   })
 
+  listenerEditBase = JSON.parse(JSON.stringify({
+    ...listenerPayload(normalizeChannelInput(currentListenerTask.source_channel), normalizeChannelList(currentListenerTask.target_channels)),
+    bot_id: currentListenerTask.bot_id,
+    edit_version: row.edit_version,
+  }))
   isListenerTaskEdit.value = true
   listenerTaskDialogVisible.value = true
 }
@@ -1676,51 +1705,21 @@ async function confirmListenerSourceSubscription(accountId, sourceChannels) {
 }
 
 
-async function submitListenerTask(formData) {
-  Object.assign(currentListenerTask, formData)
-
-  const sourceChannels = normalizeChannelList(
-    currentListenerTask.source_channels?.length
-      ? currentListenerTask.source_channels
-      : currentListenerTask.source_channel,
-  )
-  const targetChannels = normalizeChannelList(currentListenerTask.target_channels)
-  const conflictingChannel = findListenerChannelConflict(sourceChannels, targetChannels)
-
-  if (!currentListenerTask.account_id) {
-    ElMessage.error("请选择监听账号，或先在账号管理中设置默认账号")
-    return
-  }
-  if (!sourceChannels.length) {
-    ElMessage.error("源频道不能为空")
-    return
-  }
-
-  if (!targetChannels.length) {
-    ElMessage.error("目标频道不能为空")
-    return
-  }
-
-  if (conflictingChannel) {
-    ElMessage.error(`监听任务的源频道不能同时作为目标频道：${conflictingChannel}`)
-    return
-  }
-
-  if (!validateListenerTaskJson()) return
-
-  const original = listenerTasks.value.find(item => item.id === currentListenerTask.id)
-  if (needsSubscriptionCheck(original, currentListenerTask.account_id, sourceChannels, currentListenerTask.enabled)
-    && !await confirmListenerSourceSubscription(currentListenerTask.account_id, sourceChannels)) return
-
-  const payload = {
-    name: taskName("listener", currentListenerTask.name, sourceChannels[0]),
-    source_channel: sourceChannels[0],
+function listenerPayload(source, targetChannels) {
+  const basic = {
+    name: taskName("listener", currentListenerTask.name, source),
+    source_channel: source,
     target_channels: JSON.stringify(targetChannels),
     account_id: Number(currentListenerTask.account_id),
     enabled: currentListenerTask.enabled,
     status: currentListenerTask.enabled ? "running" : "stopped",
-    blocked_keywords: currentListenerTask.blocked_keywords || "[]",
-    listen_required_keywords: currentListenerTask.listen_required_keywords || "[]",
+    album_wait_seconds: toPositiveNumber(currentListenerTask.album_wait_seconds, 3),
+  }
+  if (!contentProcessingEnabled.value) return basic
+  return {
+    ...basic,
+    blocked_keywords: normalizeJsonArrayString(currentListenerTask.blocked_keywords),
+    listen_required_keywords: normalizeJsonArrayString(currentListenerTask.listen_required_keywords),
     replace_words: currentListenerTask.replace_words || "{}",
     footer: "",
     remove_contact_lines: currentListenerTask.remove_contact_lines,
@@ -1758,9 +1757,8 @@ async function submitListenerTask(formData) {
     selected_contact_template_group_id: normalizeTemplateId(
       currentListenerTask.selected_contact_template_group_id,
     ),
-    album_wait_seconds: toPositiveNumber(currentListenerTask.album_wait_seconds, 3),
     ai_rewrite_enabled: Boolean(currentListenerTask.ai_rewrite_enabled),
-    ai_rewrite_provider: currentListenerTask.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
+    ai_rewrite_provider: providerId(currentListenerTask.ai_rewrite_provider),
     ai_rewrite_model: (currentListenerTask.ai_rewrite_model || "").trim(),
     ai_rewrite_prompt: currentListenerTask.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(currentListenerTask.ai_prompt_template_id),
@@ -1769,12 +1767,53 @@ async function submitListenerTask(formData) {
     ai_rewrite_ratio: toBoundedNumber(currentListenerTask.ai_rewrite_ratio, 70, 0, 100),
     ai_rewrite_failure_mode: currentListenerTask.ai_rewrite_failure_mode === "skip" ? "skip" : "fallback",
   }
+}
 
+
+async function submitListenerTask(formData) {
+  Object.assign(currentListenerTask, formData)
+
+  const sourceChannels = normalizeChannelList(
+    currentListenerTask.source_channels?.length
+      ? currentListenerTask.source_channels
+      : currentListenerTask.source_channel,
+  )
+  const targetChannels = normalizeChannelList(currentListenerTask.target_channels)
+  const conflictingChannel = findListenerChannelConflict(sourceChannels, targetChannels)
+
+  if (!currentListenerTask.account_id) {
+    ElMessage.error("请选择监听账号，或先在账号管理中设置默认账号")
+    return
+  }
+  if (!sourceChannels.length) {
+    ElMessage.error("源频道不能为空")
+    return
+  }
+
+  if (!targetChannels.length) {
+    ElMessage.error("目标频道不能为空")
+    return
+  }
+
+  if (conflictingChannel) {
+    ElMessage.error(`监听任务的源频道不能同时作为目标频道：${conflictingChannel}`)
+    return
+  }
+
+  if (!validateListenerTaskJson()) return
+
+  const original = isListenerTaskEdit.value ? listenerEditBase : null
+  if (needsSubscriptionCheck(original, currentListenerTask.account_id, sourceChannels, currentListenerTask.enabled)
+    && !await confirmListenerSourceSubscription(currentListenerTask.account_id, sourceChannels)) return
+
+  const payload = listenerPayload(sourceChannels[0], targetChannels)
   const editing = isListenerTaskEdit.value
   for (const [index, source] of sourceChannels.entries()) {
     try {
       const result = editing && index === 0
-        ? await updateListenerTask(currentListenerTask.id, { ...payload, bot_id: normalizeTemplateId(currentListenerTask.bot_id) })
+        ? await updateListenerTask(currentListenerTask.id, listenerChanges(listenerEditBase, {
+            ...payload, bot_id: normalizeTemplateId(currentListenerTask.bot_id),
+          }))
         : await createListenerTask({
             ...payload,
             name: sourceChannels.length > 1 && currentListenerTask.name
@@ -1782,7 +1821,7 @@ async function submitListenerTask(formData) {
               : taskName("listener", currentListenerTask.name, source),
             source_channel: source,
           })
-      if (!result.data?.id) throw new Error(result.data?.message || "服务器未确认保存")
+      if (!result.data?.id || result.data.ok === false) throw new Error(result.data?.message || "服务器未确认保存")
     } catch (error) {
       if (isCanceledAuthRequest(error)) return
       const reason = getApiErrorMessage(error, "提交异常")
@@ -1792,7 +1831,20 @@ async function submitListenerTask(formData) {
         Object.assign(currentListenerTask, { id: null, source_channel: source, source_channels: sourceChannels.slice(index) })
         ElMessage.warning(`已保存 ${index} 条，剩余 ${sourceChannels.length - index} 条未确认。请先核对 ${source}：${reason}`)
         await loadListenerTasks()
-      } else if (error.response?.status === 400) {
+      } else if (editing && error.response?.status === 409) {
+        const id = currentListenerTask.id
+        const edits = listenerDraftChanges(original, { ...payload, bot_id: normalizeTemplateId(currentListenerTask.bot_id) })
+        if ("source_channel" in edits || sourceChannels.length > 1) edits.source_channels = sourceChannels
+        try {
+          const latest = await reviewListenerEdit(id, ElMessageBox.confirm, getListenerTasks)
+          if (!latest || !listenerTaskDialogVisible.value || listenerEditBase !== original || currentListenerTask.id !== id) return
+          fillListenerEditor(latest)
+          Object.assign(currentListenerTask, edits)
+          ElMessage.warning("已载入最新启停状态，请核对后再保存")
+        } catch (e) {
+          if (!isCanceledAuthRequest(e)) ElMessage.error(getApiErrorMessage(e, "读取失败，修改内容已保留"))
+        }
+      } else if ([400, 409, 422].includes(error.response?.status)) {
         ElMessage.error(reason)
       } else {
         ElMessage.error(`${source} 未确认保存，请核对任务列表：${reason}`)
@@ -1853,138 +1905,19 @@ async function stopListenerTaskHandler(id) {
     return
   }
 
-  ElMessage.success("监听任务已停止")
+  if (res.data?.in_flight) ElMessage.warning(res.data.message || "已请求停止，仍有消息正在发送，请先核对回执")
+  else ElMessage.success("监听任务已停止")
   await loadListenerTasks()
 }
 
 
-async function checkListenerCatchupHandler(id) {
-  const res = await checkListenerCatchup(id)
-  const data = res.data || {}
-
-  if (data.consistent) {
-    ElMessage.success(data.message || "源频道和目标频道最新内容一致")
-  } else {
-    ElMessage.warning(data.message || "源频道和目标频道最新内容不一致")
-  }
-
-}
-
-
-async function checkListenerCatchupHandlerV2Legacy(id) {
-  try {
-    const { value } = await ElMessageBox.prompt(
-      "请输入需要补齐的内容条数。补齐会跳过去重逻辑，可能重复发送已发过的内容。",
-      "确认补齐",
-      {
-        type: "warning",
-        inputValue: "1",
-        inputPattern: /^[1-9]\d*$/,
-        inputErrorMessage: "请输入大于 0 的整数",
-        confirmButtonText: "开始补齐",
-        cancelButtonText: "取消",
-      },
-    )
-
-    const limit = Math.min(Math.max(Number(value || 1), 1), 100)
-    const catchupRes = await catchupLatestListenerMessage(id, {
-      force: true,
-      limit,
-    })
-    const catchupData = catchupRes.data || {}
-
-    if (catchupData.ok) {
-      ElMessage.success(catchupData.message || `已补齐发送 ${catchupData.sent_count || 0} 条`)
-    } else {
-      ElMessage.warning(catchupData.message || "补齐失败")
-    }
-  } catch (error) {
-    if (error !== "cancel" && error !== "close") {
-      ElMessage.error(
-        error?.response?.data?.message
-          || error?.message
-          || "补齐任务提交失败，请稍后重试",
-      )
-    }
-    return
-  }
-
-  await loadListenerTasks()
-}
-
-// 旧监听规则兼容
-// =========================
-
-const catchupVisible = ref(false)
-const catchupCheckingId = ref(null)
-const catchupSubmitting = ref(false)
-const catchupTaskId = ref(null)
-const catchupPlan = ref({ catchup_count: 1 })
-const catchupFormRef = ref(null)
-const catchupForm = reactive({ limit: 1, interval_seconds: 60 })
-const catchupError = ref("")
-const catchupSelection = computed(() => {
-  const { items, selection_order } = catchupPlan.value
-  const limit = catchupForm.limit
-  if (!items || !limit) return []
-  return selection_order === "latest" ? items.slice(-limit) : items.slice(0, limit)
-})
-
-async function checkListenerCatchupHandlerV2(id) {
-  if (catchupCheckingId.value !== null || catchupVisible.value) return
-  catchupCheckingId.value = id
-  try {
-    const res = await checkListenerCatchup(id)
-    const plan = res.data || {}
-    if (!plan.ok) throw new Error(plan.message || "补齐检测失败")
-    if (!plan.catchup_count) {
-      ElMessage.success(plan.message || "未检测到需要补齐的内容")
-      return
-    }
-    catchupTaskId.value = id
-    catchupPlan.value = plan
-    catchupForm.limit = plan.catchup_count
-    catchupForm.interval_seconds = 60
-    catchupError.value = ""
-    catchupVisible.value = true
-  } catch (error) {
-    ElMessage.error(error?.response?.data?.message || error?.message || "补齐检测失败，请重试")
-  } finally {
-    catchupCheckingId.value = null
-  }
-}
-
-async function submitListenerCatchup() {
-  if (catchupSubmitting.value) return
-  if (!await catchupFormRef.value?.validate().catch(() => false)) return
-  catchupSubmitting.value = true
-  catchupError.value = ""
-  try {
-    const res = await catchupLatestListenerMessage(catchupTaskId.value, {
-      background: true,
-      plan_id: catchupPlan.value.plan_id,
-      limit: catchupForm.limit,
-      interval_seconds: catchupForm.interval_seconds,
-    })
-    if (res.data?.plan) {
-      const plan = res.data.plan
-      if (!plan.catchup_count) {
-        catchupVisible.value = false
-        ElMessage.info(res.data.message)
-        return
-      }
-      catchupPlan.value = plan
-      catchupForm.limit = Math.min(catchupForm.limit, plan.catchup_count)
-    }
-    if (!res.data?.ok) throw new Error(res.data?.message || "补齐任务提交失败")
-    catchupVisible.value = false
-    ElMessage.success(`补齐任务已加入队列，内容间隔 ${catchupForm.interval_seconds} 秒`)
-  } catch (error) {
-    catchupError.value = error?.response?.data?.message || error?.message || "补齐任务提交失败，请重试"
-    return
-  } finally {
-    catchupSubmitting.value = false
-  }
+const catchupDialog = ref(null)
+const catchupCheckingId = computed(() => catchupDialog.value?.checkingId ?? null)
+const catchupBusy = computed(() => catchupDialog.value?.busy ?? false)
+async function openCatchup(id) {
+  const generation = getAuthGeneration()
+  if (!await catchupReady() || !isAuthGenerationCurrent(generation)) return
+  return catchupDialog.value?.open(id)
 }
 
 function resetCurrentRule() {
@@ -2509,6 +2442,7 @@ function resetCurrentCloneTask() {
     bot_id: null,
     start_message_url: "",
     end_message_url: "",
+    clone_limit: 100,
     single_delay: 3,
     target_delay: 2,
     blocked_keywords: "[]",
@@ -2550,7 +2484,7 @@ function resetCurrentCloneTask() {
 
 
 async function openAddCloneTaskDialog(target) {
-  if (!await taskOptionsReady("clone", true)) return
+  if (!await taskOptionsReady("clone")) return
   const hasAccount = accounts.value.some((account) => account.enabled !== false)
   const hasBot = bots.value.some((bot) => bot.enabled !== false)
   if (!hasAccount || !hasBot) {
@@ -2567,9 +2501,13 @@ async function openAddCloneTaskDialog(target) {
 
 
 let originalCloneDelayMinutes
+let originalCloneEnabled
+let originalCloneLimit
 async function openEditCloneTaskDialog(row) {
   if (!await taskOptionsReady("clone")) return
   originalCloneDelayMinutes = secondsToMinutes(row.single_delay, 1)
+  originalCloneEnabled = row.enabled ?? true
+  originalCloneLimit = row.clone_limit ?? 0
   Object.assign(currentCloneTask, {
     id: row.id,
     name: row.name || "",
@@ -2579,6 +2517,7 @@ async function openEditCloneTaskDialog(row) {
     bot_id: normalizeTemplateId(row.bot_id),
     start_message_url: row.start_message_url || "",
     end_message_url: row.end_message_url || "",
+    clone_limit: originalCloneLimit,
     single_delay: originalCloneDelayMinutes,
     target_delay: toPositiveNumber(row.target_delay, 2),
     blocked_keywords: row.blocked_keywords || "[]",
@@ -2607,7 +2546,7 @@ async function openEditCloneTaskDialog(row) {
     status: row.status || "idle",
     last_message_id: row.last_message_id || 0,
     ai_rewrite_enabled: row.ai_rewrite_enabled ?? false,
-    ai_rewrite_provider: row.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
+    ai_rewrite_provider: providerId(row.ai_rewrite_provider, defaultAiProvider.value),
     ai_rewrite_model: row.ai_rewrite_model || "",
     ai_rewrite_prompt: row.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(row.ai_prompt_template_id),
@@ -2635,54 +2574,6 @@ function validateCloneTaskJson() {
 }
 
 
-function parseTelegramMessageId(value) {
-  const text = (value || "").trim()
-
-  if (!text) {
-    return null
-  }
-
-  const match = text.match(/\/(\d+)(?:\?.*)?$/)
-
-  if (!match) {
-    return null
-  }
-
-  const messageId = Number(match[1])
-
-  if (!Number.isInteger(messageId) || messageId < 1) {
-    return null
-  }
-
-  return messageId
-}
-
-
-function validateCloneTaskMessageRange() {
-  const startUrl = (currentCloneTask.start_message_url || "").trim()
-  const endUrl = (currentCloneTask.end_message_url || "").trim()
-  const startId = parseTelegramMessageId(startUrl)
-  const endId = parseTelegramMessageId(endUrl)
-
-  if (startUrl && !startId) {
-    ElMessage.error("源频道开始内容链接格式不正确")
-    return false
-  }
-
-  if (endUrl && !endId) {
-    ElMessage.error("源频道结束内容链接格式不正确")
-    return false
-  }
-
-  if (startId && endId && startId > endId) {
-    ElMessage.error("开始内容链接的 message_id 不能大于结束内容链接")
-    return false
-  }
-
-  return true
-}
-
-
 async function submitCloneTask({ startAfterSave, ...formData }) {
   Object.assign(currentCloneTask, formData)
 
@@ -2695,7 +2586,6 @@ async function submitCloneTask({ startAfterSave, ...formData }) {
   }
 
   if (!validateCloneTaskJson()) return
-  if (!validateCloneTaskMessageRange()) return
 
   const payload = {
     name: taskName("clone", currentCloneTask.name, sourceChannel),
@@ -2704,6 +2594,7 @@ async function submitCloneTask({ startAfterSave, ...formData }) {
     account_id: normalizeTemplateId(currentCloneTask.account_id),
     start_message_url: (currentCloneTask.start_message_url || "").trim(),
     end_message_url: (currentCloneTask.end_message_url || "").trim(),
+    clone_limit: currentCloneTask.clone_limit,
     single_delay: minutesToSeconds(currentCloneTask.single_delay, 1),
     target_delay: toPositiveNumber(currentCloneTask.target_delay, 2),
     blocked_keywords: currentCloneTask.blocked_keywords || "[]",
@@ -2747,7 +2638,7 @@ async function submitCloneTask({ startAfterSave, ...formData }) {
       currentCloneTask.selected_contact_template_group_id,
     ),
     ai_rewrite_enabled: Boolean(currentCloneTask.ai_rewrite_enabled),
-    ai_rewrite_provider: currentCloneTask.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
+    ai_rewrite_provider: providerId(currentCloneTask.ai_rewrite_provider),
     ai_rewrite_model: (currentCloneTask.ai_rewrite_model || "").trim(),
     ai_rewrite_prompt: currentCloneTask.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(currentCloneTask.ai_prompt_template_id),
@@ -2760,17 +2651,29 @@ async function submitCloneTask({ startAfterSave, ...formData }) {
 
   if (isCloneTaskEdit.value) {
     payload.bot_id = normalizeTemplateId(currentCloneTask.bot_id)
+    if (currentCloneTask.enabled === originalCloneEnabled) delete payload.enabled
+    if (currentCloneTask.clone_limit === originalCloneLimit) delete payload.clone_limit
     // Preserve older second-based intervals if only other fields changed.
     if (currentCloneTask.single_delay === originalCloneDelayMinutes) delete payload.single_delay
-    const { data } = await updateCloneTask(currentCloneTask.id, payload)
-    if (!data?.id) return ElMessage.error(data?.message || "未确认保存，请核对多条克隆列表")
+    let data
+    try {
+      data = (await updateCloneTask(currentCloneTask.id, payload)).data
+    } catch (error) {
+      if (!isCanceledAuthRequest(error)) ElMessage.error(getApiErrorMessage(error, "未能保存，请核对来源后重试"))
+      return
+    }
+    if (!data?.id || data.ok === false) return ElMessage.error(data?.message || "未确认保存，请核对多条克隆列表")
     if (data.listener_sync?.ok === false) ElMessage.warning("已保存，监听未同步：" + data.listener_sync.message)
+    else if ((data.enabled ?? currentCloneTask.enabled) === false) ElMessage.success("已保存为停用任务，编辑启用后可启动")
+    else if (originalCloneEnabled === false && currentCloneTask.enabled) ElMessage.success("任务已启用，可在列表中启动")
     else ElMessage.success("多条克隆保存成功")
   } else {
     const { data } = await createCloneTask(payload)
-    if (!data?.id) return ElMessage.error(data?.message || "未确认创建，请核对多条克隆列表")
+    if (!data?.id || data.ok === false) return ElMessage.error(data?.message || "未确认创建，请核对多条克隆列表")
     cloneTaskDialogVisible.value = false
-    if (startAfterSave) {
+    if (data.enabled === false || payload.enabled === false) {
+      ElMessage.success("已保存为停用任务，编辑启用后可启动")
+    } else if (startAfterSave) {
       try {
         await startCloneTaskHandler(data.id)
       } catch (error) {
@@ -2816,43 +2719,29 @@ async function removeCloneTaskHandler(id) {
 }
 
 
-async function startCloneTaskHandler(id) {
-  try {
-    const res = await startCloneTask(id)
-
-    if (res.data && res.data.ok === false) {
-      ElMessage.error(res.data.message || "克隆开始失败")
-      await loadCloneTasks()
-      return
-    }
-
-    ElMessage.success("克隆已开始")
-    await loadCloneTasks()
-  } catch (e) {
-    throw e
-  }
+async function runCloneAction(action, id, success) {
+  const { data } = await action(id)
+  if (data?.ok === false) ElMessage.error(data.message || "操作失败，请核对任务状态")
+  else if (data?.in_flight) ElMessage.warning(data.message || "操作已受理，仍有消息正在发送，请先核对回执")
+  else ElMessage.success(success)
+  await loadCloneTasks()
+  if (data?.in_flight || action === stopCloneTask) scheduleCloneTaskRefresh()
 }
 
-
-async function pauseCloneTaskHandler(id) {
-  await pauseCloneTask(id)
-  ElMessage.success("克隆已暂停")
-  await loadCloneTasks()
+function startCloneTaskHandler(id) {
+  return runCloneAction(startCloneTask, id, "克隆已开始")
 }
 
-
-async function resumeCloneTaskHandler(id) {
-  await resumeCloneTask(id)
-  ElMessage.success("克隆已继续")
-  await loadCloneTasks()
+function pauseCloneTaskHandler(id) {
+  return runCloneAction(pauseCloneTask, id, "克隆已暂停")
 }
 
+function resumeCloneTaskHandler(id) {
+  return runCloneAction(resumeCloneTask, id, "克隆已继续")
+}
 
-async function handleStopCloneTask(id) {
-  await stopCloneTask(id)
-  ElMessage.success("已停止多条克隆")
-  await loadCloneTasks()
-  scheduleCloneTaskRefresh()
+function handleStopCloneTask(id) {
+  return runCloneAction(stopCloneTask, id, "已停止多条克隆")
 }
 
 
@@ -2883,12 +2772,13 @@ async function saveAiSettings(formData) {
   aiSettingsSaving.value = true
   try {
     const res = await updateAiSettings(formData)
-    if (!isAuthGenerationCurrent(generation)) return
-    aiSettings.value = res.data || aiSettings.value
+    if (!isAuthGenerationCurrent(generation)) return false
+    aiSettings.value = res.data
     ElMessage.success("AI 配置已保存")
+    return true
   } catch (error) {
-    if (isCanceledAuthRequest(error) || !isAuthGenerationCurrent(generation)) return
-    ElMessage.error(getApiErrorMessage(error, "AI 配置保存失败，请检查后重试"))
+    if (isCanceledAuthRequest(error) || !isAuthGenerationCurrent(generation)) return false
+    throw error
   } finally {
     if (isAuthGenerationCurrent(generation)) aiSettingsSaving.value = false
   }
@@ -2990,6 +2880,7 @@ function getApiErrorMessage(error, fallback) {
 const handleToggleCloneListener = async (row, value) => {
   try {
     const { data } = await updateCloneTask(row.id, { enable_listener: value })
+    if (data?.ok === false || !data?.id) throw new Error(data?.message || "切换实时监听失败")
     const sync = data.listener_sync
     if (!sync || !sync.ok) ElMessage.warning(sync?.message || "同步未完成，请核对任务状态")
     else if (!value) ElMessage.success("已关闭克隆后监听")
@@ -3002,7 +2893,7 @@ const handleToggleCloneListener = async (row, value) => {
     if (hasFeature("dashboard")) await loadStatus()
   } catch (e) {
     if (isCanceledAuthRequest(e)) return
-    ElMessage.error("切换实时监听失败")
+    ElMessage.error(getApiErrorMessage(e, "切换实时监听失败"))
     await loadCloneTasks()
   }
 }
@@ -3348,6 +3239,6 @@ body {
 .bot-page {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--desk-gap);
 }
 </style>

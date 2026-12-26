@@ -29,6 +29,7 @@ class InboxPushTest(unittest.TestCase):
             table.__table__.create(engine)
         sessions = sessionmaker(bind=engine)
         self.enterContext(patch.object(push, "SessionLocal", sessions))
+        self.enterContext(patch.object(push, "_recent_views", push._RecentViews()))
         self.enterContext(patch.dict(os.environ, WEB_PUSH_KEY_FILE=str(Path(tmp.name) / "vapid.pem")))
         push.signing_key.cache_clear()
         self.addCleanup(push.signing_key.cache_clear)
@@ -74,6 +75,39 @@ class InboxPushTest(unittest.TestCase):
             push.preference(other, 4, self.device, self.keys, change=True)
         self.assertTrue(push.preference(self.account, 1, self.device)["enabled"])
         self.assertFalse(push.preference(other, 4, self.device)["enabled"])
+
+    def test_seen_boundaries_are_per_dialog_per_subscription_and_per_account(self):
+        another = SimpleNamespace(id=11, owner_user_id=1, name="other")
+        for account, suffix in ((self.account, ""), (self.account, "2"), (another, "")):
+            push.preference(account, 1, self.device + suffix, self.keys, change=True)
+        for peer, mid in ((5, 6), (8, 12), (9, 8), (5, 4)):
+            push.mark_visible(self.account, 1, self.device, peer, mid)
+        with patch.object(push, "webpush") as send:
+            for peer, mid in ((5, 6), (8, 12), (9, 8)):
+                send.reset_mock()
+                push.notify_incoming(self.account, {"peer_id": peer, "id": mid})
+                send.assert_called_once()
+                self.assertEqual(send.call_args.kwargs["subscription_info"]["endpoint"], self.device + "2")
+            send.reset_mock()
+            push.notify_incoming(self.account, {"peer_id": 5, "id": 7})
+            self.assertEqual(send.call_count, 2)
+            send.reset_mock()
+            push.notify_incoming(another, self.message)
+            send.assert_called_once()
+
+    def test_recent_views_expire_and_do_not_leak_across_owners_or_sessions(self):
+        recent = push._RecentViews(capacity=2, ttl=10)
+        key = (1, 10, 1, "device", 5)
+        with patch.object(push, "monotonic", return_value=100):
+            recent.mark(key, 6)
+            recent.mark((1, 10, 1, "device", 6), 9)
+            self.assertTrue(recent.covers(key, 6))
+            self.assertFalse(recent.covers((2, 10, 1, "device", 5), 6))
+            self.assertFalse(recent.covers((1, 10, 2, "device", 5), 6))
+            recent.mark((1, 10, 1, "device", 7), 12)
+            self.assertFalse(recent.covers(key, 6))
+        with patch.object(push, "monotonic", return_value=110):
+            self.assertFalse(recent.covers((1, 10, 1, "device", 7), 12))
 
     def test_unknown_endpoint_and_expired_subscription(self):
         with self.assertRaises(ValueError):

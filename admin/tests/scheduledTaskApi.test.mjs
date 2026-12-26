@@ -16,10 +16,12 @@ test("scheduled tasks use the configured client and keep buttons when editing", 
     const path = base + "/api/scheduled-tasks"
     assert.deepEqual(await api.cloneOptions(), ["get", path + "/clone-options"])
     assert.deepEqual(await api.list(), ["get", path])
+    assert.deepEqual(await api.receipt("a".repeat(32)), ["post", path + "/receipt", { request_id: "a".repeat(32) }])
     assert.deepEqual(await api.create(payload), ["post", path, payload])
     assert.deepEqual(await api.update(7, payload), ["put", path + "/7", payload])
     for (const enabled of [false, true]) {
-      assert.deepEqual(await api.setEnabled(7, enabled), ["patch", path + "/7/enabled", { enabled }])
+      const revision = "c".repeat(64)
+      assert.deepEqual(await api.setEnabled(7, enabled, revision), ["patch", path + "/7/enabled", { enabled, revision }])
     }
     assert.deepEqual(await api.remove(7), ["delete", path + "/7"])
   }

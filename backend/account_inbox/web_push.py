@@ -5,9 +5,12 @@ import json
 import os
 import re
 import tempfile
+from collections import OrderedDict
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from urllib.parse import urlsplit
 
 import requests
@@ -15,11 +18,42 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from py_vapid import Vapid
 from pywebpush import WebPushException, webpush
+from sqlalchemy import case
 from sqlalchemy.dialects.sqlite import insert
 
 from bot.logger import logger
 from db.database import SessionLocal
 from db.models import InboxPushSubscription, UserSession
+
+
+class _RecentViews:
+    """Keep per-chat high-water marks while other chats replace the persistent pointer."""
+
+    def __init__(self, capacity=4096, ttl=30):
+        self._capacity, self._ttl = capacity, ttl
+        self._seen = OrderedDict()
+        self._lock = Lock()
+
+    def _expire(self, now):
+        while self._seen and next(iter(self._seen.values()))[0] <= now:
+            self._seen.popitem(last=False)
+
+    def mark(self, key, message_id):
+        with self._lock:
+            now = monotonic()
+            self._expire(now)
+            _, previous = self._seen.pop(key, (0, 0))
+            self._seen[key] = now + self._ttl, max(previous, message_id)
+            while len(self._seen) > self._capacity:
+                self._seen.popitem(last=False)
+
+    def covers(self, key, message_id):
+        with self._lock:
+            self._expire(monotonic())
+            return self._seen.get(key, (0, 0))[1] >= message_id
+
+
+_recent_views = _RecentViews()
 
 
 @lru_cache(maxsize=1)
@@ -85,8 +119,12 @@ def preference(account, session_id, endpoint, keys=None, *, change=False):
             values = dict(account_id=account.id, owner_user_id=account.owner_user_id, session_id=session_id,
                           endpoint_hash=endpoint_hash(endpoint), endpoint=endpoint,
                           p256dh=keys["p256dh"], auth=keys["auth"])
+            same_session = table.session_id == session_id
             result = db.execute(insert(table).values(**values).on_conflict_do_update(
-                index_elements=["account_id", "endpoint_hash"], set_=values,
+                index_elements=["account_id", "endpoint_hash"], set_={
+                    **values, "seen_peer_id": case((same_session, table.seen_peer_id), else_=0),
+                    "seen_message_id": case((same_session, table.seen_message_id), else_=0),
+                },
                 where=table.owner_user_id == account.owner_user_id))
             if not result.rowcount:
                 raise ValueError("浏览器订阅归属不符")
@@ -110,6 +148,9 @@ def notify_incoming(account, message):
         payload = json.dumps({"account": account.id, "peer": message["peer_id"],
                               "message": message["id"], "label": (account.name or "Telegram 账号")[:80]}, ensure_ascii=False)
         for device in devices:
+            key = (device.owner_user_id, device.account_id, device.session_id, device.endpoint_hash, message["peer_id"])
+            if _recent_views.covers(key, message["id"]):
+                continue
             try:
                 with PushTransport() as transport:
                     webpush(subscription_info={"endpoint": device.endpoint, "keys": {"p256dh": device.p256dh, "auth": device.auth}},
@@ -129,10 +170,18 @@ def notify_incoming(account, message):
 
 
 def mark_visible(account, session_id, endpoint, peer_id, message_id):
+    digest = endpoint_hash(endpoint)
+    key = account.owner_user_id, account.id, session_id, digest, peer_id
     with SessionLocal() as db:
-        db.query(InboxPushSubscription).filter_by(
+        table = InboxPushSubscription
+        newer = table.seen_message_id < message_id
+        # A lower message id in another dialog still needs a temporary marker.
+        matched = db.query(table).filter_by(
             owner_user_id=account.owner_user_id, account_id=account.id, session_id=session_id,
-            endpoint_hash=endpoint_hash(endpoint),
-        ).filter(InboxPushSubscription.seen_message_id < message_id).update(
-            {"seen_peer_id": peer_id, "seen_message_id": message_id}, synchronize_session=False)
+            endpoint_hash=digest,
+        ).update({"seen_peer_id": case((newer, peer_id), else_=table.seen_peer_id),
+                  "seen_message_id": case((newer, message_id), else_=table.seen_message_id)},
+                 synchronize_session=False)
         db.commit()
+        if matched:
+            _recent_views.mark(key, message_id)

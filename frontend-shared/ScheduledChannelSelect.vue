@@ -21,11 +21,9 @@
 
 <script setup>
 import ChannelSelect from "./ChannelSelect.vue"
+import { scheduleDestination as label } from "./scheduledSubmission.mjs"
 
 const model = defineModel({ type: Number, default: null })
 defineProps({ channels: { type: Array, required: true } })
 
-function label(channel) {
-  return [channel.title, channel.username || channel.chat_id, channel.bot_name].filter(Boolean).join(" / ")
-}
 </script>

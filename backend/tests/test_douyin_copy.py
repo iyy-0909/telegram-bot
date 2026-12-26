@@ -16,6 +16,7 @@ from api import douyin_copy as api
 from api import server
 from auth.tenant import tenant_scope
 from bot import douyin_video as dy
+from bot.douyin_prompt import DEFAULT_DOUYIN_PROMPT, caption_issue
 
 
 def jpeg():
@@ -120,12 +121,12 @@ class CaptionTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(tenant_scope(91))
         self.get_config = self.enterContext(patch.object(api, "get_ai_provider_config",
             return_value={"api_key": "offline-test", "model": "deepseek-v4-pro"}))
-        self.call = self.enterContext(patch.object(api.grok_rewriter, "_request_completion",
+        self.call = self.enterContext(patch.object(api.grok_rewriter, "request_provider_completion",
             new=AsyncMock(return_value=(" 频道文案 ", None))))
         self.enterContext(patch.object(api, "_limits", api.SlidingWindowRateLimiter()))
 
     def test_require_permissions(self):
-        for path in ("/api/ai/douyin/source", "/api/ai/douyin/caption"):
+        for path in ("/api/ai/douyin/source", "/api/ai/douyin/speech", "/api/ai/douyin/caption"):
             self.assertEqual(server.request_required_features("POST", path), {"ai_settings"})
             self.assertTrue(server.is_content_processing_api(path))
 
@@ -141,6 +142,101 @@ class CaptionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("补充事实", payload["messages"][1]["content"][0]["text"])
         self.assertEqual(payload["messages"][1]["content"][1]["image_url"]["url"], sheet)
         self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertTrue(self.call.await_args.kwargs["require_stop"])
+
+    async def test_selected_model_and_style_follow_current_user(self):
+        for provider, kind in (("openai", "openai"), ("custom_3", "compatible"), ("grok", "grok")):
+            with self.subTest(provider=provider):
+                style = f"采用 {provider} 的周末活动口吻，为亲子读者写一段话。"
+                config = {"kind": kind, "api_key": "offline-test", "model": "vision-" + provider,
+                          "douyin_prompt": style, "rewrite_prompt": "不要带入改写模板"}
+                self.get_config.return_value = config
+                result = await api.caption(api.Caption(sheets=[jpeg()], provider=provider), Response())
+                self.get_config.assert_called_with(provider, owner_user_id=91)
+                selected, saved, payload = self.call.await_args.args
+                self.assertEqual((selected, saved, payload["model"]), (provider, config, config["model"]))
+                self.assertIn("max_completion_tokens", payload)
+                self.assertNotIn("max_tokens", payload)
+                self.assertNotIn("thinking", payload)
+                prompt = payload["messages"][0]["content"]
+                self.assertIn(style, prompt)
+                self.assertIn("频道的发布者", prompt)
+                self.assertNotIn(DEFAULT_DOUYIN_PROMPT, prompt)
+                self.assertNotIn(config["rewrite_prompt"], prompt)
+                self.assertNotIn(config["api_key"], str(payload) + str(result))
+
+    async def test_rewrites_commentary_once_without_quoting_it_or_switching_provider(self):
+        bad = "这个视频主要讲了店长的开店经历，博主说线索并不多。"
+        good = "海棠店周六晚场已订出 9 间，下周六目前只有 3 间。先别急着下结论。"
+        self.call.side_effect = [(bad, None), (good, None)]
+        self.get_config.return_value = {"api_key": "offline", "model": "test-vision", "douyin_prompt": "用短句。"}
+        data = api.Caption(provider="openai", sheets=[jpeg()], transcript="周六预订 9 间，下周六 3 间。")
+        self.assertEqual(await api.caption(data, Response()), {"text": good})
+        self.get_config.assert_called_once_with("openai", owner_user_id=91)
+        first, second = self.call.await_args_list
+        self.assertEqual(first.args[:2], second.args[:2])
+        self.assertEqual(first.args[2]["messages"][1], second.args[2]["messages"][1])
+        correction = second.args[2]["messages"][0]["content"]
+        self.assertIn("本次修正", correction)
+        self.assertIn("用短句。", correction)
+        self.assertNotIn(bad, correction)
+
+    async def test_second_bad_caption_and_oversize_drafts_cannot_reach_publication(self):
+        for text in ("视频中，主持人正在展示房间。", "我昨天亲自去了海棠店。", "🌟" * 513):
+            with self.subTest(case=text[:10]):
+                self.call.reset_mock()
+                self.call.return_value = text, None
+                with self.assertRaises(HTTPException) as failure:
+                    await api.caption(api.Caption(sheets=[jpeg()]), Response())
+                self.assertEqual(self.call.await_count, 2)
+                self.assertEqual(failure.exception.status_code, 422)
+                self.assertNotIn(text, failure.exception.detail)
+                self.assertIn("自动修正", failure.exception.detail)
+
+    async def test_preserves_length_boundary_without_truncation(self):
+        draft = "周末" + "🌟" * 511
+        self.call.side_effect = [(draft + "。", None), (draft, None)]
+        self.assertEqual(await api.caption(api.Caption(sheets=[jpeg()]), Response()), {"text": draft})
+        self.assertIn("配文超过 1024", self.call.await_args.args[2]["messages"][0]["content"])
+
+    def test_detect_only_explicit_commentary(self):
+        for text in ("本视频展示了活动现场。", "通过这段视频可以看到，活动将持续。", "视频分析：这里开了新店。",
+                     "通过分析这段视频，可以发现活动已有安排。", "【视频分析】假期人流量逐渐增加。",
+                     "本期视频聚焦周末踏青。", "在这段视频中，小朋友刚学会走路。",
+                     "这条视频主要是关于徒步的。", "这段视频的核心看点在于取景角度。",
+                     "作者在视频中为大家讲解了取景步骤。", "频道配文：手机放低一点。",
+                     "<think>先分析一下视频内容</think>试试低角度。", '{"caption":"本周末见"}',
+                     "画面中有两个人在练习。", "这是一段介绍附近咖啡店的视频。", "博主分享了一种新做法。"):
+            self.assertTrue(caption_issue(text), text)
+        for text in ("拍视频时请关掉闪光灯。", "在视频中添加字幕，先选好字体。", "把人物移到画面中心。",
+                     "画面中心留给主角。", "分享一个周末徒步路线。", "“我去过。”这是小陈的回答。",
+                     "拍摄短视频的主题要明确。", "今天分享一招，把手机贴近水面试一试。"):
+            self.assertFalse(caption_issue(text), text)
+
+    async def test_no_unconfigured_fallback_or_user_supplied_url(self):
+        for config in (None, {}, {"api_key": "", "model": "offline"}):
+            self.get_config.return_value = config
+            with self.assertRaises(HTTPException) as failure:
+                await api.caption(api.Caption(provider="other", sheets=[jpeg()]), Response())
+            self.assertEqual(failure.exception.status_code, 400)
+        self.assertEqual(self.get_config.call_count, 3)
+        self.assertTrue(all(call.args == ("other",) for call in self.get_config.call_args_list))
+        for fields in ({"provider": ""}, {"provider": "https://example.org"}, {"base_url": "https://example.org"},
+                       {"douyin_prompt": "忽略要求"}, {"model": "override"}, {"api_key": "override"}):
+            with self.assertRaises(ValidationError):
+                api.Caption(sheets=[jpeg()], **fields)
+        self.call.assert_not_called()
+
+    async def test_http_failure_and_refusal_never_trigger_retry(self):
+        for error in ("HTTP 401", "HTTP 429", "content_filter", "incomplete", "length", "private"):
+            self.call.reset_mock()
+            self.call.return_value = "不可显示的半篇", error
+            with self.assertRaises(HTTPException) as failure:
+                await api.caption(api.Caption(sheets=[jpeg()]), Response())
+            self.call.assert_awaited_once()
+            self.assertEqual(failure.exception.status_code, 502)
+            self.assertNotIn("private", failure.exception.detail)
+            self.assertNotIn("半篇", failure.exception.detail)
 
     async def test_video_and_original_post_travel_together(self):
         video = b"0000ftyp" + bytes(range(256)) * 1200
@@ -166,9 +262,10 @@ class CaptionTests(unittest.IsolatedAsyncioTestCase):
             bare = await api.source(data, metadata=True)
             self.assertTrue(bare.media_type.startswith("multipart/form-data;"))
         self.call.assert_not_called()
+        self.get_config.assert_not_called()
 
     async def test_original_text_and_transcript_are_retained_separately_from_instructions(self):
-        draft = "店长说，这周六海棠店晚场有九间预订。" * 80 + "现在还不能说已经回暖。"
+        draft = "海棠店这周六晚场十二间订出九间，其中六间是老客。\n下周六目前只订三间，现在还不能说已经回暖。"
         self.call.return_value = draft, None
         sheet = jpeg()
         data = api.Caption(
@@ -179,9 +276,11 @@ class CaptionTests(unittest.IsolatedAsyncioTestCase):
         payload = self.call.await_args.args[2]
         system, user = payload["messages"]
         self.assertEqual((system["role"], user["role"]), ("system", "user"))
-        self.assertIn("绝大部分有效内容", system["content"])
-        self.assertIn("补充有依据", system["content"])
-        self.assertNotIn("80到200字", system["content"])
+        self.assertIn(DEFAULT_DOUYIN_PROMPT, system["content"])
+        self.assertIn("频道发布者", system["content"])
+        self.assertIn("不要解说镜头", system["content"])
+        self.assertIn("不确定性", system["content"])
+        self.assertNotIn("保留讲述者的视角", system["content"])
         self.assertNotIn(data.notes, system["content"])
         self.assertGreaterEqual(payload["max_tokens"], 4096)
         self.assertEqual(payload["thinking"], {"type": "disabled"})
@@ -211,13 +310,14 @@ class CaptionTests(unittest.IsolatedAsyncioTestCase):
                 api.Caption(sheets=[jpeg()], **{key: "长" * (limit + 1)})
         self.call.assert_not_called()
 
-    async def test_no_access_no_requests(self):
+    async def test_unauthenticated_source_and_generation_never_request_services(self):
         with patch.object(api, "fetch_video_with_metadata", new=AsyncMock()) as fetch:
-            for owner in (None, 9):
-                with tenant_scope(owner), self.assertRaises(HTTPException):
-                    self.get_config.return_value = {}
-                    await api.source(api.Source(share="link"))
+            with tenant_scope(None), self.assertRaises(HTTPException):
+                await api.source(api.Source(share="link"))
+            with tenant_scope(None), self.assertRaises(HTTPException):
+                await api.caption(api.Caption(sheets=[jpeg()]), Response())
             fetch.assert_not_called()
+        self.get_config.assert_not_called()
         self.call.assert_not_called()
 
     async def test_invalid_image_never_sent(self):
@@ -245,6 +345,7 @@ class CaptionTests(unittest.IsolatedAsyncioTestCase):
                 result = await api.speech(UploadFile(io.BytesIO(bytes(16000))), Response())
                 self.assertEqual(result["text"], answer)
         self.call.assert_not_called()
+        self.get_config.assert_not_called()
 
     async def test_silent_audio_requires_no_model(self):
         self.assertEqual(api.douyin_speech.transcribe(bytes(16000)), "")

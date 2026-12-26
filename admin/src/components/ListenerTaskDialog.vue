@@ -67,6 +67,7 @@
           </div>
         </div>
       </TaskDeliveryFields>
+      <div v-if="isEdit" class="field-help">运行中或已有历史记录的任务如需更换源频道，请另建任务。</div>
 
       <el-alert
         v-if="!contentProcessingEnabled"
@@ -191,22 +192,8 @@
 
       <section v-if="contentProcessingEnabled" class="form-section">
         <div class="section-title">AI 改写</div>
-        <div class="switch-row"><span>启用 AI 改写</span><el-switch v-model="localForm.ai_rewrite_enabled" /></div>
-        <template v-if="localForm.ai_rewrite_enabled">
-          <div class="field-help">先完成本地清洗再调用所选模型；密钥未配置或请求失败时可回退原文。</div>
-          <div class="form-grid two ai-grid">
-            <el-form-item label="模型供应商"><el-select v-model="localForm.ai_rewrite_provider"><el-option label="Grok（xAI）" value="grok" /><el-option label="DeepSeek" value="deepseek" /></el-select></el-form-item>
-            <el-form-item label="模型名称（可选）"><el-input v-model="localForm.ai_rewrite_model" :placeholder="localForm.ai_rewrite_provider === 'deepseek' ? '默认 deepseek-v4-flash' : '默认 grok-4.3'" /></el-form-item>
-            <el-form-item label="最大输出字数"><el-input-number v-model="localForm.ai_rewrite_max_chars" :min="100" :max="4000" /></el-form-item>
-            <el-form-item label="调用失败时"><el-select v-model="localForm.ai_rewrite_failure_mode"><el-option label="发送清洗后的原文" value="fallback" /><el-option label="跳过本条内容" value="skip" /></el-select></el-form-item>
-          </div>
-          <el-form-item v-if="!usesAdaptiveGrok(localForm.ai_rewrite_provider, localForm.ai_prompt_mode)" label="改写比例">
-            <AiRewriteRatioField v-model="localForm.ai_rewrite_ratio" :provider="localForm.ai_rewrite_provider" />
-          </el-form-item>
-          <el-form-item label="改写提示词">
-            <AiPromptSelect :provider="localForm.ai_rewrite_provider" v-model="localForm.ai_prompt_template_id" v-model:mode="localForm.ai_prompt_mode" v-model:legacy="localForm.ai_rewrite_prompt" :prompts="aiPrompts" />
-          </el-form-item>
-        </template>
+        <div class="switch-row"><span>启用 AI 改写</span><el-switch v-model="localForm.ai_rewrite_enabled" aria-label="启用 AI 改写" /></div>
+        <AiTaskFields v-if="localForm.ai_rewrite_enabled" :form="localForm" :prompts="aiPrompts" />
       </section>
 
       <section v-if="contentProcessingEnabled" class="form-section">
@@ -234,9 +221,10 @@
 </template>
 
 <script setup>
+import { providerId } from "../../../frontend-shared/aiProviders.mjs"
 import { watermarkError } from "../../../frontend-shared/videoWatermark.mjs"
 import VideoWatermark from "../../../frontend-shared/VideoWatermark.vue"
-import { normalizePromptMode, usesAdaptiveGrok } from "../../../frontend-shared/aiContentTypes.mjs"
+import { normalizePromptMode } from "../../../frontend-shared/aiContentTypes.mjs"
 import { useRequestEmit } from '../../../frontend-shared/requestActions.mjs'
 
 import { computed, reactive, ref, watch } from "vue"
@@ -244,8 +232,7 @@ import { ElMessage } from "element-plus"
 import { Plus } from "@element-plus/icons-vue"
 import TaskDeliveryFields from "./TaskDeliveryFields.vue"
 import { taskChannels, uniqueChannels } from "../../../frontend-shared/taskSetup.mjs"
-import AiPromptSelect from "../../../frontend-shared/AiPromptSelect.vue"
-import AiRewriteRatioField from "../../../frontend-shared/AiRewriteRatioField.vue"
+import AiTaskFields from "../../../frontend-shared/AiTaskFields.vue"
 import ReplaceRulesEditor from "../../../frontend-shared/ReplaceRulesEditor.vue"
 import TemplateRulePanel from "../../../frontend-shared/TemplateRulePanel.vue"
 
@@ -379,7 +366,7 @@ watch(
       filter_chat_screenshot: val.filter_chat_screenshot ?? false,
       video_watermark: val.video_watermark ?? null,
       ai_rewrite_enabled: val.ai_rewrite_enabled ?? false,
-      ai_rewrite_provider: val.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
+      ai_rewrite_provider: providerId(val.ai_rewrite_provider),
       ai_rewrite_model: val.ai_rewrite_model || "",
       ai_rewrite_prompt: val.ai_rewrite_prompt || "",
       ai_prompt_template_id: normalizeTemplateId(val.ai_prompt_template_id),
@@ -424,7 +411,7 @@ function applyCopyTask(taskId) {
     selected_filter_template_group_id: normalizeTemplateId(task.selected_filter_template_group_id),
     album_wait_seconds: toPositiveNumber(task.album_wait_seconds, 3),
     ai_rewrite_enabled: task.ai_rewrite_enabled ?? false,
-    ai_rewrite_provider: task.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
+    ai_rewrite_provider: providerId(task.ai_rewrite_provider),
     ai_rewrite_model: task.ai_rewrite_model || "",
     ai_rewrite_prompt: task.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(task.ai_prompt_template_id),
@@ -480,7 +467,7 @@ function submit() {
     filter_chat_screenshot: localForm.filter_chat_screenshot,
     video_watermark: localForm.video_watermark,
     ai_rewrite_enabled: Boolean(localForm.ai_rewrite_enabled),
-    ai_rewrite_provider: localForm.ai_rewrite_provider === "deepseek" ? "deepseek" : "grok",
+    ai_rewrite_provider: providerId(localForm.ai_rewrite_provider),
     ai_rewrite_model: (localForm.ai_rewrite_model || "").trim(),
     ai_rewrite_prompt: localForm.ai_rewrite_prompt || "",
     ai_prompt_template_id: normalizeTemplateId(localForm.ai_prompt_template_id),
@@ -710,7 +697,6 @@ function updateTemplateField({ key, value }) {
   color: #303133;
 }
 
-.ai-grid { margin-top: 10px; }
 
 :global(.task-dialog) {
   max-width: calc(100vw - 32px);

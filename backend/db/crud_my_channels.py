@@ -279,6 +279,8 @@ def update_my_channel(channel_id, data):
 
         channel.updated_at = datetime.utcnow()
         if identity != (channel.chat_id, channel.username):
+            # A check on the old peer cannot verify this new username/id pair.
+            channel.last_check_at = None
             reconcile_owner_tasks(db, channel.owner_user_id)
         db.commit()
         db.refresh(channel)

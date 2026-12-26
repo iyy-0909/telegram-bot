@@ -3,7 +3,7 @@
     <div class="common-rules-header">
       <div>
         <h2 id="common-rules-title">通用改写规则</h2>
-        <p>固定提示词和分类模板使用这里的规则。Grok 自动判断力度时使用独立提示词，仅沿用这里的原词保护清单。</p>
+        <p>固定提示词和分类模板使用这里的规则。选「跟随供应商提示词」时，仅沿用这里的原词保护清单。</p>
       </div>
       <request-button :loading="loading" :disabled="!loaded || forbidden" @click="openEditor">编辑通用规则</request-button>
     </div>
@@ -27,7 +27,7 @@
       :close-on-press-escape="!saving"
       :show-close="!saving"
     >
-      <p class="common-rules-help">Grok 自动模式仅使用以“原词保护：”开头的清单，多个词用 | 分隔。</p>
+      <p class="common-rules-help">跟随供应商提示词时，仅使用以“原词保护：”开头的清单，多个词用 | 分隔。</p>
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" :disabled="saving" @submit.prevent="saveRules">
         <el-form-item label="通用规则内容" prop="content">
           <el-input v-model="form.content" type="textarea" :rows="14" maxlength="20000" show-word-limit placeholder="填写保留、事实和排版规则" />

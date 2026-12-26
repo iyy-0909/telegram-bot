@@ -77,6 +77,11 @@ def as_bool(value):
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def business_hour(value, default):
+    # The legacy settings table stores strings, SupportBot stores integers.
+    return default if value is None or value == "" else int(value)
+
+
 def normalize_welcome_text_type(value):
     return "html" if str(value or "").strip().lower() == "html" else "plain"
 
@@ -111,6 +116,7 @@ def _validated_welcome_media_ref(value, owner_user_id):
 
 def set_support_setting(key, value, remark="", owner_user_id=None):
     owner_user_id = _support_owner_id(owner_user_id)
+    stored = "" if value is None else str(value)
     db = SessionLocal()
     try:
         setting = _owned_query(
@@ -122,13 +128,13 @@ def set_support_setting(key, value, remark="", owner_user_id=None):
             setting = SupportSetting(
                 owner_user_id=owner_user_id,
                 key=key,
-                value=str(value or ""),
+                value=stored,
                 remark=remark,
                 updated_at=now(),
             )
             db.add(setting)
         else:
-            setting.value = str(value or "")
+            setting.value = stored
             setting.updated_at = now()
             if remark:
                 setting.remark = remark
@@ -197,7 +203,9 @@ def ensure_support_defaults(owner_user_id=None):
 
 
 def support_bot_to_dict(bot, include_secret=False, include_internal=False):
-    bot_token = bot.bot_token or ""
+    # Some legacy rows carry both identities. Never expose a dormant token as usable.
+    bot_token = "" if bot.bot_id is not None else bot.bot_token or ""
+    bot_available = bool(bot_token) and not is_masked_secret(bot_token)
     bot_name = ""
     bot_username = ""
     bot_link = ""
@@ -205,8 +213,11 @@ def support_bot_to_dict(bot, include_secret=False, include_internal=False):
     if bot.bot_id:
         db = SessionLocal()
         try:
-            bot_account = db.query(BotAccount).filter(BotAccount.id == bot.bot_id).first()
+            bot_account = db.query(BotAccount).filter_by(
+                id=bot.bot_id, owner_user_id=bot.owner_user_id,
+            ).first()
             if bot_account:
+                bot_available = bool(bot_account.enabled and (bot_account.token or "").strip())
                 bot_name = bot_account.name or ""
                 bot_username = bot_account.username or ""
                 bot_link = bot_account.bot_link or ""
@@ -218,6 +229,7 @@ def support_bot_to_dict(bot, include_secret=False, include_internal=False):
         "name": bot.name or "",
         "bot_id": bot.bot_id,
         "bot_name": bot_name,
+        "bot_available": bot_available,
         "bot_username": normalize_bot_username(bot_username, bot_link),
         "bot_link": bot_link,
         "bot_token": bot_token if include_secret else mask_secret(bot_token),
@@ -232,8 +244,8 @@ def support_bot_to_dict(bot, include_secret=False, include_internal=False):
         "off_hours_message": bot.off_hours_message or "",
         "off_hours_is_html": bool(getattr(bot, "off_hours_is_html", False)),
         "business_hours_enabled": bool(bot.business_hours_enabled),
-        "business_start_hour": bot.business_start_hour or 9,
-        "business_end_hour": bot.business_end_hour or 22,
+        "business_start_hour": business_hour(bot.business_start_hour, 9),
+        "business_end_hour": business_hour(bot.business_end_hour, 22),
         "backend_base_url": bot.backend_base_url or "",
         "status": bot.status or "enabled",
         "last_error": redact_sensitive_text(bot.last_error),
@@ -280,7 +292,7 @@ def legacy_settings_to_support_bot_data(owner_user_id=None):
     return {
         "name": "默认客服 Bot",
         "bot_id": int(settings["support_bot_id"]) if str(settings.get("support_bot_id") or "").isdigit() else None,
-        "bot_token": settings.get("support_bot_token") or "",
+        "bot_token": "" if str(settings.get("support_bot_id") or "").isdigit() else settings.get("support_bot_token") or "",
         "support_group_chat_id": settings.get("support_group_chat_id") or "",
         "polling_enabled": as_bool(settings.get("support_polling_enabled")),
         "welcome_message": settings.get("welcome_message") or "",
@@ -289,8 +301,8 @@ def legacy_settings_to_support_bot_data(owner_user_id=None):
         "welcome_media_file_id": "",
         "off_hours_message": settings.get("off_hours_message") or "",
         "business_hours_enabled": as_bool(settings.get("business_hours_enabled")),
-        "business_start_hour": int(settings.get("business_start_hour") or 9),
-        "business_end_hour": int(settings.get("business_end_hour") or 22),
+        "business_start_hour": business_hour(settings.get("business_start_hour"), 9),
+        "business_end_hour": business_hour(settings.get("business_end_hour"), 22),
         "backend_base_url": settings.get("support_backend_base_url") or "",
         "status": "enabled",
     }
@@ -361,17 +373,42 @@ def get_support_bot_config(support_bot_id, include_secret=True):
         db.close()
 
 
+def _support_identity(db, owner, data, current=None):
+    """An omitted binding preserves the mode. Explicit null selects independent mode."""
+    token = str(data.get("bot_token") or "").strip()
+    if is_masked_secret(token):
+        token = ""
+    if current is not None and "bot_id" not in data:
+        if not token:
+            return None
+        if current.bot_id is not None:
+            raise ValueError("当前复用已有 Bot，请先切换为独立 Bot 并填写新 Token")
+
+    bot_id = data.get("bot_id")
+    if bot_id is not None:
+        if token:
+            raise ValueError("请只选择一种客服机器人来源")
+        bound = db.query(BotAccount).filter_by(id=bot_id, owner_user_id=owner).first()
+        if not bound or not bound.enabled or not (bound.token or "").strip() or is_masked_secret(bound.token):
+            raise ValueError("复用的 Bot 不存在或未启用，请重新选择")
+        return bound.id, ""
+
+    if not token and current is not None and current.bot_id is None:
+        token = (current.bot_token or "").strip()
+    if not token or is_masked_secret(token):
+        raise ValueError("请填写独立客服 Bot 的 Token")
+    return None, token
+
+
 def create_support_bot(data):
     owner_user_id = _support_owner_id()
     db = SessionLocal()
     try:
-        bot_token = str(data.get("bot_token") or "").strip()
-        if is_masked_secret(bot_token):
-            bot_token = ""
+        bot_id, bot_token = _support_identity(db, owner_user_id, data)
         bot = SupportBot(
             owner_user_id=owner_user_id,
             name=str(data.get("name") or "").strip() or "客服 Bot",
-            bot_id=data.get("bot_id"),
+            bot_id=bot_id,
             bot_token=bot_token,
             price=str(data.get("price") or "").strip(),
             support_group_chat_id=str(data.get("support_group_chat_id") or "").strip(),
@@ -386,8 +423,8 @@ def create_support_bot(data):
             off_hours_message=data.get("off_hours_message") or "",
             off_hours_is_html=bool(data.get("off_hours_is_html")),
             business_hours_enabled=bool(data.get("business_hours_enabled", False)),
-            business_start_hour=int(data.get("business_start_hour") or 9),
-            business_end_hour=int(data.get("business_end_hour") or 22),
+            business_start_hour=business_hour(data.get("business_start_hour"), 9),
+            business_end_hour=business_hour(data.get("business_end_hour"), 22),
             backend_base_url=data.get("backend_base_url") or "",
             status=data.get("status") or "enabled",
             created_at=now(),
@@ -410,15 +447,15 @@ def update_support_bot(support_bot_id, data):
 
         owner_user_id = getattr(bot, "owner_user_id", None) or _support_owner_id()
 
+        identity = _support_identity(db, owner_user_id, data, bot)
+        if identity is not None:
+            bot.bot_id, bot.bot_token = identity
+
         bool_fields = {"polling_enabled", "business_hours_enabled", "off_hours_is_html"}
-        int_fields = {"bot_id", "business_start_hour", "business_end_hour"}
+        int_fields = {"business_start_hour", "business_end_hour"}
         for key, value in (data or {}).items():
-            if not hasattr(bot, key) or value is None:
+            if key in {"bot_id", "bot_token"} or not hasattr(bot, key) or value is None:
                 continue
-            if key == "bot_token":
-                value = str(value or "").strip()
-                if not value or is_masked_secret(value):
-                    continue
             if key == "last_error":
                 value = redact_sensitive_text(value)
             if key == "welcome_media_file_id":
